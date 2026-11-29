@@ -4,7 +4,7 @@
 #   1. build : compilation Maven (tests exécutés par la CI, pas ici)
 #   2. runtime : JRE 21 minimal, utilisateur non root, couches Spring Boot
 # =====================================================================
-FROM eclipse-temurin:21-jdk-alpine AS build
+FROM eclipse-temurin:25-jdk-alpine AS build
 WORKDIR /workspace
 COPY .mvn .mvn
 COPY mvnw pom.xml ./
@@ -13,7 +13,7 @@ COPY src src
 RUN ./mvnw -B -q -DskipTests package \
     && java -Djarmode=tools -jar target/igs-pharma-api.jar extract --layers --launcher --destination target/extracted
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 RUN addgroup -S igs && adduser -S igs -G igs && apk add --no-cache wget tzdata
 WORKDIR /app
 COPY --from=build /workspace/target/extracted/dependencies/ ./
