@@ -38,6 +38,7 @@ public class CatalogController {
     private final CatalogService catalog;
     private final PrefillService prefill;
     private final ReferenceCatalogService reference;
+    private final ProductMergeService merges;
 
     // -------------------------------------------------------------- articles
 
@@ -86,6 +87,16 @@ public class CatalogController {
     @PutMapping("/products/{id}/status")
     public CatalogDtos.ProductResponse status(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.StatusRequest req) {
         return catalog.setStatus(id, req.status());
+    }
+
+    @Operation(summary = "Fusionner des doublons dans cet article",
+            description = "Lots, stock, mouvements, ventes, achats, inventaires et codes-barres des doublons sont "
+                    + "rattachés à l'article conservé ; les doublons sont désactivés. Refusé pendant un inventaire.")
+    @PreAuthorize("hasAuthority('PERM_catalog:write')")
+    @PostMapping("/products/{id}/merge")
+    public ProductMergeService.MergeResponse merge(@PathVariable UUID id,
+                                                   @Valid @RequestBody ProductMergeService.MergeRequest req) {
+        return merges.merge(id, req);
     }
 
     @Operation(summary = "Photo de l'article (PNG, JPEG, WEBP, 4 Mo max)")
@@ -183,6 +194,7 @@ public class CatalogController {
 
     @Operation(summary = "Fournisseurs locaux et liens vers leurs extranets")
     @GetMapping("/suppliers")
+    @PreAuthorize("hasAnyAuthority('PERM_catalog:read','PERM_purchase:manage')")
     public List<ReferenceCatalogService.SupplierResponse> suppliers() {
         return reference.suppliers();
     }

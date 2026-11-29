@@ -41,6 +41,7 @@ public class ConservationController {
     private final DemandService demands;
 
     @GetMapping("/readings/types")
+    @PreAuthorize("hasAnyAuthority('PERM_conservation:record','PERM_cash:session')")
     public List<ReadingService.TypeResponse> types() {
         return readings.listTypes();
     }

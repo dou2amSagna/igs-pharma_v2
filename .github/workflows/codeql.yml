@@ -1,0 +1,45 @@
+# Analyse statique de sécurité (SAST) du code Java avec CodeQL : à chaque pull request vers
+# develop / main, à chaque push sur ces branches et chaque semaine (nouvelles règles).
+name: CodeQL
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyse CodeQL (Java)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+
+      - name: Compilation
+        working-directory: backend
+        run: ./mvnw -B -q -DskipTests compile
+
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: java

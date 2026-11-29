@@ -5,6 +5,7 @@ import com.igspharma.catalog.domain.CatalogEnums.MovementType;
 import com.igspharma.catalog.domain.Product;
 import com.igspharma.catalog.domain.ProductRepository;
 import com.igspharma.common.api.ApiException;
+import com.igspharma.common.persistence.IdempotencyLocks;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.api.PageResponse;
 import com.igspharma.common.tenant.TenantContext;
@@ -89,6 +90,7 @@ public class InventoryService {
     private final BatchRepository batches;
     private final StockService stock;
     private final AuditService audit;
+    private final IdempotencyLocks idempotency;
 
     @Transactional(readOnly = true)
     public PageResponse<CampaignResponse> list(Pageable pageable) {
@@ -149,6 +151,7 @@ public class InventoryService {
         int accepted = 0;
         int duplicates = 0;
         Set<UUID> known = new HashSet<>();
+        idempotency.lockAll("inventory-count", lines.stream().map(CountRequest::clientUuid).toList());
         for (CountRequest r : lines) {
             if (!known.add(r.clientUuid()) || counts.findByClientUuid(r.clientUuid()).isPresent()) {
                 duplicates++;
