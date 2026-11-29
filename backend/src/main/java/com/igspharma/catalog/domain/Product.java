@@ -77,6 +77,9 @@ public class Product extends TenantAuditedEntity {
     @Column(nullable = false)
     private short completeness;
     private UUID imageMediaId;
+    /** Article conservé lorsque celui-ci a été fusionné (doublon). */
+    private UUID mergedIntoId;
+    private java.time.Instant mergedAt;
 
     /** Coût d'une unité de détail (pour valoriser les unités ouvertes). */
     public long unitCost() {

@@ -1,5 +1,9 @@
-# Intégration continue : compilation, tests unitaires et d'intégration (Testcontainers / PostgreSQL),
-# rapport de tests, image Docker publiée sur GitHub Container Registry pour main et develop.
+# Intégration continue (gitflow : feature/* -> develop -> main)
+#   backend  : compilation, tests unitaires + intégration (Testcontainers / PostgreSQL), règles
+#              d'architecture, matrice de sécurité, couverture JaCoCo avec seuils bloquants
+#   e2e      : pile Docker complète sur base neuve + les 5 scénarios de bout en bout
+#   security : secrets commités (gitleaks), vulnérabilités des dépendances (Trivy)
+#   image    : image Docker publiée sur GHCR (develop, main) après analyse de vulnérabilités
 name: CI
 
 on:
@@ -14,13 +18,14 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
-  checks: write
 
 jobs:
   backend:
-    name: Backend (build + tests)
+    name: Backend (tests + couverture)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     defaults:
       run:
         working-directory: backend
@@ -33,7 +38,7 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Compilation et tests (unitaires + intégration PostgreSQL)
+      - name: Compilation, tests et seuils de couverture
         run: ./mvnw -B verify
 
       - name: Rapport de tests
@@ -45,6 +50,22 @@ jobs:
           reporter: java-junit
           fail-on-error: false
 
+      - name: Résumé de couverture
+        if: always()
+        run: |
+          if [ -f target/site/jacoco/jacoco.csv ]; then
+            awk -F, 'NR>1 {lm+=$8; lc+=$9; bm+=$6; bc+=$7} END {
+              printf "### Couverture JaCoCo\n\n| Lignes | Branches |\n|---|---|\n| %.1f %% | %.1f %% |\n",
+                100*lc/(lc+lm), 100*bc/(bc+bm) }' target/site/jacoco/jacoco.csv >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rapport-couverture
+          path: backend/target/site/jacoco/
+          retention-days: 14
+
       - uses: actions/upload-artifact@v4
         if: success()
         with:
@@ -52,11 +73,88 @@ jobs:
           path: backend/target/igs-pharma-api.jar
           retention-days: 7
 
+  e2e:
+    name: Bout en bout (Docker)
+    needs: backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Démarrage de la pile (base neuve, données de démonstration)
+        run: docker compose up -d --build --wait --wait-timeout 600
+
+      - name: Scénarios de bout en bout
+        run: |
+          set -e
+          node scripts/smoke-test.mjs http://localhost:8094
+          node scripts/smoke-test-phase1.mjs http://localhost:8094
+          node scripts/smoke-test-phase2.mjs http://localhost:8094
+          node scripts/smoke-test-phase3.mjs http://localhost:8094
+          node scripts/smoke-test-catalogue-base.mjs http://localhost:8094
+
+      - name: Journaux de l'API
+        if: failure()
+        run: docker compose logs --no-color --tail=400 api
+
+      - name: Arrêt
+        if: always()
+        run: docker compose down -v
+
+  security:
+    name: Sécurité (secrets + dépendances)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secrets commités (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Vulnérabilités des dépendances Maven (Trivy, rapport)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: backend
+          scanners: vuln
+          format: sarif
+          output: trivy-deps.sarif
+          severity: CRITICAL,HIGH
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-deps.sarif
+          category: trivy-dependances
+
+      - name: Blocage sur vulnérabilité critique corrigeable
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: backend
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
   image:
     name: Image Docker
-    needs: backend
+    needs: [backend, e2e, security]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     env:
       # Webhook Coolify : production pour main, staging pour develop (secrets facultatifs)
       COOLIFY_WEBHOOK: ${{ github.ref == 'refs/heads/main' && secrets.COOLIFY_WEBHOOK_PROD || secrets.COOLIFY_WEBHOOK_STAGING }}
@@ -80,6 +178,23 @@ jobs:
             type=ref,event=branch
             type=sha,prefix=sha-
 
+      - name: Construction locale (analyse avant publication)
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          load: true
+          tags: igs-pharma-api:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Vulnérabilités de l'image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: igs-pharma-api:scan
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
       - uses: docker/build-push-action@v6
         with:
           context: backend
@@ -87,7 +202,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       # Déclenche le redéploiement Coolify (staging pour develop, production pour main) si configuré
       - name: Déploiement Coolify

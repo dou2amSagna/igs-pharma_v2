@@ -52,6 +52,23 @@ node scripts/smoke-test-phase3.mjs http://localhost:8094   # phase 3 : achats, B
 node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et catalogue de base IGS v1, chargement d'une pharmacie
 ```
 
+### Qualité et sécurité (vérifiées à chaque build)
+
+`./mvnw verify` exécute, en plus des scénarios métier :
+
+| Garde-fou | Test |
+|---|---|
+| Toute table de pharmacie a la RLS et une policy `app_tenant_matches` ; toute nouvelle table est classée | `SchemaSecurityIT` |
+| Tous les endpoints découverts automatiquement : 401 sans jeton, droit `@PreAuthorize` obligatoire, droits existants | `EndpointSecurityIT` |
+| Chaque profil (titulaire, assistant, caissier, comptable, RH, stagiaire) reçoit exactement les lectures permises | `RoleMatrixIT` |
+| Une pharmacie B ne lit ni ne modifie aucune donnée de A, sur tous les endpoints | `CrossTenantApiIT` |
+| Dernier lot disputé, renvois hors ligne simultanés, numérotation continue | `ConcurrencyIT` |
+| Règles d'architecture (contrôleurs, entités tenant, audit, socle) | `ArchitectureTest` |
+| Configuration de production sûre (secrets, démo, cookies, MFA, CORS) | `ProductionSafetyCheckTest` |
+
+Rapport de couverture JaCoCo : `backend/target/site/jacoco/index.html` (seuils bloquants dans `pom.xml`).
+La CI ajoute la pile Docker complète avec les 5 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
+
 ### Catalogue et rayons de base (reprise IGS v1)
 
 Le référentiel est livré avec **22 rayons de base** (R1 à R22, issus des rubriques IGS v1) et **6 402 fiches**

@@ -92,7 +92,7 @@ public final class CatalogDtos {
                                   int reorderMax, boolean trackStock, ProductStatus status,
                                   Map<String, Object> attributes, List<BarcodeDto> barcodes, UUID globalProductId,
                                   int completeness, List<String> missingFields, UUID imageMediaId,
-                                  StockSummary stock, Instant updatedAt) {
+                                  StockSummary stock, Instant updatedAt, UUID mergedIntoId) {
     }
 
     public record PriceHistoryResponse(long purchasePriceBox, long salePriceBox, Long retailPrice, Instant changedAt,

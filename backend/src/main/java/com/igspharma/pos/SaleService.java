@@ -7,6 +7,7 @@ import com.igspharma.catalog.domain.CatalogEnums.SaleMode;
 import com.igspharma.catalog.domain.Product;
 import com.igspharma.catalog.domain.ProductRepository;
 import com.igspharma.common.api.ApiException;
+import com.igspharma.common.persistence.IdempotencyLocks;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.api.GlobalExceptionHandler;
 import com.igspharma.common.api.PageResponse;
@@ -89,6 +90,7 @@ public class SaleService {
     private final DocumentNumberService numbers;
     private final ReceiptSigner signer;
     private final AuditService audit;
+    private final IdempotencyLocks idempotency;
 
     // ================================================================ calcul
 
@@ -230,6 +232,7 @@ public class SaleService {
     @Transactional
     public SaleResponse complete(SaleRequest req, SellerContext seller) {
         if (req.clientUuid() != null) {
+            idempotency.lock("sale", req.clientUuid()); // renvois simultanés : le second attend le premier
             Optional<Sale> existing = sales.findByClientUuid(req.clientUuid());
             if (existing.isPresent()) {
                 return get(existing.get().getId()); // renvoi idempotent (synchronisation hors ligne)

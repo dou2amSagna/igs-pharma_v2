@@ -181,6 +181,9 @@ public class CatalogService {
     @Transactional
     public ProductResponse setStatus(UUID id, ProductStatus status) {
         Product p = load(id);
+        if (p.getMergedIntoId() != null && status == ProductStatus.ACTIVE) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Article fusionné : utiliser l'article conservé");
+        }
         p.setStatus(status);
         products.save(p);
         audit.record("PRODUCT_STATUS_CHANGED", "Product", p.getId(), Map.of("status", status.name()));
@@ -387,7 +390,7 @@ public class CatalogService {
                     p.getStatus(), p.getAttributes(),
                     codes.stream().map(c -> new BarcodeDto(c.getCodeType(), c.getCode())).toList(),
                     p.getGlobalProductId(), comp.score(), comp.missing(), p.getImageMediaId(),
-                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt()));
+                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId()));
         }
         return out;
     }

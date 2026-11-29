@@ -64,6 +64,7 @@ public class ImportExportController {
 
     @Operation(summary = "Télécharger le modèle d'import (CSV ou XLSX)")
     @GetMapping("/imports/templates/{type}")
+    @PreAuthorize("hasAuthority('PERM_import:run')")
     public void template(@PathVariable ImportJob.Type type, @RequestParam(defaultValue = "XLSX") Tabular.Format format,
                          HttpServletResponse response) throws IOException {
         prepare(response, "modele-" + type.name().toLowerCase(), format);
