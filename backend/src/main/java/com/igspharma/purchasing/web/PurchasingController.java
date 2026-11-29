@@ -1,0 +1,268 @@
+package com.igspharma.purchasing.web;
+
+import com.igspharma.common.api.PageResponse;
+import com.igspharma.documents.PurchasingDocumentService;
+import com.igspharma.purchasing.DeliveryService;
+import com.igspharma.purchasing.PurchaseOrderService;
+import com.igspharma.purchasing.PurchasingDtos;
+import com.igspharma.purchasing.SupplierReturnService;
+import com.igspharma.purchasing.SupplierService;
+import com.igspharma.purchasing.domain.PurchasingEnums.DeliveryStatus;
+import com.igspharma.purchasing.domain.PurchasingEnums.OrderStatus;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+@Tag(name = "Approvisionnement", description = "Fournisseurs, commandes (BC), bons de livraison (BL), retours fournisseurs")
+@SecurityRequirement(name = "bearer")
+@RestController
+@RequestMapping("/api/v1/purchasing")
+@PreAuthorize("hasAuthority('PERM_purchase:manage')")
+@RequiredArgsConstructor
+public class PurchasingController {
+
+    private final SupplierService suppliers;
+    private final PurchaseOrderService orders;
+    private final DeliveryService deliveries;
+    private final SupplierReturnService returns;
+    private final PurchasingDocumentService documents;
+
+    // ---------------------------------------------------------- fournisseurs
+
+    @GetMapping("/suppliers")
+    public List<PurchasingDtos.SupplierResponse> suppliers() {
+        return suppliers.list();
+    }
+
+    @GetMapping("/suppliers/{id}")
+    public PurchasingDtos.SupplierResponse supplier(@PathVariable UUID id) {
+        return suppliers.get(id);
+    }
+
+    @PostMapping("/suppliers")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.SupplierResponse createSupplier(@Valid @RequestBody PurchasingDtos.SupplierRequest req) {
+        return suppliers.save(null, req);
+    }
+
+    @Operation(summary = "Modifier une fiche fournisseur (compte client, délais, conditions, minimum de commande)")
+    @PutMapping("/suppliers/{id}")
+    public PurchasingDtos.SupplierResponse updateSupplier(@PathVariable UUID id, @Valid @RequestBody PurchasingDtos.SupplierRequest req) {
+        return suppliers.save(id, req);
+    }
+
+    @Operation(summary = "Comparer les prix d'achat d'un article chez les fournisseurs (BL validés)")
+    @GetMapping("/products/{productId}/prices")
+    public List<PurchasingDtos.SupplierPrice> prices(@PathVariable UUID productId) {
+        return suppliers.prices(productId);
+    }
+
+    // -------------------------------------------------------------- commandes
+
+    @Operation(summary = "Articles à commander (seuils, ventes récentes, stock, quantités déjà en commande)")
+    @GetMapping("/suggestions")
+    public List<PurchasingDtos.Suggestion> suggestions(@RequestParam(defaultValue = "15") int coverDays,
+                                                       @RequestParam(defaultValue = "30") int historyDays,
+                                                       @RequestParam(required = false) UUID supplierId) {
+        return orders.suggestions(Math.max(1, coverDays), Math.max(7, historyDays), supplierId);
+    }
+
+    @Operation(summary = "Créer un BC à partir des suggestions")
+    @PostMapping("/orders/from-suggestions")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.OrderResponse fromSuggestions(@Valid @RequestBody PurchasingDtos.FromSuggestionsRequest req) {
+        return orders.fromSuggestions(req);
+    }
+
+    @PostMapping("/orders")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.OrderResponse createOrder(@Valid @RequestBody PurchasingDtos.OrderRequest req) {
+        return orders.create(req);
+    }
+
+    @GetMapping("/orders")
+    public PageResponse<PurchasingDtos.OrderResponse> orders(@RequestParam(required = false) OrderStatus status,
+                                                             @RequestParam(required = false) UUID supplierId,
+                                                             @RequestParam(defaultValue = "0") int page,
+                                                             @RequestParam(defaultValue = "30") int size) {
+        return orders.search(status, supplierId, PageRequest.of(page, Math.min(size, 100)));
+    }
+
+    @GetMapping("/orders/{id}")
+    public PurchasingDtos.OrderResponse order(@PathVariable UUID id) {
+        return orders.get(id);
+    }
+
+    @PutMapping("/orders/{id}")
+    public PurchasingDtos.OrderResponse updateOrder(@PathVariable UUID id, @Valid @RequestBody PurchasingDtos.OrderRequest req) {
+        return orders.update(id, req);
+    }
+
+    @PostMapping("/orders/{id}/send")
+    public PurchasingDtos.OrderResponse send(@PathVariable UUID id) {
+        return orders.send(id);
+    }
+
+    @PostMapping("/orders/{id}/cancel")
+    public PurchasingDtos.OrderResponse cancelOrder(@PathVariable UUID id) {
+        return orders.cancel(id);
+    }
+
+    @Operation(summary = "Contrôle avant export : articles sans code pour le fournisseur")
+    @GetMapping("/orders/{id}/export/check")
+    public PurchasingDtos.ExportCheck exportCheck(@PathVariable UUID id) {
+        return orders.exportCheck(id);
+    }
+
+    @Operation(summary = "BC au format CSV de l'extranet du fournisseur (profil d'échange) ; le BC passe à « envoyé »")
+    @GetMapping("/orders/{id}/export.csv")
+    public ResponseEntity<byte[]> exportCsv(@PathVariable UUID id, @RequestParam(defaultValue = "false") boolean allowPartial) {
+        PurchaseOrderService.ExportFile f = orders.exportCsv(id, allowPartial);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(f.contentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(f.filename()).build().toString())
+                .body(f.content());
+    }
+
+    @Operation(summary = "BC PDF (archivage, envoi par email)")
+    @GetMapping("/orders/{id}/pdf")
+    public ResponseEntity<byte[]> orderPdf(@PathVariable UUID id) {
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("bc-" + id + ".pdf").build().toString())
+                .body(documents.purchaseOrder(id));
+    }
+
+    // -------------------------------------------------------------------- BL
+
+    @Operation(summary = "Saisir un BL (sans lignes + commande : prérempli avec les quantités attendues)")
+    @PostMapping("/deliveries")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.DeliveryResponse createDelivery(@Valid @RequestBody PurchasingDtos.DeliveryRequest req) {
+        return deliveries.create(req);
+    }
+
+    @Operation(summary = "Importer le BL du fournisseur (CSV, Excel ou PDF texte) selon son profil d'échange")
+    @PostMapping(value = "/deliveries/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.DeliveryResponse importDelivery(@RequestParam UUID supplierId,
+                                                          @RequestParam(required = false) UUID orderId,
+                                                          @RequestPart("file") MultipartFile file) {
+        return deliveries.importFile(supplierId, orderId, file);
+    }
+
+    @GetMapping("/deliveries")
+    public PageResponse<PurchasingDtos.DeliveryResponse> deliveries(
+            @RequestParam(required = false) DeliveryStatus status, @RequestParam(required = false) UUID supplierId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "30") int size) {
+        return deliveries.search(status, supplierId, from, to, PageRequest.of(page, Math.min(size, 100)));
+    }
+
+    @GetMapping("/deliveries/{id}")
+    public PurchasingDtos.DeliveryResponse delivery(@PathVariable UUID id) {
+        return deliveries.get(id);
+    }
+
+    @PostMapping("/deliveries/{id}/lines")
+    public PurchasingDtos.DeliveryResponse addLine(@PathVariable UUID id, @Valid @RequestBody PurchasingDtos.DeliveryLineRequest req) {
+        return deliveries.addLine(id, req);
+    }
+
+    @Operation(summary = "Corriger une ligne (article, quantités reçues, lot, péremption, prix, détail CH, ignorer)")
+    @PutMapping("/deliveries/{id}/lines/{lineId}")
+    public PurchasingDtos.DeliveryResponse updateLine(@PathVariable UUID id, @PathVariable UUID lineId,
+                                                      @Valid @RequestBody PurchasingDtos.DeliveryLineRequest req) {
+        return deliveries.updateLine(id, lineId, req);
+    }
+
+    @DeleteMapping("/deliveries/{id}/lines/{lineId}")
+    public PurchasingDtos.DeliveryResponse deleteLine(@PathVariable UUID id, @PathVariable UUID lineId) {
+        return deliveries.deleteLine(id, lineId);
+    }
+
+    @Operation(summary = "Créer l'article manquant (préremplissage depuis le catalogue de référence)")
+    @PostMapping("/deliveries/{id}/lines/{lineId}/create-product")
+    public PurchasingDtos.DeliveryResponse createProduct(@PathVariable UUID id, @PathVariable UUID lineId) {
+        return deliveries.createProduct(id, lineId);
+    }
+
+    @Operation(summary = "Valider le BL : entrée en stock par lot, prix d'achat, détail CH, suivi de la commande")
+    @PostMapping("/deliveries/{id}/validate")
+    public PurchasingDtos.DeliveryResponse validate(@PathVariable UUID id,
+                                                    @RequestBody(required = false) PurchasingDtos.ValidateRequest req) {
+        return deliveries.validate(id, req);
+    }
+
+    @PostMapping("/deliveries/{id}/cancel")
+    public PurchasingDtos.DeliveryResponse cancelDelivery(@PathVariable UUID id) {
+        return deliveries.cancel(id);
+    }
+
+    // ------------------------------------------------------ retours fournisseurs
+
+    @Operation(summary = "Lots candidats au retour (périmés ou péremption dans N jours)")
+    @GetMapping("/returns/candidates")
+    public List<PurchasingDtos.ReturnCandidate> candidates(@RequestParam(defaultValue = "60") int withinDays) {
+        return returns.candidates(Math.max(0, withinDays));
+    }
+
+    @PostMapping("/returns")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.ReturnResponse createReturn(@Valid @RequestBody PurchasingDtos.ReturnRequest req) {
+        return returns.create(req);
+    }
+
+    @GetMapping("/returns")
+    public PageResponse<PurchasingDtos.ReturnResponse> listReturns(@RequestParam(defaultValue = "0") int page,
+                                                                   @RequestParam(defaultValue = "30") int size) {
+        return returns.list(PageRequest.of(page, Math.min(size, 100)));
+    }
+
+    @GetMapping("/returns/{id}")
+    public PurchasingDtos.ReturnResponse getReturn(@PathVariable UUID id) {
+        return returns.get(id);
+    }
+
+    @Operation(summary = "Expédier le retour (sortie du stock des lots concernés)")
+    @PostMapping("/returns/{id}/ship")
+    public PurchasingDtos.ReturnResponse ship(@PathVariable UUID id) {
+        return returns.ship(id);
+    }
+
+    @Operation(summary = "Enregistrer l'avoir du fournisseur")
+    @PostMapping("/returns/{id}/credit")
+    public PurchasingDtos.ReturnResponse credit(@PathVariable UUID id, @Valid @RequestBody PurchasingDtos.CreditRequest req) {
+        return returns.credit(id, req);
+    }
+
+    @PostMapping("/returns/{id}/cancel")
+    public PurchasingDtos.ReturnResponse cancelReturn(@PathVariable UUID id) {
+        return returns.cancel(id);
+    }
+}

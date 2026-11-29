@@ -1,0 +1,82 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: A4; margin: 16mm 14mm 18mm 14mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #1f2937; }
+        .header { width: 100%; border-bottom: 3px solid [[${h.color()}]]; padding-bottom: 8px; }
+        .logo { max-height: 22mm; max-width: 60mm; }
+        .name { font-size: 15pt; font-weight: bold; color: [[${h.color()}]]; }
+        .muted { color: #6b7280; font-size: 8.5pt; }
+        .doc-title { font-size: 16pt; font-weight: bold; color: [[${h.color()}]]; text-align: right; }
+        table.items { width: 100%; border-collapse: collapse; margin-top: 14px; }
+        table.items th { background: [[${h.color()}]]; color: #fff; padding: 6px; text-align: left; font-size: 8.5pt; }
+        table.items td { padding: 5px 6px; border-bottom: 1px solid #e5e7eb; }
+        .right { text-align: right; }
+        .totals { width: 45%; margin-left: 55%; margin-top: 10px; border-collapse: collapse; }
+        .totals td { padding: 4px 6px; }
+        .grand td { font-weight: bold; font-size: 12pt; border-top: 2px solid [[${h.color()}]]; }
+        .box { border: 1px solid #e5e7eb; padding: 8px; margin-top: 12px; }
+        .footer { margin-top: 24px; font-size: 8.5pt; color: #6b7280; text-align: center; }
+    </style>
+</head>
+<body>
+<table class="header">
+    <tr>
+        <td style="width: 60%;">
+            <img th:if="${h.logo() != null}" class="logo" th:src="${h.logo()}"/>
+            <div class="name" th:text="${h.name()}">Pharmacie</div>
+            <div class="muted" th:if="${h.legalName() != null}" th:text="${h.legalName()}"/>
+            <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
+            <div class="muted" th:text="${'Tél. ' + f.text(h.phone()) + (h.email() != null ? ' - ' + h.email() : '')}"/>
+            <div class="muted" th:if="${h.dpmNumber() != null}" th:text="${'N° DPM ' + h.dpmNumber() + (h.ninea() != null ? ' - NINEA ' + h.ninea() : '')}"/>
+        </td>
+        <td style="vertical-align: top;">
+            <div class="doc-title" th:text="${title}">FACTURE</div>
+            <div class="right" th:text="${'N° ' + f.text(s.number())}"/>
+            <div class="right muted" th:text="${'Date : ' + f.dateTime(s.completedAt() != null ? s.completedAt() : s.createdAt())}"/>
+            <div class="right muted" th:if="${s.validUntil() != null}" th:text="${'Valable jusqu’au ' + f.date(s.validUntil())}"/>
+        </td>
+    </tr>
+</table>
+
+<div class="box" th:if="${s.customerName() != null}">
+    <strong>Client :</strong> <span th:text="${s.customerName()}"/>
+    <span th:if="${s.customerPhone() != null}" th:text="${' - ' + s.customerPhone()}"/>
+</div>
+
+<table class="items">
+    <tr><th>Désignation</th><th>Mode</th><th class="right">Qté</th><th class="right">P.U.</th>
+        <th class="right">Remise</th><th class="right">Montant</th></tr>
+    <tr th:each="l : ${s.lines()}">
+        <td th:text="${l.label()}"/>
+        <td th:text="${l.mode().name() == 'UNIT' ? 'Détail' : 'Boîte'}"/>
+        <td class="right" th:text="${l.quantity()}"/>
+        <td class="right" th:text="${f.money(l.unitPrice())}"/>
+        <td class="right" th:text="${l.discountAmount() > 0 ? f.money(l.discountAmount()) : ''}"/>
+        <td class="right" th:text="${f.money(l.lineTotal())}"/>
+    </tr>
+</table>
+
+<table class="totals">
+    <tr><td>Sous-total</td><td class="right" th:text="${f.money(s.subtotal())}"/></tr>
+    <tr th:if="${s.discountTotal() > 0}"><td>Remise</td><td class="right" th:text="${'-' + f.money(s.discountTotal())}"/></tr>
+    <tr class="grand"><td th:text="${'Total ' + h.currency()}">Total</td><td class="right" th:text="${f.money(s.total())}"/></tr>
+    <tr th:if="${s.payerAmount() > 0}"><td th:text="${'Part tiers payant (' + s.coveragePct().stripTrailingZeros().toPlainString() + ' %)'}"/>
+        <td class="right" th:text="${f.money(s.payerAmount())}"/></tr>
+    <tr th:if="${s.payerAmount() > 0}"><td>Part patient</td><td class="right" th:text="${f.money(s.patientAmount())}"/></tr>
+</table>
+
+<div class="box" th:if="${!s.payments().isEmpty()}">
+    <strong>Règlement :</strong>
+    <span th:each="p, st : ${s.payments()}" th:text="${methods.get(p.method().name()) + ' ' + f.money(p.amount()) + (st.last ? '' : ' · ')}"/>
+</div>
+
+<div class="footer">
+    <img th:if="${qr != null}" th:src="${qr}" style="width: 24mm; height: 24mm;"/>
+    <div th:if="${h.footer() != null}" th:text="${h.footer()}"/>
+    <div th:if="${h.legalMentions() != null}" th:text="${h.legalMentions()}"/>
+</div>
+</body>
+</html>

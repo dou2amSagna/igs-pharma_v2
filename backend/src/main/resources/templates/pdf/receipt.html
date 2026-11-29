@@ -1,0 +1,71 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: 80mm [[${pageHeight}]]mm; margin: 3mm 3mm 4mm 3mm; }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 8.5pt; color: #111; }
+        .center { text-align: center; }
+        .right { text-align: right; }
+        .muted { color: #555; font-size: 7.5pt; }
+        .title { font-size: 11pt; font-weight: bold; }
+        .sep { border-top: 1px dashed #777; margin: 4px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        td { padding: 1px 0; vertical-align: top; }
+        .total td { font-weight: bold; font-size: 10pt; }
+        .logo { max-height: 18mm; max-width: 50mm; }
+        .badge { font-weight: bold; border: 1px solid #111; padding: 1px 4px; }
+    </style>
+</head>
+<body>
+<div class="center">
+    <img th:if="${h.logoMono() != null}" class="logo" th:src="${h.logoMono()}"/>
+    <div class="title" th:text="${h.name()}">Pharmacie</div>
+    <div class="muted" th:if="${h.address() != null}" th:text="${h.address() + (h.city() != null ? ', ' + h.city() : '')}"/>
+    <div class="muted" th:if="${h.phone() != null}" th:text="${'Tél. ' + h.phone()}"/>
+    <div class="muted" th:if="${h.dpmNumber() != null}" th:text="${'Autorisation ' + h.dpmNumber()}"/>
+</div>
+<div class="sep"/>
+<table>
+    <tr><td th:text="${title}">TICKET</td><td class="right" th:text="${s.number()}">V-2026-000001</td></tr>
+    <tr><td class="muted" th:text="${f.dateTime(s.completedAt() != null ? s.completedAt() : s.createdAt())}"/>
+        <td class="right muted" th:text="${'Caisse : ' + f.text(s.cashierName())}"/></tr>
+    <tr th:if="${s.customerName() != null}"><td colspan="2" th:text="${'Client : ' + s.customerName()}"/></tr>
+    <tr th:if="${s.kind().name() == 'VISA'}"><td colspan="2"><span class="badge">VENTE HORS VISA</span></td></tr>
+    <tr th:if="${s.status().name() == 'VOIDED'}"><td colspan="2"><span class="badge">ANNULÉE</span></td></tr>
+</table>
+<div class="sep"/>
+<table>
+    <th:block th:each="l : ${s.lines()}">
+        <tr><td colspan="2" th:text="${l.label()}">Article</td></tr>
+        <tr>
+            <td class="muted" th:text="${l.quantity() + ' x ' + f.money(l.unitPrice()) + (l.discountAmount() > 0 ? ' (remise ' + f.money(l.discountAmount()) + ')' : '')}"/>
+            <td class="right" th:text="${f.money(l.lineTotal())}"/>
+        </tr>
+    </th:block>
+</table>
+<div class="sep"/>
+<table>
+    <tr th:if="${s.discountTotal() > 0}"><td>Sous-total</td><td class="right" th:text="${f.money(s.subtotal())}"/></tr>
+    <tr th:if="${s.discountTotal() > 0}"><td>Remise</td><td class="right" th:text="${'-' + f.money(s.discountTotal())}"/></tr>
+    <tr class="total"><td th:text="${'TOTAL ' + h.currency()}">TOTAL</td><td class="right" th:text="${f.money(s.total())}"/></tr>
+    <tr th:if="${s.payerAmount() > 0}"><td th:text="${'Part tiers payant (' + s.coveragePct().stripTrailingZeros().toPlainString() + ' %)'}"/>
+        <td class="right" th:text="${f.money(s.payerAmount())}"/></tr>
+    <tr th:if="${s.payerAmount() > 0}"><td>Part patient</td><td class="right" th:text="${f.money(s.patientAmount())}"/></tr>
+    <tr th:each="p : ${s.payments()}" th:if="${p.method().name() != 'THIRD_PARTY'}">
+        <td th:text="${methods.get(p.method().name()) + (p.reference() != null ? ' (' + p.reference() + ')' : '')}"/>
+        <td class="right" th:text="${f.money(p.amount())}"/></tr>
+    <tr th:if="${s.cashTendered() != null}"><td>Espèces reçues</td><td class="right" th:text="${f.money(s.cashTendered())}"/></tr>
+    <tr th:if="${s.changeAmount() > 0}"><td>Monnaie rendue</td><td class="right" th:text="${f.money(s.changeAmount())}"/></tr>
+</table>
+<div class="sep" th:if="${s.prescriptionNumber() != null or s.prescriber() != null}"/>
+<div class="muted" th:if="${s.prescriptionNumber() != null or s.prescriber() != null}"
+     th:text="${'Ordonnance ' + f.text(s.prescriptionNumber()) + ' - ' + f.text(s.prescriber())}"/>
+<div class="sep"/>
+<div class="center">
+    <img th:if="${qr != null}" th:src="${qr}" style="width: 26mm; height: 26mm;"/>
+    <div class="muted" th:if="${qr != null}">Scannez pour vérifier ce reçu</div>
+    <div th:if="${h.footer() != null}" th:text="${h.footer()}" style="margin-top: 3px;">Merci de votre visite</div>
+    <div class="muted" th:if="${h.legalMentions() != null}" th:text="${h.legalMentions()}"/>
+</div>
+</body>
+</html>

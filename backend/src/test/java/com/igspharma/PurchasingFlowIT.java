@@ -1,0 +1,224 @@
+package com.igspharma;
+
+import com.igspharma.catalog.CatalogDtos;
+import com.igspharma.catalog.CatalogService;
+import com.igspharma.catalog.domain.CatalogEnums.CodeType;
+import com.igspharma.catalog.domain.CatalogEnums.MovementType;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.demo.DemoDataLoader;
+import com.igspharma.documents.PdfService;
+import com.igspharma.documents.PurchasingDocumentService;
+import com.igspharma.platform.tenant.Tenant;
+import com.igspharma.platform.tenant.TenantRepository;
+import com.igspharma.purchasing.DeliveryService;
+import com.igspharma.purchasing.PurchaseOrderService;
+import com.igspharma.purchasing.PurchasingDtos;
+import com.igspharma.purchasing.SupplierReturnService;
+import com.igspharma.purchasing.SupplierService;
+import com.igspharma.purchasing.domain.ExchangeConfig;
+import com.igspharma.purchasing.domain.PurchasingEnums.DeliveryStatus;
+import com.igspharma.purchasing.domain.PurchasingEnums.MatchMethod;
+import com.igspharma.purchasing.domain.PurchasingEnums.OrderStatus;
+import com.igspharma.purchasing.domain.PurchasingEnums.ReturnStatus;
+import com.igspharma.stock.StockDtos;
+import com.igspharma.stock.StockService;
+import com.igspharma.support.IntegrationTest;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockMultipartFile;
+
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** Approvisionnement de bout en bout : suggestion, BC, export CSV fournisseur, BL CSV et PDF, retour fournisseur. */
+class PurchasingFlowIT extends IntegrationTest {
+
+    @Autowired TenantRepository tenants;
+    @Autowired CatalogService catalog;
+    @Autowired StockService stock;
+    @Autowired SupplierService suppliers;
+    @Autowired PurchaseOrderService orders;
+    @Autowired DeliveryService deliveries;
+    @Autowired SupplierReturnService returns;
+    @Autowired PurchasingDocumentService documents;
+    @Autowired PdfService pdf;
+
+    private Tenant demo;
+
+    @BeforeEach
+    void setUp() {
+        demo = tenants.findByCodeIgnoreCase(DemoDataLoader.DEMO_CODE).orElseThrow();
+    }
+
+    private <T> T asDemo(Supplier<T> action) {
+        return TenantContext.call(new TenantContext.State(demo.getId(), demo.getCode(), false,
+                TenantContext.ActorType.SYSTEM, null, "test"), action);
+    }
+
+    private UUID product(String name, String cip, int min, int max) {
+        List<CatalogDtos.BarcodeDto> codes = cip == null ? List.of() : List.of(new CatalogDtos.BarcodeDto(CodeType.CIP, cip));
+        return asDemo(() -> catalog.create(new CatalogDtos.ProductRequest(name, null, null, null, null, null, null, null,
+                null, null, null, null, false, null, 1000L, 1500L, false, 10, null, null, min, max, true, null, codes,
+                null)).id());
+    }
+
+    private PurchasingDtos.SupplierResponse laborex() {
+        return asDemo(() -> suppliers.list()).stream().filter(s -> s.code().equals("LABOREX")).findFirst().orElseThrow();
+    }
+
+    @Test
+    void orderDeliveryAndReturnCycle() {
+        var sup = laborex();
+        assertThat(sup.exchangeProfileVersion()).isEqualTo(1);
+        UUID withCip = product("ACHAT Paracetamol 500", "3400999000011", 3, 10);
+        UUID withoutCip = product("ACHAT Sans code", null, 2, 6);
+
+        // Suggestions : stock nul sous le seuil -> quantité = seuil maximum
+        var sugg = asDemo(() -> orders.suggestions(15, 30, null));
+        assertThat(sugg).filteredOn(s -> s.productId().equals(withCip)).singleElement()
+                .satisfies(s -> assertThat(s.suggestedBoxes()).isEqualTo(10));
+
+        var order = asDemo(() -> orders.fromSuggestions(new PurchasingDtos.FromSuggestionsRequest(sup.id(),
+                List.of(withCip, withoutCip), 15, 30, false)));
+        assertThat(order.number()).startsWith("BC-");
+        assertThat(order.lines()).hasSize(2);
+        assertThat(order.totalHt()).isEqualTo(16 * 1000);
+        // Déjà en commande : n'est plus proposé
+        assertThat(asDemo(() -> orders.suggestions(15, 30, null))).noneMatch(s -> s.productId().equals(withCip));
+
+        // Export CSV : l'article sans CIP bloque, sauf export partiel
+        var check = asDemo(() -> orders.exportCheck(order.id()));
+        assertThat(check.mapped()).isEqualTo(1);
+        assertThat(check.unmapped()).extracting(PurchasingDtos.OrderLineResponse::productId).containsExactly(withoutCip);
+        assertThatThrownBy(() -> asDemo(() -> orders.exportCsv(order.id(), false)))
+                .extracting("code").isEqualTo(ErrorCode.UNMAPPED_CODES);
+        var file = asDemo(() -> orders.exportCsv(order.id(), true));
+        String csv = new String(file.content(), Charset.forName("WINDOWS-1252"));
+        assertThat(csv).startsWith("CODE;DESIGNATION;QUANTITE\r\n").contains("3400999000011;ACHAT Paracetamol 500;10");
+        assertThat(asDemo(() -> orders.get(order.id())).status()).isEqualTo(OrderStatus.SENT);
+        assertThat(new String(asDemo(() -> documents.purchaseOrder(order.id())), 0, 5, StandardCharsets.US_ASCII))
+                .isEqualTo("%PDF-");
+
+        // BL CSV : 8 boîtes + 1 gratuite (au lieu de 10), prix modifié, une ligne inconnue
+        String exp = LocalDate.now().plusYears(2).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+        String bl = "CODE;DESIGNATION;QUANTITE;UG;LOT;PEREMPTION;PU;TVA\n"
+                + "3400999000011;PARACETAMOL 500 CP;8;1;LP1;" + exp + ";1 100;0\n"
+                + "9999999999999;PRODUIT INCONNU XYZ;2;0;X1;" + exp + ";700;0\n";
+        var draft = asDemo(() -> deliveries.importFile(sup.id(), order.id(),
+                new MockMultipartFile("file", "bl-laborex.csv", "text/csv", bl.getBytes(StandardCharsets.UTF_8))));
+        assertThat(draft.source().name()).isEqualTo("CSV");
+        assertThat(draft.unmatchedLines()).isEqualTo(1);
+        var l1 = draft.lines().getFirst();
+        assertThat(l1.productId()).isEqualTo(withCip);
+        assertThat(l1.matchMethod()).isEqualTo(MatchMethod.CIP);
+        assertThat(l1.orderedQty()).isEqualTo(10);
+        assertThat(l1.warnings()).anyMatch(w -> w.contains("commande")).anyMatch(w -> w.contains("Prix d'achat"));
+        assertThat(draft.notDelivered()).extracting(PurchasingDtos.OrderLineResponse::productId).containsExactly(withoutCip);
+        assertThatThrownBy(() -> asDemo(() -> deliveries.validate(draft.id(), null)))
+                .extracting("code").isEqualTo(ErrorCode.DELIVERY_UNMATCHED);
+
+        // Article créé depuis la ligne, puis validation
+        var fixed = asDemo(() -> deliveries.createProduct(draft.id(), draft.lines().get(1).id()));
+        assertThat(fixed.lines().get(1).matchMethod()).isEqualTo(MatchMethod.CREATED);
+        var validated = asDemo(() -> deliveries.validate(draft.id(), null));
+        assertThat(validated.status()).isEqualTo(DeliveryStatus.VALIDATED);
+        var stockAfter = asDemo(() -> stock.productStock(withCip));
+        assertThat(stockAfter.boxes()).isEqualTo(9);
+        assertThat(stockAfter.batches().getFirst().purchasePriceBox()).isEqualTo(Math.round(1100.0 * 8 / 9));
+        assertThat(asDemo(() -> catalog.get(withCip)).purchasePriceBox()).isEqualTo(1100);
+        var orderAfter = asDemo(() -> orders.get(order.id()));
+        assertThat(orderAfter.status()).isEqualTo(OrderStatus.PARTIAL);
+        assertThat(orderAfter.lines().stream().filter(l -> l.productId().equals(withCip)).findFirst().orElseThrow()
+                .receivedQty()).isEqualTo(8);
+        assertThat(asDemo(() -> suppliers.prices(withCip))).singleElement()
+                .satisfies(p -> assertThat(p.minPrice()).isEqualTo(1100));
+
+        // BL PDF texte (généré ici), référence lue dans le document ; second import refusé (doublon)
+        byte[] blPdf = pdf.renderHtml("""
+                <html><body style="font-family: Courier; font-size: 9pt;">
+                <div>LABOREX SENEGAL</div>
+                <div>BL N° BL-7788</div>
+                <div>3400999000011 PARACETAMOL 500 CP LP2 %s 4 0 1 100</div>
+                </body></html>""".formatted(exp), "bl-test");
+        var fromPdf = asDemo(() -> deliveries.importFile(sup.id(), null,
+                new MockMultipartFile("file", "BL-7788.pdf", "application/pdf", blPdf)));
+        assertThat(fromPdf.supplierReference()).isEqualTo("BL-7788");
+        assertThat(fromPdf.lines()).singleElement().satisfies(l -> {
+            assertThat(l.productId()).isEqualTo(withCip);
+            assertThat(l.quantity()).isEqualTo(4);
+            assertThat(l.lotNumber()).isEqualTo("LP2");
+        });
+        assertThatThrownBy(() -> asDemo(() -> deliveries.importFile(sup.id(), null,
+                new MockMultipartFile("file", "BL-7788.pdf", "application/pdf", blPdf))))
+                .extracting("code").isEqualTo(ErrorCode.DELIVERY_DUPLICATE);
+        asDemo(() -> deliveries.cancel(fromPdf.id()));
+
+        // Retour fournisseur d'un lot périmé : expédition (sortie de stock) puis avoir
+        UUID expiredProduct = product("ACHAT Périmé", null, 0, 0);
+        asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(expiredProduct, "OLD1", LocalDate.now().minusDays(5), 3, 0,
+                800L, "Laborex", MovementType.RECEIPT, null, null)));
+        var candidate = asDemo(() -> returns.candidates(0)).stream().filter(c -> c.productId().equals(expiredProduct))
+                .findFirst().orElseThrow();
+        var ret = asDemo(() -> returns.create(new PurchasingDtos.ReturnRequest(sup.id(), null, "EXPIRED", null,
+                List.of(new PurchasingDtos.ReturnLineRequest(candidate.batchId(), 3, 0)))));
+        assertThat(ret.number()).startsWith("RF-");
+        assertThat(ret.total()).isEqualTo(2400);
+        asDemo(() -> returns.ship(ret.id()));
+        assertThat(asDemo(() -> stock.productStock(expiredProduct)).boxes()).isZero();
+        var credited = asDemo(() -> returns.credit(ret.id(), new PurchasingDtos.CreditRequest("AV-LAB-55", 2400)));
+        assertThat(credited.status()).isEqualTo(ReturnStatus.CREDITED);
+    }
+
+    @Test
+    void manualDeliveryRequiresExpiryAndConsoleCanPublishNewFormat() {
+        var sup = laborex();
+        UUID pid = product("ACHAT Manuel", "3400999000028", 0, 0);
+        var order = asDemo(() -> orders.create(new PurchasingDtos.OrderRequest(sup.id(), null, null,
+                List.of(new PurchasingDtos.OrderLineRequest(pid, 5, null)))));
+        // BL saisi depuis la commande : prérempli avec les quantités attendues
+        var d = asDemo(() -> deliveries.create(new PurchasingDtos.DeliveryRequest(sup.id(), order.id(), "BL-M1", null,
+                null, null)));
+        assertThat(d.lines()).singleElement().satisfies(l -> assertThat(l.quantity()).isEqualTo(5));
+        assertThatThrownBy(() -> asDemo(() -> deliveries.validate(d.id(), null)))
+                .extracting("code").isEqualTo(ErrorCode.EXPIRY_REQUIRED);
+        var line = d.lines().getFirst();
+        asDemo(() -> deliveries.updateLine(d.id(), line.id(), new PurchasingDtos.DeliveryLineRequest(pid, null, null, 5, 0,
+                "M1", LocalDate.now().plusYears(1), 1000L, null, true, null, false)));
+        var v = asDemo(() -> deliveries.validate(d.id(), null));
+        assertThat(v.status()).isEqualTo(DeliveryStatus.VALIDATED);
+        assertThat(asDemo(() -> orders.get(order.id())).status()).isEqualTo(OrderStatus.RECEIVED);
+        // Destiné au détail : vente au détail activée avec le prix proposé (1500 / 10 -> 150)
+        var p = asDemo(() -> catalog.get(pid));
+        assertThat(p.retailEnabled()).isTrue();
+        assertThat(p.retailPrice()).isEqualTo(150);
+
+        // Console : nouvelle version du format (code fournisseur), utilisée immédiatement
+        var config = new ExchangeConfig(new ExchangeConfig.OrderFormat(",", "UTF-8", false, "INTERNAL", false,
+                List.of(new ExchangeConfig.Column("ref", "CODE"), new ExchangeConfig.Column("qte", "QUANTITY"))), null, null);
+        var published = TenantContext.call(TenantContext.system(null, "console").withBypass(),
+                () -> suppliers.publishProfile(sup.globalSupplierId(), config, "Nouveau format extranet"));
+        assertThat(published.version()).isEqualTo(2);
+        assertThat(laborex().exchangeProfileVersion()).isEqualTo(2);
+        assertThatThrownBy(() -> TenantContext.call(TenantContext.system(null, "console").withBypass(),
+                () -> suppliers.publishProfile(sup.globalSupplierId(), new ExchangeConfig(
+                        new ExchangeConfig.OrderFormat(",", "UTF-8", false, "GTIN", false, List.of()), null, null), null)))
+                .isInstanceOf(ApiException.class);
+        // Retour à la version 1 pour ne pas influencer les autres tests
+        TenantContext.call(TenantContext.system(null, "console").withBypass(),
+                () -> suppliers.setProfileActive(published.id(), false));
+        assertThat(laborex().exchangeProfileVersion()).isEqualTo(1);
+        assertThat(Map.of()).isEmpty();
+    }
+}

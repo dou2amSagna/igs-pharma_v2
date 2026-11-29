@@ -1,0 +1,129 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: A4; margin: 14mm 14mm 16mm 14mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #1f2937; }
+        h1 { font-size: 15pt; color: [[${h.color()}]]; margin: 0; }
+        h2 { font-size: 10.5pt; color: [[${h.color()}]]; border-bottom: 1px solid #d1d5db; padding-bottom: 3px; margin-top: 14px; }
+        .muted { color: #6b7280; }
+        table { width: 100%; border-collapse: collapse; }
+        td, th { padding: 3px 5px; }
+        th { text-align: left; background: #f3f4f6; font-size: 8.5pt; }
+        .right { text-align: right; }
+        .cols td { vertical-align: top; width: 50%; }
+        .kpi td { border: 1px solid #e5e7eb; padding: 6px; }
+        .bad { color: #b91c1c; font-weight: bold; }
+        .good { color: #15803d; font-weight: bold; }
+        .sign td { height: 22mm; border: 1px solid #d1d5db; vertical-align: top; width: 50%; }
+    </style>
+</head>
+<body>
+<table>
+    <tr>
+        <td><img th:if="${h.logo() != null}" th:src="${h.logo()}" style="max-height: 16mm;"/></td>
+        <td class="right">
+            <h1 th:text="${'Rapport de caisse ' + r.session().number()}">Rapport de caisse</h1>
+            <div th:text="${h.name()}"/>
+            <div class="muted" th:text="${'Édité le ' + f.dateTime(now)}"/>
+        </td>
+    </tr>
+</table>
+
+<table class="kpi" style="margin-top: 10px;">
+    <tr>
+        <td><div class="muted">Caissier</div><strong th:text="${r.session().cashierName()}"/></td>
+        <td><div class="muted">Équipe</div><strong th:text="${f.text(r.session().team())}"/></td>
+        <td><div class="muted">Ouverture</div><strong th:text="${f.dateTime(r.session().openedAt())}"/></td>
+        <td><div class="muted">Clôture</div><strong th:text="${f.dateTime(r.session().closedAt())}"/></td>
+        <td><div class="muted">Statut</div><strong th:text="${statusLabel}"/></td>
+    </tr>
+</table>
+
+<h2>Synthèse</h2>
+<table class="kpi">
+    <tr>
+        <td><div class="muted">Fond de caisse</div><strong th:text="${f.money(r.session().openingFloat())}"/></td>
+        <td><div class="muted">Ventes</div><strong th:text="${f.text(sum.get('salesCount'))}"/></td>
+        <td><div class="muted" th:text="${'Chiffre d’affaires (' + h.currency() + ')'}"/><strong th:text="${f.money(sum.get('revenue'))}"/></td>
+        <td><div class="muted">Panier moyen</div><strong th:text="${f.money(sum.get('averageBasket'))}"/></td>
+        <td><div class="muted">Remises</div><strong th:text="${f.money(sum.get('discounts'))}"/></td>
+    </tr>
+    <tr>
+        <td><div class="muted">Espèces théoriques</div><strong th:text="${f.money(sum.get('expectedCash'))}"/></td>
+        <td><div class="muted">Espèces comptées</div><strong th:text="${f.money(sum.get('countedCash'))}"/></td>
+        <td><div class="muted">Écart</div>
+            <strong th:class="${diff == 0 ? 'good' : 'bad'}" th:text="${f.money(diff)}"/></td>
+        <td><div class="muted">Tiers payant</div><strong th:text="${f.money(sum.get('thirdPartyAmount'))}"/></td>
+        <td><div class="muted">Crédits accordés</div><strong th:text="${f.money(sum.get('creditGranted'))}"/></td>
+    </tr>
+</table>
+<p th:if="${r.session().differenceReason() != null}"><strong>Justification de l'écart : </strong>
+    <span th:text="${r.session().differenceReason()}"/></p>
+
+<table class="cols">
+    <tr>
+        <td>
+            <h2>Encaissements par mode</h2>
+            <table>
+                <tr th:each="e : ${methodsTotals}"><td th:text="${methods.get(e.key) != null ? methods.get(e.key) : e.key}"/>
+                    <td class="right" th:text="${f.money(e.value)}"/></tr>
+            </table>
+            <h2>Autres mouvements</h2>
+            <table>
+                <tr><td>Ventes hors visa</td><td class="right" th:text="${f.text(sum.get('visaSales')) + ' / ' + f.money(sum.get('visaRevenue'))}"/></tr>
+                <tr><td>Annulations</td><td class="right" th:text="${f.text(sum.get('voidedCount')) + ' / ' + f.money(sum.get('voidedTotal'))}"/></tr>
+                <tr><td>Entrées d'espèces</td><td class="right" th:text="${f.money(sum.get('cashIn'))}"/></tr>
+                <tr><td>Sorties d'espèces</td><td class="right" th:text="${f.money(sum.get('cashOut'))}"/></tr>
+                <tr th:each="e : ${refunds}"><td th:text="${'Avoirs remboursés (' + e.key + ')'}"/><td class="right" th:text="${f.money(e.value)}"/></tr>
+                <tr th:each="e : ${collected}"><td th:text="${'Règlements de bons (' + e.key + ')'}"/><td class="right" th:text="${f.money(e.value)}"/></tr>
+                <tr><td>Marge brute</td><td class="right" th:text="${f.money(sum.get('grossMargin'))}"/></tr>
+            </table>
+        </td>
+        <td>
+            <h2>Comptage des billets et pièces</h2>
+            <table>
+                <tr><th>Coupure</th><th class="right">Ouverture</th><th class="right">Fermeture</th></tr>
+                <tr th:each="d : ${denominations}">
+                    <td th:text="${d.label()}"/>
+                    <td class="right" th:text="${d.opening()}"/>
+                    <td class="right" th:text="${d.closing()}"/>
+                </tr>
+                <tr><th>Total</th><th class="right" th:text="${f.money(openingTotal)}"/><th class="right" th:text="${f.money(closingTotal)}"/></tr>
+            </table>
+            <h2>Relevés</h2>
+            <table>
+                <tr th:each="rd : ${r.readings()}">
+                    <td th:text="${rd.label()}"/>
+                    <td class="right" th:classappend="${rd.outOfRange() ? 'bad' : ''}" th:text="${rd.value() + ' ' + rd.unit() + (rd.outOfRange() ? ' (hors plage)' : '')}"/>
+                </tr>
+            </table>
+        </td>
+    </tr>
+</table>
+
+<h2 th:if="${!r.movements().isEmpty()}">Détail des entrées / sorties</h2>
+<table th:if="${!r.movements().isEmpty()}">
+    <tr><th>Heure</th><th>Type</th><th>Motif</th><th class="right">Montant</th></tr>
+    <tr th:each="m : ${r.movements()}"><td th:text="${f.dateTime(m.createdAt())}"/>
+        <td th:text="${m.type().name() == 'CASH_IN' ? 'Entrée' : 'Sortie'}"/><td th:text="${m.reason()}"/>
+        <td class="right" th:text="${f.money(m.amount())}"/></tr>
+</table>
+
+<p th:if="${r.session().notes() != null}"><strong>Observations : </strong><span th:text="${r.session().notes()}"/></p>
+
+<h2>Signatures</h2>
+<table class="sign">
+    <tr>
+        <td><div class="muted">Caissier</div><span th:text="${r.session().cashierName()}"/></td>
+        <td><div class="muted">Titulaire / gérant</div>
+            <span th:if="${r.session().validatedBy() != null}" th:text="${'Validé par ' + r.session().validatedBy() + ' le ' + f.dateTime(r.session().validatedAt())}"/></td>
+    </tr>
+</table>
+<div style="margin-top: 8px;">
+    <img th:src="${qr}" style="width: 20mm; height: 20mm;"/>
+    <span class="muted" th:text="${'Empreinte : ' + fingerprint}"/>
+</div>
+</body>
+</html>

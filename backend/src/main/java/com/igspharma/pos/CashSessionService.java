@@ -1,0 +1,381 @@
+package com.igspharma.pos;
+
+import com.igspharma.audit.AuditService;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.api.GlobalExceptionHandler;
+import com.igspharma.common.api.PageResponse;
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.iam.User;
+import com.igspharma.iam.UserRepository;
+import com.igspharma.notification.NotificationService;
+import com.igspharma.platform.currency.CurrencyDenomination;
+import com.igspharma.platform.currency.TenantDenominationRepository;
+import com.igspharma.pos.domain.AccountMovement;
+import com.igspharma.pos.domain.AccountMovementRepository;
+import com.igspharma.pos.domain.CashCount;
+import com.igspharma.pos.domain.CashCountRepository;
+import com.igspharma.pos.domain.CashMovement;
+import com.igspharma.pos.domain.CashMovementRepository;
+import com.igspharma.pos.domain.CashSession;
+import com.igspharma.pos.domain.CashSessionRepository;
+import com.igspharma.pos.domain.CreditNote;
+import com.igspharma.pos.domain.CreditNoteRepository;
+import com.igspharma.pos.domain.PosEnums.AccountMovementType;
+import com.igspharma.pos.domain.PosEnums.CashMovementType;
+import com.igspharma.pos.domain.PosEnums.CountKind;
+import com.igspharma.pos.domain.PosEnums.PaymentMethod;
+import com.igspharma.pos.domain.PosEnums.SaleKind;
+import com.igspharma.pos.domain.PosEnums.SaleStatus;
+import com.igspharma.pos.domain.PosEnums.SessionStatus;
+import com.igspharma.pos.domain.Sale;
+import com.igspharma.pos.domain.SalePayment;
+import com.igspharma.pos.domain.SalePaymentRepository;
+import com.igspharma.pos.domain.SaleRepository;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Sessions de caisse : ouverture avec comptage des billets et pièces, entrées / sorties d'espèces,
+ * clôture (comptage, relevés obligatoires, montant théorique, écart), validation par le titulaire.
+ */
+@Service
+@RequiredArgsConstructor
+public class CashSessionService {
+
+    /** Écart (en valeur absolue) à partir duquel le titulaire est alerté. */
+    public static final long GAP_ALERT_THRESHOLD = 500;
+
+    public record CountLineRequest(@NotNull UUID denominationId, @Min(0) int quantity) {
+    }
+
+    @Schema(description = "Ouverture : comptage du fond de caisse par coupure")
+    public record OpenRequest(@Size(max = 20) @Schema(example = "MATIN") String team, UUID deviceId,
+                              @NotNull List<@Valid CountLineRequest> counts) {
+    }
+
+    public record MovementRequest(@NotNull CashMovementType type, @Positive long amount,
+                                  @NotBlank @Size(max = 300) String reason) {
+    }
+
+    @Schema(description = "Clôture : comptage, relevés (températures, Woyofal…), justification de l'écart")
+    public record CloseRequest(@NotNull List<@Valid CountLineRequest> counts,
+                               @Valid List<ReadingService.ReadingRequest> readings,
+                               @Size(max = 500) String differenceReason, @Size(max = 1000) String notes) {
+    }
+
+    public record SessionResponse(UUID id, String number, String team, UUID cashierId, String cashierName,
+                                  SessionStatus status, Instant openedAt, Instant closedAt, Instant validatedAt,
+                                  String validatedBy, long openingFloat, Long expectedCash, Long countedCash,
+                                  Long cashDifference, String differenceReason, String notes,
+                                  Map<String, Object> summary) {
+    }
+
+    public record CountResponse(CountKind kind, long total, List<CashCount.Line> lines, String countedBy,
+                                Instant countedAt) {
+    }
+
+    public record MovementResponse(UUID id, CashMovementType type, long amount, String reason, String userName,
+                                   Instant createdAt) {
+    }
+
+    @Schema(description = "Rapport de caisse")
+    public record ReportResponse(SessionResponse session, List<CountResponse> counts, List<MovementResponse> movements,
+                                 List<ReadingService.ReadingResponse> readings, Map<String, Object> live) {
+    }
+
+    private final CashSessionRepository sessions;
+    private final CashCountRepository counts;
+    private final CashMovementRepository movements;
+    private final SaleRepository sales;
+    private final SalePaymentRepository payments;
+    private final CreditNoteRepository creditNotes;
+    private final AccountMovementRepository accountMovements;
+    private final TenantDenominationRepository tenantDenominations;
+    private final UserRepository users;
+    private final ReadingService readings;
+    private final DocumentNumberService numbers;
+    private final NotificationService notifications;
+    private final AuditService audit;
+
+    @Transactional
+    public SessionResponse open(OpenRequest req, SellerContext seller) {
+        if (sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).isPresent()) {
+            throw new ApiException(ErrorCode.CASH_SESSION_ALREADY_OPEN);
+        }
+        CashSession s = new CashSession();
+        s.setNumber(numbers.next(DocumentNumberService.DocType.SH));
+        s.setTeam(req.team() == null ? null : req.team().toUpperCase());
+        s.setCashierId(seller.userId());
+        s.setCashierName(seller.name());
+        s.setDeviceId(req.deviceId() != null ? req.deviceId() : seller.deviceId());
+        CashCount count = buildCount(req.counts(), CountKind.OPENING);
+        s.setOpeningFloat(count.getTotal());
+        sessions.save(s);
+        count.setSessionId(s.getId());
+        counts.save(count);
+        audit.record("CASH_SESSION_OPENED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
+                "openingFloat", s.getOpeningFloat(), "team", String.valueOf(s.getTeam())));
+        return toResponse(s);
+    }
+
+    @Transactional(readOnly = true)
+    public SessionResponse current(SellerContext seller) {
+        return sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).map(this::toResponse)
+                .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
+    }
+
+    @Transactional
+    public MovementResponse addMovement(UUID sessionId, MovementRequest req, SellerContext seller) {
+        CashSession s = load(sessionId);
+        requireOwnOpen(s, seller);
+        if (req.type() == CashMovementType.CASH_OUT && req.amount() > expectedCash(s)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Sortie supérieure aux espèces théoriques en caisse");
+        }
+        CashMovement m = new CashMovement();
+        m.setId(UUID.randomUUID());
+        m.setSessionId(s.getId());
+        m.setType(req.type());
+        m.setAmount(req.amount());
+        m.setReason(req.reason());
+        m.setUserName(seller.name());
+        movements.save(m);
+        audit.record("CASH_" + req.type().name(), "CashSession", s.getId(), Map.of("amount", req.amount(),
+                "reason", req.reason()));
+        return new MovementResponse(m.getId(), m.getType(), m.getAmount(), m.getReason(), m.getUserName(), m.getCreatedAt());
+    }
+
+    /** Clôture : la caisse ne peut être clôturée que par son caissier (ou un titulaire via cash:validate). */
+    @Transactional
+    public SessionResponse close(UUID sessionId, CloseRequest req, SellerContext seller) {
+        CashSession s = load(sessionId);
+        if (s.getStatus() != SessionStatus.OPEN) {
+            throw new ApiException(ErrorCode.CASH_SESSION_STATE);
+        }
+        if (!s.getCashierId().equals(seller.userId()) && !seller.has("cash:validate")) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Seul le caissier ou le titulaire peut clôturer cette caisse");
+        }
+        List<ReadingService.ReadingRequest> given = req.readings() == null ? List.of() : req.readings();
+        for (String code : readings.requiredAtClose()) {
+            if (given.stream().noneMatch(r -> r.typeCode().equals(code))) {
+                throw new ApiException(ErrorCode.READING_REQUIRED, "Relevé obligatoire manquant : " + code,
+                        GlobalExceptionHandler.details("typeCode", code));
+            }
+        }
+        CashCount closing = buildCount(req.counts(), CountKind.CLOSING);
+        long expected = expectedCash(s);
+        long difference = closing.getTotal() - expected;
+        if (difference != 0 && (req.differenceReason() == null || req.differenceReason().isBlank())) {
+            throw new ApiException(ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED, ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED
+                    .defaultMessage(), GlobalExceptionHandler.details("expected", expected, "counted", closing.getTotal(),
+                    "difference", difference));
+        }
+        closing.setSessionId(s.getId());
+        counts.save(closing);
+        readings.record(given, s.getId());
+        Map<String, Object> summary = summary(s);
+        summary.put("expectedCash", expected);
+        summary.put("countedCash", closing.getTotal());
+        summary.put("difference", difference);
+        s.setSummary(summary);
+        s.setExpectedCash(expected);
+        s.setCountedCash(closing.getTotal());
+        s.setCashDifference(difference);
+        s.setDifferenceReason(req.differenceReason());
+        s.setNotes(req.notes());
+        s.setStatus(SessionStatus.CLOSED);
+        s.setClosedAt(Instant.now());
+        sessions.save(s);
+        if (Math.abs(difference) >= GAP_ALERT_THRESHOLD) {
+            for (User u : users.findAll()) {
+                if (u.getStatus() == User.Status.ACTIVE && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
+                    notifications.notifyUser(u.getId(), "CASH_GAP", "Écart de caisse " + s.getNumber(),
+                            s.getCashierName() + " : écart de " + difference + " (" + req.differenceReason() + ")",
+                            "/caisse/sessions/" + s.getId());
+                }
+            }
+        }
+        audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
+                "expected", expected, "counted", closing.getTotal(), "difference", difference));
+        return toResponse(s);
+    }
+
+    @Transactional
+    public SessionResponse validate(UUID sessionId, SellerContext seller) {
+        CashSession s = load(sessionId);
+        if (s.getStatus() != SessionStatus.CLOSED) {
+            throw new ApiException(ErrorCode.CASH_SESSION_STATE, "Seule une session clôturée peut être validée");
+        }
+        s.setStatus(SessionStatus.VALIDATED);
+        s.setValidatedAt(Instant.now());
+        s.setValidatedBy(seller.name());
+        sessions.save(s);
+        audit.record("CASH_SESSION_VALIDATED", "CashSession", s.getId(), Map.of("number", s.getNumber()));
+        return toResponse(s);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<SessionResponse> search(SessionStatus status, Instant from, Instant to, Pageable pageable) {
+        return PageResponse.of(sessions.search(status, from, to, pageable), this::toResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public ReportResponse report(UUID sessionId, SellerContext seller) {
+        CashSession s = load(sessionId);
+        if (!s.getCashierId().equals(seller.userId()) && !seller.has("cash:validate")) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Rapport réservé au caissier de la session et au titulaire");
+        }
+        Map<String, Object> live = s.getStatus() == SessionStatus.OPEN ? summary(s) : s.getSummary();
+        if (s.getStatus() == SessionStatus.OPEN) {
+            live.put("expectedCash", expectedCash(s));
+        }
+        return new ReportResponse(toResponse(s),
+                counts.findBySessionId(s.getId()).stream().map(c -> new CountResponse(c.getKind(), c.getTotal(),
+                        c.getLines(), c.getCountedBy(), c.getCountedAt())).toList(),
+                movements.findBySessionIdOrderByCreatedAt(s.getId()).stream().map(m -> new MovementResponse(m.getId(),
+                        m.getType(), m.getAmount(), m.getReason(), m.getUserName(), m.getCreatedAt())).toList(),
+                readings.forSession(s.getId()), live);
+    }
+
+    // ============================================================ calculs
+
+    /**
+     * Espèces théoriques = fond + ventes en espèces + règlements de bons en espèces + entrées
+     * - sorties - remboursements d'avoirs en espèces. (Les ventes annulées ne comptent pas.)
+     */
+    long expectedCash(CashSession s) {
+        List<Sale> completed = sales.findBySessionId(s.getId()).stream()
+                .filter(x -> x.getStatus() == SaleStatus.COMPLETED).toList();
+        long cashSales = completed.isEmpty() ? 0 : payments.findBySaleIdIn(completed.stream().map(Sale::getId).toList())
+                .stream().filter(p -> p.getMethod() == PaymentMethod.CASH).mapToLong(SalePayment::getAmount).sum();
+        long cashCollected = accountMovements.findBySessionId(s.getId()).stream()
+                .filter(m -> m.getType() == AccountMovementType.PAYMENT && "CASH".equals(m.getMethod()))
+                .mapToLong(AccountMovement::getAmount).sum();
+        long in = 0;
+        long out = 0;
+        for (CashMovement m : movements.findBySessionIdOrderByCreatedAt(s.getId())) {
+            if (m.getType() == CashMovementType.CASH_IN) {
+                in += m.getAmount();
+            } else {
+                out += m.getAmount();
+            }
+        }
+        long cashRefunds = creditNotes.findBySessionId(s.getId()).stream()
+                .filter(c -> "CASH".equals(c.getRefundMethod())).mapToLong(CreditNote::getTotal).sum();
+        return s.getOpeningFloat() + cashSales + cashCollected + in - out - cashRefunds;
+    }
+
+    Map<String, Object> summary(CashSession s) {
+        List<Sale> all = sales.findBySessionId(s.getId());
+        List<Sale> completed = all.stream().filter(x -> x.getStatus() == SaleStatus.COMPLETED).toList();
+        List<Sale> voided = all.stream().filter(x -> x.getStatus() == SaleStatus.VOIDED).toList();
+        Map<UUID, List<SalePayment>> ps = completed.isEmpty() ? Map.of()
+                : payments.findBySaleIdIn(completed.stream().map(Sale::getId).toList()).stream()
+                .collect(Collectors.groupingBy(SalePayment::getSaleId));
+        SaleDtos.TeamSummary sales = SaleService.summarize(s.getTeam() == null ? "SANS_EQUIPE" : s.getTeam(), completed, ps);
+        Map<String, Long> collected = new LinkedHashMap<>();
+        for (AccountMovement m : accountMovements.findBySessionId(s.getId())) {
+            if (m.getType() == AccountMovementType.PAYMENT) {
+                collected.merge(m.getMethod(), m.getAmount(), Long::sum);
+            }
+        }
+        Map<String, Long> refunds = new LinkedHashMap<>();
+        for (CreditNote c : creditNotes.findBySessionId(s.getId())) {
+            refunds.merge(c.getRefundMethod(), c.getTotal(), Long::sum);
+        }
+        long in = 0;
+        long out = 0;
+        for (CashMovement m : movements.findBySessionIdOrderByCreatedAt(s.getId())) {
+            if (m.getType() == CashMovementType.CASH_IN) {
+                in += m.getAmount();
+            } else {
+                out += m.getAmount();
+            }
+        }
+        long margin = completed.stream().filter(x -> x.getKind() == SaleKind.SALE)
+                .mapToLong(x -> x.getTotal() - x.getCostTotal()).sum();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("openingFloat", s.getOpeningFloat());
+        m.put("salesCount", sales.sales());
+        m.put("revenue", sales.revenue());
+        m.put("averageBasket", sales.averageBasket());
+        m.put("discounts", sales.discounts());
+        m.put("byPaymentMethod", sales.byMethod());
+        m.put("thirdPartyAmount", sales.payerAmount());
+        m.put("creditGranted", sales.credit());
+        m.put("visaSales", sales.visaSales());
+        m.put("visaRevenue", sales.visaRevenue());
+        m.put("grossMargin", margin);
+        m.put("voidedCount", voided.size());
+        m.put("voidedTotal", voided.stream().mapToLong(Sale::getTotal).sum());
+        m.put("refunds", refunds);
+        m.put("creditCollected", collected);
+        m.put("cashIn", in);
+        m.put("cashOut", out);
+        return m;
+    }
+
+    private CashCount buildCount(List<CountLineRequest> requests, CountKind kind) {
+        Map<UUID, CurrencyDenomination> enabled = tenantDenominations.findEnabledForTenant(TenantContext.requireTenantId())
+                .stream().collect(Collectors.toMap(CurrencyDenomination::getId, Function.identity()));
+        List<CashCount.Line> out = new ArrayList<>();
+        long total = 0;
+        for (CountLineRequest r : requests) {
+            CurrencyDenomination d = enabled.get(r.denominationId());
+            if (d == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Coupure inconnue ou désactivée");
+            }
+            if (r.quantity() == 0) {
+                continue;
+            }
+            long amount = d.getValue() * r.quantity();
+            out.add(new CashCount.Line(d.getId(), d.getLabel(), d.getValue(), r.quantity(), amount));
+            total += amount;
+        }
+        CashCount c = new CashCount();
+        c.setId(UUID.randomUUID());
+        c.setKind(kind);
+        c.setLines(out);
+        c.setTotal(total);
+        c.setCountedBy(TenantContext.actorName());
+        return c;
+    }
+
+    private void requireOwnOpen(CashSession s, SellerContext seller) {
+        if (s.getStatus() != SessionStatus.OPEN) {
+            throw new ApiException(ErrorCode.CASH_SESSION_STATE);
+        }
+        if (!s.getCashierId().equals(seller.userId())) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Session d'un autre caissier");
+        }
+    }
+
+    private CashSession load(UUID id) {
+        return sessions.findById(id).orElseThrow(() -> ApiException.notFound("Session de caisse"));
+    }
+
+    private SessionResponse toResponse(CashSession s) {
+        return new SessionResponse(s.getId(), s.getNumber(), s.getTeam(), s.getCashierId(), s.getCashierName(),
+                s.getStatus(), s.getOpenedAt(), s.getClosedAt(), s.getValidatedAt(), s.getValidatedBy(),
+                s.getOpeningFloat(), s.getExpectedCash(), s.getCountedCash(), s.getCashDifference(),
+                s.getDifferenceReason(), s.getNotes(), s.getSummary());
+    }
+}

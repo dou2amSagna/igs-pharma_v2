@@ -1,0 +1,580 @@
+package com.igspharma.purchasing;
+
+import com.igspharma.audit.AuditService;
+import com.igspharma.catalog.CatalogDtos;
+import com.igspharma.catalog.CatalogService;
+import com.igspharma.catalog.domain.CatalogEnums.CodeType;
+import com.igspharma.catalog.domain.CatalogEnums.MovementType;
+import com.igspharma.catalog.domain.Product;
+import com.igspharma.catalog.domain.ProductRepository;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.api.GlobalExceptionHandler;
+import com.igspharma.common.api.PageResponse;
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.importexport.Tabular;
+import com.igspharma.media.MediaService;
+import com.igspharma.pos.DocumentNumberService;
+import com.igspharma.purchasing.PurchasingDtos.DeliveryLineRequest;
+import com.igspharma.purchasing.PurchasingDtos.DeliveryLineResponse;
+import com.igspharma.purchasing.PurchasingDtos.DeliveryRequest;
+import com.igspharma.purchasing.PurchasingDtos.DeliveryResponse;
+import com.igspharma.purchasing.domain.Delivery;
+import com.igspharma.purchasing.domain.DeliveryLine;
+import com.igspharma.purchasing.domain.DeliveryLineRepository;
+import com.igspharma.purchasing.domain.DeliveryRepository;
+import com.igspharma.purchasing.domain.ExchangeConfig;
+import com.igspharma.purchasing.domain.PurchaseOrder;
+import com.igspharma.purchasing.domain.PurchaseOrderLine;
+import com.igspharma.purchasing.domain.PurchaseOrderLineRepository;
+import com.igspharma.purchasing.domain.PurchaseOrderRepository;
+import com.igspharma.purchasing.domain.PurchasingEnums.DeliverySource;
+import com.igspharma.purchasing.domain.PurchasingEnums.DeliveryStatus;
+import com.igspharma.purchasing.domain.PurchasingEnums.MatchMethod;
+import com.igspharma.purchasing.domain.PurchasingEnums.OrderStatus;
+import com.igspharma.purchasing.domain.Supplier;
+import com.igspharma.purchasing.domain.SupplierExchangeProfile;
+import com.igspharma.purchasing.domain.SupplierRepository;
+import com.igspharma.reference.domain.GlobalProduct;
+import com.igspharma.reference.domain.GlobalProductCode;
+import com.igspharma.reference.domain.GlobalProductCodeRepository;
+import com.igspharma.stock.StockService;
+import com.igspharma.stock.domain.Batch;
+import lombok.RequiredArgsConstructor;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Bons de livraison : saisie manuelle ou import du fichier du fournisseur (CSV / Excel / PDF texte) selon
+ * son profil d'échange, rapprochement avec la commande et le catalogue, écran de contrôle (quantités,
+ * lots, péremptions), puis validation : entrée en stock par lot, prix d'achat, détail CH, suivi du BC.
+ */
+@Service
+@RequiredArgsConstructor
+public class DeliveryService {
+
+    /** Péremption jugée courte à la réception (alerte). */
+    static final int SHORT_EXPIRY_MONTHS = 6;
+
+    private final DeliveryRepository deliveries;
+    private final DeliveryLineRepository lines;
+    private final PurchaseOrderRepository orders;
+    private final PurchaseOrderLineRepository orderLines;
+    private final SupplierRepository suppliers;
+    private final ProductRepository products;
+    private final GlobalProductCodeRepository globalCodes;
+    private final SupplierService supplierService;
+    private final ProductCodeResolver resolver;
+    private final CatalogService catalog;
+    private final StockService stock;
+    private final MediaService media;
+    private final DocumentNumberService numbers;
+    private final AuditService audit;
+
+    // ============================================================ création
+
+    /** BL saisi ; sans lignes et avec une commande, il est prérempli avec les quantités restant à recevoir. */
+    @Transactional
+    public DeliveryResponse create(DeliveryRequest req) {
+        Supplier s = supplierService.load(req.supplierId());
+        PurchaseOrder order = req.orderId() == null ? null : orderFor(req.orderId(), s);
+        Delivery d = header(s, order, req.supplierReference(), req.deliveredOn(), DeliverySource.MANUAL, null);
+        d.setNotes(req.notes());
+        deliveries.save(d);
+        int no = 1;
+        if (req.lines() != null && !req.lines().isEmpty()) {
+            for (DeliveryLineRequest r : req.lines()) {
+                DeliveryLine l = newLine(d, no++);
+                apply(l, r, s);
+                lines.save(l);
+            }
+        } else if (order != null) {
+            for (PurchaseOrderLine ol : orderLines.findByOrderIdOrderByLineNo(order.getId())) {
+                int remaining = ol.getQuantity() - ol.getReceivedQty();
+                if (remaining <= 0) {
+                    continue;
+                }
+                DeliveryLine l = newLine(d, no++);
+                l.setProductId(ol.getProductId());
+                l.setRawLabel(ol.getLabel());
+                l.setMatchMethod(MatchMethod.MANUAL);
+                l.setQuantity(remaining);
+                l.setUnitPrice(ol.getUnitPrice());
+                l.setVatRate(ol.getVatRate());
+                lines.save(l);
+            }
+        }
+        linkOrder(d, order);
+        recompute(d);
+        audit.record("DELIVERY_CREATED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName()));
+        return get(d.getId());
+    }
+
+    /** Import du BL du fournisseur (CSV, Excel ou PDF texte) : lecture selon le profil, rapprochement, brouillon. */
+    @Transactional
+    public DeliveryResponse importFile(UUID supplierId, UUID orderId, MultipartFile file) {
+        Supplier s = supplierService.load(supplierId);
+        SupplierExchangeProfile profile = supplierService.requireProfile(s);
+        PurchaseOrder order = orderId == null ? null : orderFor(orderId, s);
+        byte[] content;
+        try {
+            content = file.getBytes();
+        } catch (IOException e) {
+            throw new ApiException(ErrorCode.BAD_FILE);
+        }
+        String name = file.getOriginalFilename() == null ? "bl" : file.getOriginalFilename().toLowerCase();
+        boolean pdf = name.endsWith(".pdf") || "application/pdf".equals(file.getContentType());
+        ExchangeFormats.ParsedDelivery parsed;
+        if (pdf) {
+            ExchangeConfig.DeliveryPdf f = Optional.ofNullable(profile.getConfig().deliveryPdf()).orElseThrow(() ->
+                    new ApiException(ErrorCode.EXCHANGE_PROFILE_MISSING, "Le profil de " + s.getName() + " ne lit pas les BL PDF"));
+            parsed = ExchangeFormats.parseText(pdfText(content), f);
+        } else {
+            ExchangeConfig.DeliveryCsv f = Optional.ofNullable(profile.getConfig().deliveryCsv()).orElseThrow(() ->
+                    new ApiException(ErrorCode.EXCHANGE_PROFILE_MISSING, "Le profil de " + s.getName() + " ne lit pas les BL CSV"));
+            parsed = ExchangeFormats.parseRows(Tabular.read(content, name), f);
+        }
+        Delivery d = header(s, order, parsed.reference(), LocalDate.now(), pdf ? DeliverySource.PDF : DeliverySource.CSV,
+                profile.getVersion());
+        deliveries.save(d);
+        d.setSourceMediaId(media.store(file, "DELIVERY", d.getId().toString(), false).id());
+        int no = 1;
+        for (ExchangeFormats.ParsedLine p : parsed.lines()) {
+            DeliveryLine l = newLine(d, no++);
+            l.setRawCode(p.code());
+            l.setRawLabel(p.label());
+            l.setQuantity(Math.max(0, p.quantity()));
+            l.setFreeQuantity(Math.max(0, p.freeQuantity()));
+            l.setLotNumber(p.lot());
+            l.setExpiryDate(p.expiry());
+            resolver.match(p.code(), p.label(), s.getGlobalSupplierId()).ifPresent(m -> {
+                l.setProductId(m.product().getId());
+                l.setMatchMethod(m.method());
+            });
+            Product product = l.getProductId() == null ? null : products.findById(l.getProductId()).orElse(null);
+            l.setUnitPrice(p.unitPrice() != null ? p.unitPrice() : product != null ? product.getPurchasePriceBox() : 0);
+            l.setVatRate(p.vatRate() != null ? p.vatRate() : product != null && product.getVatRate() != null
+                    ? product.getVatRate() : BigDecimal.ZERO);
+            lines.save(l);
+        }
+        linkOrder(d, order);
+        recompute(d);
+        audit.record("DELIVERY_IMPORTED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName(),
+                "format", pdf ? "PDF" : "CSV", "lines", parsed.lines().size(), "profileVersion", profile.getVersion()));
+        return get(d.getId());
+    }
+
+    static String pdfText(byte[] content) {
+        try (PDDocument doc = Loader.loadPDF(content)) {
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            String text = stripper.getText(doc);
+            if (text.isBlank()) {
+                throw new ApiException(ErrorCode.FILE_UNREADABLE, "PDF sans texte (document scanné) : saisir le BL ou "
+                        + "importer le fichier CSV du fournisseur");
+            }
+            return text;
+        } catch (IOException e) {
+            throw new ApiException(ErrorCode.FILE_UNREADABLE, "PDF illisible");
+        }
+    }
+
+    // ======================================================== écran de contrôle
+
+    @Transactional
+    public DeliveryResponse addLine(UUID deliveryId, DeliveryLineRequest req) {
+        Delivery d = draft(deliveryId);
+        int no = lines.findByDeliveryIdOrderByLineNo(deliveryId).stream().mapToInt(DeliveryLine::getLineNo).max().orElse(0) + 1;
+        DeliveryLine l = newLine(d, no);
+        apply(l, req, supplierService.load(d.getSupplierId()));
+        lines.save(l);
+        linkOrder(d, d.getOrderId() == null ? null : orders.findById(d.getOrderId()).orElse(null));
+        recompute(d);
+        return get(deliveryId);
+    }
+
+    /** Correction d'une ligne : article, quantités reçues, lot, péremption, prix, destination au détail, ligne ignorée. */
+    @Transactional
+    public DeliveryResponse updateLine(UUID deliveryId, UUID lineId, DeliveryLineRequest req) {
+        Delivery d = draft(deliveryId);
+        DeliveryLine l = lines.findById(lineId).filter(x -> x.getDeliveryId().equals(deliveryId))
+                .orElseThrow(() -> ApiException.notFound("Ligne de BL"));
+        apply(l, req, supplierService.load(d.getSupplierId()));
+        lines.save(l);
+        linkOrder(d, d.getOrderId() == null ? null : orders.findById(d.getOrderId()).orElse(null));
+        recompute(d);
+        return get(deliveryId);
+    }
+
+    @Transactional
+    public DeliveryResponse deleteLine(UUID deliveryId, UUID lineId) {
+        Delivery d = draft(deliveryId);
+        DeliveryLine l = lines.findById(lineId).filter(x -> x.getDeliveryId().equals(deliveryId))
+                .orElseThrow(() -> ApiException.notFound("Ligne de BL"));
+        lines.delete(l);
+        lines.flush();
+        recompute(d);
+        return get(deliveryId);
+    }
+
+    /** Crée l'article manquant à partir du référentiel (code de la ligne) ou, à défaut, de la ligne elle-même. */
+    @Transactional
+    public DeliveryResponse createProduct(UUID deliveryId, UUID lineId) {
+        draft(deliveryId);
+        DeliveryLine l = lines.findById(lineId).filter(x -> x.getDeliveryId().equals(deliveryId))
+                .orElseThrow(() -> ApiException.notFound("Ligne de BL"));
+        if (l.getProductId() != null) {
+            throw new ApiException(ErrorCode.CONFLICT, "La ligne est déjà rattachée à un article");
+        }
+        GlobalProduct g = l.getRawCode() == null ? null : globalCodes.findByCode(l.getRawCode().trim()).stream()
+                .map(GlobalProductCode::getGlobalProduct).findFirst().orElse(null);
+        String name = g != null ? g.getDesignation() : l.getRawLabel();
+        if (name == null || name.isBlank()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Désignation inconnue : créer l'article depuis le catalogue");
+        }
+        long salePrice = g != null && g.getPublicPriceBox() != null ? g.getPublicPriceBox() : l.getUnitPrice();
+        List<CatalogDtos.BarcodeDto> codes = new ArrayList<>();
+        if (l.getRawCode() != null && l.getRawCode().matches("\\d{6,14}")) {
+            codes.add(new CatalogDtos.BarcodeDto(l.getRawCode().length() >= 12 ? CodeType.EAN : CodeType.CIP, l.getRawCode()));
+        }
+        CatalogDtos.ProductResponse created = catalog.create(new CatalogDtos.ProductRequest(name.trim(), null,
+                g == null ? null : g.getDci(), g == null ? null : g.getDosage(), g == null ? null : g.getForm(),
+                g == null ? null : g.getPackaging(), g == null ? null : g.getLaboratory(), null, null,
+                g == null ? null : g.getDrugSchedule(), g == null ? null : g.getRubric(), g != null && g.isSocialList(),
+                g != null && g.isRxRequired(), l.getVatRate(), l.getUnitPrice(), salePrice, false,
+                g == null ? 1 : g.getUnitsPerBox(), g == null ? null : g.getRetailUnitLabel(), null, null, null, true,
+                null, codes, g == null ? null : g.getId()));
+        l.setProductId(created.id());
+        l.setMatchMethod(MatchMethod.CREATED);
+        lines.save(l);
+        audit.record("DELIVERY_PRODUCT_CREATED", "Product", created.id(), Map.of("delivery", deliveryId.toString(),
+                "name", created.name(), "fromReference", g != null));
+        return get(deliveryId);
+    }
+
+    // ============================================================ validation
+
+    @Transactional
+    public DeliveryResponse validate(UUID id, PurchasingDtos.ValidateRequest req) {
+        Delivery d = draft(id);
+        Supplier s = supplierService.load(d.getSupplierId());
+        List<DeliveryLine> ls = lines.findByDeliveryIdOrderByLineNo(id).stream()
+                .filter(l -> !l.isIgnored() && l.getQuantity() + l.getFreeQuantity() > 0).toList();
+        if (ls.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Aucune ligne à réceptionner");
+        }
+        List<String> unmatched = ls.stream().filter(l -> l.getProductId() == null).map(DeliveryService::labelOf).toList();
+        if (!unmatched.isEmpty()) {
+            throw new ApiException(ErrorCode.DELIVERY_UNMATCHED, unmatched.size() + " ligne(s) sans article",
+                    GlobalExceptionHandler.details("lines", unmatched));
+        }
+        LocalDate today = LocalDate.now();
+        Map<UUID, Product> prods = productsById(ls.stream().map(DeliveryLine::getProductId).collect(Collectors.toSet()));
+        boolean allowMissing = req != null && Boolean.TRUE.equals(req.allowMissingExpiry());
+        List<String> noExpiry = ls.stream().filter(l -> l.getExpiryDate() == null && prods.get(l.getProductId()).isTrackStock())
+                .map(DeliveryService::labelOf).toList();
+        if (!noExpiry.isEmpty() && !allowMissing) {
+            throw new ApiException(ErrorCode.EXPIRY_REQUIRED, noExpiry.size() + " ligne(s) sans date de péremption",
+                    GlobalExceptionHandler.details("lines", noExpiry));
+        }
+        List<String> expired = ls.stream().filter(l -> l.getExpiryDate() != null && l.getExpiryDate().isBefore(today))
+                .map(DeliveryService::labelOf).toList();
+        if (!expired.isEmpty()) {
+            throw new ApiException(ErrorCode.BATCH_EXPIRED, "Produits déjà périmés à la réception",
+                    GlobalExceptionHandler.details("lines", expired));
+        }
+        List<Map<String, Object>> priceChanges = new ArrayList<>();
+        for (DeliveryLine l : ls) {
+            Product p = prods.get(l.getProductId());
+            boolean productChanged = false;
+            if (l.isForRetail() && !p.isRetailEnabled()) {
+                if (p.getUnitsPerBox() <= 1) {
+                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "Vente au détail impossible pour " + p.getName()
+                            + " : nombre d'unités par boîte non renseigné");
+                }
+                p.setRetailEnabled(true);
+                p.setRetailPrice(l.getRetailPrice() != null ? l.getRetailPrice() : suggestedRetail(p));
+                productChanged = true;
+            }
+            if (l.getUnitPrice() > 0 && l.getUnitPrice() != p.getPurchasePriceBox()) {
+                priceChanges.add(Map.of("product", p.getName(), "before", p.getPurchasePriceBox(), "after", l.getUnitPrice()));
+                p.setPurchasePriceBox(l.getUnitPrice());
+                productChanged = true;
+            }
+            if (productChanged) {
+                products.save(p);
+                catalog.recordPrice(p);
+            }
+            int boxes = l.getQuantity() + l.getFreeQuantity();
+            // Les unités gratuites diminuent le coût réel de chaque boîte du lot
+            long cost = boxes == 0 ? l.getUnitPrice() : Math.round((double) l.getUnitPrice() * l.getQuantity() / boxes);
+            Batch b = stock.receiveInternal(p, l.getLotNumber(), l.getExpiryDate(), boxes, 0, cost, s.getName(),
+                    MovementType.RECEIPT, "BL " + d.getNumber() + (d.getSupplierReference() == null ? ""
+                            : " (" + d.getSupplierReference() + ")"), "DELIVERY", d.getNumber());
+            l.setBatchId(b.getId());
+            lines.save(l);
+        }
+        updateOrder(d, ls);
+        recompute(d);
+        d.setStatus(DeliveryStatus.VALIDATED);
+        d.setValidatedAt(Instant.now());
+        d.setValidatedBy(TenantContext.actorName());
+        deliveries.save(d);
+        audit.record("DELIVERY_VALIDATED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName(),
+                "lines", ls.size(), "totalTtc", d.getTotalTtc(), "priceChanges", priceChanges));
+        return get(id);
+    }
+
+    private void updateOrder(Delivery d, List<DeliveryLine> ls) {
+        if (d.getOrderId() == null) {
+            return;
+        }
+        PurchaseOrder o = orders.findById(d.getOrderId()).orElseThrow();
+        Map<UUID, PurchaseOrderLine> byId = orderLines.findByOrderIdOrderByLineNo(o.getId()).stream()
+                .collect(Collectors.toMap(PurchaseOrderLine::getId, Function.identity()));
+        for (DeliveryLine l : ls) {
+            PurchaseOrderLine ol = l.getOrderLineId() == null ? null : byId.get(l.getOrderLineId());
+            if (ol != null) {
+                ol.setReceivedQty(ol.getReceivedQty() + l.getQuantity());
+                orderLines.save(ol);
+            }
+        }
+        boolean complete = byId.values().stream().allMatch(ol -> ol.getReceivedQty() >= ol.getQuantity());
+        o.setStatus(complete ? OrderStatus.RECEIVED : OrderStatus.PARTIAL);
+        orders.save(o);
+    }
+
+    @Transactional
+    public DeliveryResponse cancel(UUID id) {
+        Delivery d = draft(id);
+        d.setStatus(DeliveryStatus.CANCELLED);
+        deliveries.save(d);
+        audit.record("DELIVERY_CANCELLED", "Delivery", d.getId(), Map.of("number", d.getNumber()));
+        return get(id);
+    }
+
+    // ================================================================ lecture
+
+    @Transactional(readOnly = true)
+    public DeliveryResponse get(UUID id) {
+        Delivery d = load(id);
+        Supplier s = supplierService.load(d.getSupplierId());
+        List<DeliveryLine> ls = lines.findByDeliveryIdOrderByLineNo(id);
+        Map<UUID, Product> prods = productsById(ls.stream().map(DeliveryLine::getProductId).filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+        PurchaseOrder order = d.getOrderId() == null ? null : orders.findById(d.getOrderId()).orElse(null);
+        List<PurchasingDtos.OrderLineResponse> notDelivered = List.of();
+        if (order != null && d.getStatus() == DeliveryStatus.DRAFT) {
+            Set<UUID> delivered = ls.stream().map(DeliveryLine::getProductId).filter(Objects::nonNull).collect(Collectors.toSet());
+            notDelivered = orderLines.findByOrderIdOrderByLineNo(order.getId()).stream()
+                    .filter(ol -> !delivered.contains(ol.getProductId()) && ol.getReceivedQty() < ol.getQuantity())
+                    .map(ol -> PurchaseOrderService.lineResponse(ol, null)).toList();
+        }
+        List<DeliveryLineResponse> lineResponses = ls.stream().map(l -> lineResponse(l, prods.get(l.getProductId()))).toList();
+        int unmatched = (int) ls.stream().filter(l -> !l.isIgnored() && l.getProductId() == null).count();
+        return new DeliveryResponse(d.getId(), d.getNumber(), s.getId(), s.getName(), d.getOrderId(),
+                order == null ? null : order.getNumber(), d.getSupplierReference(), d.getDeliveredOn(), d.getStatus(),
+                d.getSource(), d.getSourceMediaId(), d.getProfileVersion(), d.getTotalHt(), d.getTotalVat(), d.getTotalTtc(),
+                d.getValidatedAt(), d.getValidatedBy(), d.getNotes(), unmatched, lineResponses, notDelivered);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<DeliveryResponse> search(DeliveryStatus status, UUID supplierId, LocalDate from, LocalDate to,
+                                                 Pageable pageable) {
+        Map<UUID, String> names = suppliers.findAll().stream().collect(Collectors.toMap(Supplier::getId, Supplier::getName));
+        return PageResponse.of(deliveries.search(status, supplierId, from, to, pageable), d -> new DeliveryResponse(
+                d.getId(), d.getNumber(), d.getSupplierId(), names.get(d.getSupplierId()), d.getOrderId(), null,
+                d.getSupplierReference(), d.getDeliveredOn(), d.getStatus(), d.getSource(), d.getSourceMediaId(),
+                d.getProfileVersion(), d.getTotalHt(), d.getTotalVat(), d.getTotalTtc(), d.getValidatedAt(),
+                d.getValidatedBy(), d.getNotes(), 0, List.of(), List.of()));
+    }
+
+    // ============================================================ utilitaires
+
+    private Delivery header(Supplier s, PurchaseOrder order, String reference, LocalDate deliveredOn,
+                            DeliverySource source, Integer profileVersion) {
+        String ref = reference == null || reference.isBlank() ? null : reference.trim();
+        if (ref != null && deliveries.existsBySupplierIdAndSupplierReferenceIgnoreCaseAndStatusNot(s.getId(), ref,
+                DeliveryStatus.CANCELLED)) {
+            throw new ApiException(ErrorCode.DELIVERY_DUPLICATE, "BL " + ref + " de " + s.getName() + " déjà enregistré");
+        }
+        Delivery d = new Delivery();
+        d.setNumber(numbers.next(DocumentNumberService.DocType.BL));
+        d.setSupplierId(s.getId());
+        d.setOrderId(order == null ? null : order.getId());
+        d.setSupplierReference(ref);
+        d.setDeliveredOn(deliveredOn == null ? LocalDate.now() : deliveredOn);
+        d.setSource(source);
+        d.setProfileVersion(profileVersion);
+        return d;
+    }
+
+    private PurchaseOrder orderFor(UUID orderId, Supplier s) {
+        PurchaseOrder o = orders.findById(orderId).orElseThrow(() -> ApiException.notFound("Commande"));
+        if (!o.getSupplierId().equals(s.getId())) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "La commande " + o.getNumber() + " est adressée à un autre fournisseur");
+        }
+        if (o.getStatus() == OrderStatus.CANCELLED || o.getStatus() == OrderStatus.RECEIVED) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, "Commande " + o.getNumber() + " : statut " + o.getStatus());
+        }
+        return o;
+    }
+
+    private static DeliveryLine newLine(Delivery d, int no) {
+        DeliveryLine l = new DeliveryLine();
+        l.setId(UUID.randomUUID());
+        l.setDeliveryId(d.getId());
+        l.setLineNo(no);
+        return l;
+    }
+
+    private void apply(DeliveryLine l, DeliveryLineRequest r, Supplier s) {
+        if (r.productId() != null) {
+            if (!r.productId().equals(l.getProductId())) {
+                products.findById(r.productId()).orElseThrow(() -> ApiException.notFound("Article"));
+                l.setProductId(r.productId());
+                l.setMatchMethod(MatchMethod.MANUAL);
+            }
+        } else if (l.getProductId() == null && (r.rawCode() != null || r.rawLabel() != null)) {
+            resolver.match(r.rawCode(), r.rawLabel(), s.getGlobalSupplierId()).ifPresent(m -> {
+                l.setProductId(m.product().getId());
+                l.setMatchMethod(m.method());
+            });
+        }
+        if (r.rawCode() != null) {
+            l.setRawCode(r.rawCode());
+        }
+        if (r.rawLabel() != null) {
+            l.setRawLabel(r.rawLabel());
+        }
+        l.setQuantity(r.quantity());
+        l.setFreeQuantity(r.freeQuantity() == null ? 0 : r.freeQuantity());
+        l.setLotNumber(r.lotNumber());
+        l.setExpiryDate(r.expiryDate());
+        Product p = l.getProductId() == null ? null : products.findById(l.getProductId()).orElse(null);
+        l.setUnitPrice(r.unitPrice() != null ? r.unitPrice() : p != null ? p.getPurchasePriceBox() : 0);
+        l.setVatRate(r.vatRate() != null ? r.vatRate() : p != null && p.getVatRate() != null ? p.getVatRate() : BigDecimal.ZERO);
+        l.setForRetail(Boolean.TRUE.equals(r.forRetail()));
+        l.setRetailPrice(r.retailPrice());
+        l.setIgnored(Boolean.TRUE.equals(r.ignored()));
+    }
+
+    /** Rattache les lignes du BL aux lignes de la commande (même article). */
+    private void linkOrder(Delivery d, PurchaseOrder order) {
+        if (order == null) {
+            return;
+        }
+        Map<UUID, PurchaseOrderLine> byProduct = orderLines.findByOrderIdOrderByLineNo(order.getId()).stream()
+                .collect(Collectors.toMap(PurchaseOrderLine::getProductId, Function.identity()));
+        for (DeliveryLine l : lines.findByDeliveryIdOrderByLineNo(d.getId())) {
+            PurchaseOrderLine ol = l.getProductId() == null ? null : byProduct.get(l.getProductId());
+            l.setOrderLineId(ol == null ? null : ol.getId());
+            l.setOrderedQty(ol == null ? null : ol.getQuantity() - ol.getReceivedQty());
+            lines.save(l);
+        }
+    }
+
+    private void recompute(Delivery d) {
+        long ht = 0;
+        long vat = 0;
+        for (DeliveryLine l : lines.findByDeliveryIdOrderByLineNo(d.getId())) {
+            if (l.isIgnored()) {
+                continue;
+            }
+            long amount = l.getUnitPrice() * l.getQuantity();
+            ht += amount;
+            vat += PurchaseOrderService.vat(amount, l.getVatRate());
+        }
+        d.setTotalHt(ht);
+        d.setTotalVat(vat);
+        d.setTotalTtc(ht + vat);
+        deliveries.save(d);
+    }
+
+    private DeliveryLineResponse lineResponse(DeliveryLine l, Product p) {
+        List<String> warnings = new ArrayList<>();
+        LocalDate today = LocalDate.now();
+        if (l.isIgnored()) {
+            warnings.add("Ligne ignorée");
+        } else {
+            if (p == null) {
+                warnings.add("Article non reconnu : le choisir ou le créer");
+            } else if (l.getMatchMethod() == MatchMethod.LABEL) {
+                warnings.add("Article proposé d'après la désignation : à vérifier");
+            }
+            if (l.getExpiryDate() == null) {
+                warnings.add("Date de péremption manquante");
+            } else if (l.getExpiryDate().isBefore(today)) {
+                warnings.add("Produit périmé");
+            } else if (l.getExpiryDate().isBefore(today.plusMonths(SHORT_EXPIRY_MONTHS))) {
+                warnings.add("Péremption courte (moins de " + SHORT_EXPIRY_MONTHS + " mois)");
+            }
+            if (l.getOrderedQty() != null && l.getQuantity() != l.getOrderedQty()) {
+                warnings.add("Quantité différente de la commande (" + l.getOrderedQty() + ")");
+            }
+            if (p != null && l.getUnitPrice() != p.getPurchasePriceBox() && l.getBatchId() == null) {
+                warnings.add("Prix d'achat modifié (" + p.getPurchasePriceBox() + " → " + l.getUnitPrice() + ")");
+            }
+        }
+        return new DeliveryLineResponse(l.getId(), l.getLineNo(), l.getProductId(), p == null ? null : p.getName(),
+                l.getRawCode(), l.getRawLabel(), l.getMatchMethod(), l.getQuantity(), l.getFreeQuantity(),
+                l.getLotNumber(), l.getExpiryDate(), l.getUnitPrice(), l.getVatRate(), l.getOrderedQty(), l.isForRetail(),
+                l.getRetailPrice(), p == null ? null : suggestedRetail(p), p == null ? null : p.getPurchasePriceBox(),
+                p != null && l.getUnitPrice() != p.getPurchasePriceBox(), l.isIgnored(), l.getBatchId(), warnings);
+    }
+
+    /** Prix du détail proposé : prix de la boîte divisé par le nombre d'unités, arrondi aux 5 F supérieurs. */
+    static Long suggestedRetail(Product p) {
+        if (p.getUnitsPerBox() <= 1) {
+            return null;
+        }
+        long perUnit = (p.getSalePriceBox() + p.getUnitsPerBox() - 1) / p.getUnitsPerBox();
+        return ((perUnit + 4) / 5) * 5;
+    }
+
+    private static String labelOf(DeliveryLine l) {
+        return "Ligne " + l.getLineNo() + " : " + (l.getRawLabel() != null ? l.getRawLabel() : l.getRawCode());
+    }
+
+    private Map<UUID, Product> productsById(Collection<UUID> ids) {
+        Map<UUID, Product> out = new HashMap<>();
+        if (!ids.isEmpty()) {
+            products.findAllById(ids).forEach(p -> out.put(p.getId(), p));
+        }
+        return out;
+    }
+
+    private Delivery draft(UUID id) {
+        Delivery d = load(id);
+        if (d.getStatus() != DeliveryStatus.DRAFT) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, "BL " + d.getNumber() + " déjà " +
+                    (d.getStatus() == DeliveryStatus.VALIDATED ? "validé" : "annulé"));
+        }
+        return d;
+    }
+
+    public Delivery load(UUID id) {
+        return deliveries.findById(id).orElseThrow(() -> ApiException.notFound("BL"));
+    }
+}

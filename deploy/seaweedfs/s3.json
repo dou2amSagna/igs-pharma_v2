@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "igs-api",
+      "credentials": [
+        {
+          "accessKey": "igs-access-key",
+          "secretKey": "igs-secret-key-change-me"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

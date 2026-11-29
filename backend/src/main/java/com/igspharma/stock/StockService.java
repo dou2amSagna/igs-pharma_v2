@@ -1,0 +1,403 @@
+package com.igspharma.stock;
+
+import com.igspharma.audit.AuditService;
+import com.igspharma.catalog.CatalogService;
+import com.igspharma.catalog.domain.CatalogEnums.MovementType;
+import com.igspharma.catalog.domain.CatalogEnums.ProductStatus;
+import com.igspharma.catalog.domain.CatalogEnums.SaleMode;
+import com.igspharma.catalog.domain.Product;
+import com.igspharma.catalog.domain.ProductRepository;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.api.PageResponse;
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.reference.domain.ReferenceValueRepository;
+import com.igspharma.stock.StockDtos.BatchResponse;
+import com.igspharma.stock.StockDtos.ExpiryAlert;
+import com.igspharma.stock.StockDtos.MovementResponse;
+import com.igspharma.stock.StockDtos.ProductStock;
+import com.igspharma.stock.StockDtos.ReorderSuggestion;
+import com.igspharma.stock.StockDtos.StockLevel;
+import com.igspharma.stock.domain.Batch;
+import com.igspharma.stock.domain.BatchRepository;
+import com.igspharma.stock.domain.FefoAllocator;
+import com.igspharma.stock.domain.StockMovement;
+import com.igspharma.stock.domain.StockMovementRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Stock par lot : entrées, ajustements avec motif, déconditionnement (boîte → détail CH),
+ * historique des mouvements, alertes (périmés, péremption proche, à commander).
+ */
+@Service
+@RequiredArgsConstructor
+public class StockService {
+
+    private final BatchRepository batches;
+    private final StockMovementRepository movements;
+    private final ProductRepository products;
+    private final CatalogService catalog;
+    private final ReferenceValueRepository referenceValues;
+    private final AuditService audit;
+
+    // ---------------------------------------------------------------- lecture
+
+    @Transactional(readOnly = true)
+    public ProductStock productStock(UUID productId) {
+        Product p = catalog.load(productId);
+        List<Batch> list = batches.findByProductFefo(productId);
+        var summary = CatalogService.summarize(p, list);
+        LocalDate today = LocalDate.now();
+        return new ProductStock(p.getId(), p.getName(), p.isRetailEnabled(), p.getUnitsPerBox(), p.getRetailUnitLabel(),
+                summary.boxes(), summary.units(), summary.totalUnits(), summary.valueAtCost(), p.getReorderMin(),
+                p.getReorderMax(), list.stream().filter(b -> !b.isEmpty()).map(b -> toBatch(b, p, today)).toList());
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<StockLevel> levels(String q, boolean belowMinOnly, Pageable pageable) {
+        Page<Product> page = products.search(q == null || q.isBlank() ? null : q.trim(), null, null,
+                ProductStatus.ACTIVE, pageable);
+        Map<UUID, List<Batch>> by = batches.findByProductIdIn(page.getContent().stream().map(Product::getId).toList())
+                .stream().collect(Collectors.groupingBy(Batch::getProductId));
+        List<StockLevel> levels = page.getContent().stream().map(p -> {
+            List<Batch> list = by.getOrDefault(p.getId(), List.of());
+            var s = CatalogService.summarize(p, list);
+            LocalDate next = list.stream().filter(b -> !b.isEmpty() && b.getExpiryDate() != null)
+                    .map(Batch::getExpiryDate).min(Comparator.naturalOrder()).orElse(null);
+            return new StockLevel(p.getId(), p.getName(), p.getDci(), s.boxes(), s.units(), s.totalUnits(),
+                    s.valueAtCost(), p.getReorderMin(), p.getReorderMax(), s.boxes() <= p.getReorderMin() && p.getReorderMin() > 0,
+                    next);
+        }).filter(l -> !belowMinOnly || l.belowMin()).toList();
+        return new PageResponse<>(levels, page.getNumber(), page.getSize(), page.getTotalElements(), page.getTotalPages());
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<MovementResponse> movements(UUID productId, MovementType type, Instant from, Instant to,
+                                                    Pageable pageable) {
+        Page<StockMovement> page = movements.search(productId, type, from, to, pageable);
+        Map<UUID, Product> prods = products.findAllById(page.getContent().stream().map(StockMovement::getProductId)
+                .distinct().toList()).stream().collect(Collectors.toMap(Product::getId, Function.identity()));
+        Map<UUID, Batch> bats = batches.findAllById(page.getContent().stream().map(StockMovement::getBatchId)
+                .filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(Batch::getId, Function.identity()));
+        return PageResponse.of(page, m -> new MovementResponse(m.getId(), m.getProductId(),
+                prods.containsKey(m.getProductId()) ? prods.get(m.getProductId()).getName() : null, m.getBatchId(),
+                m.getBatchId() != null && bats.containsKey(m.getBatchId()) ? bats.get(m.getBatchId()).getLotNumber() : null,
+                m.getMovementType(), m.getBoxesDelta(), m.getUnitsDelta(), m.getReason(), m.getComment(),
+                m.getReferenceType(), m.getReferenceId(), m.getUserName(), m.getCreatedAt()));
+    }
+
+    // -------------------------------------------------------------- écritures
+
+    /** Entrée d'un lot : fusion avec un lot identique (même numéro et même date) s'il existe. */
+    @Transactional
+    public ProductStock receive(StockDtos.ReceiptRequest req) {
+        Product p = catalog.load(req.productId());
+        if (req.boxes() == 0 && req.units() == 0) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Quantité nulle");
+        }
+        if (req.units() > 0 && !p.isRetailEnabled()) {
+            throw new ApiException(ErrorCode.RETAIL_NOT_ENABLED);
+        }
+        MovementType type = req.type() == null ? MovementType.RECEIPT : req.type();
+        if (type != MovementType.RECEIPT && type != MovementType.OPENING) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Type d'entrée invalide");
+        }
+        Batch b = receiveInternal(p, req.lotNumber(), req.expiryDate(), req.boxes(), req.units(),
+                req.purchasePriceBox(), req.supplierName(), type, req.comment(), "MANUAL", req.referenceId());
+        audit.record("STOCK_" + type.name(), "Product", p.getId(), Map.of("batch", String.valueOf(b.getLotNumber()),
+                "boxes", req.boxes(), "units", req.units()));
+        return productStock(p.getId());
+    }
+
+    /** Entrée d'un lot sans audit unitaire (utilisée aussi par les imports et la réception des BL). */
+    public Batch receiveInternal(Product p, String lotNumber, java.time.LocalDate expiryDate, int boxes, int units,
+                                 Long purchasePriceBox, String supplierName, MovementType type, String comment,
+                                 String refType, String refId) {
+        Batch b = batches.lockByProductFefo(p.getId()).stream()
+                .filter(x -> Objects.equals(x.getLotNumber(), blank(lotNumber))
+                        && Objects.equals(x.getExpiryDate(), expiryDate))
+                .findFirst().orElseGet(() -> {
+                    Batch n = new Batch();
+                    n.setProductId(p.getId());
+                    n.setLotNumber(blank(lotNumber));
+                    n.setExpiryDate(expiryDate);
+                    return n;
+                });
+        b.setSealedBoxes(b.getSealedBoxes() + boxes);
+        b.setLooseUnits(b.getLooseUnits() + units);
+        normalizeLoose(b, p);
+        if (purchasePriceBox != null) {
+            b.setPurchasePriceBox(purchasePriceBox);
+        } else if (b.getPurchasePriceBox() == 0) {
+            b.setPurchasePriceBox(p.getPurchasePriceBox());
+        }
+        if (supplierName != null) {
+            b.setSupplierName(supplierName);
+        }
+        batches.save(b);
+        record(p.getId(), b.getId(), type, boxes, units, null, comment, refType, refId);
+        return b;
+    }
+
+    @Transactional
+    public ProductStock adjust(StockDtos.AdjustmentRequest req) {
+        Product p = catalog.load(req.productId());
+        if (!referenceValues.existsByListTypeAndCode("ADJUSTMENT_REASON", req.reason())) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Motif d'ajustement inconnu : " + req.reason());
+        }
+        if (req.boxesDelta() == 0 && req.unitsDelta() == 0) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Ajustement nul");
+        }
+        if (req.unitsDelta() != 0 && !p.isRetailEnabled()) {
+            throw new ApiException(ErrorCode.RETAIL_NOT_ENABLED);
+        }
+        List<Batch> locked = batches.lockByProductFefo(p.getId());
+        if (req.batchId() != null) {
+            Batch b = locked.stream().filter(x -> x.getId().equals(req.batchId())).findFirst()
+                    .orElseThrow(() -> ApiException.notFound("Lot"));
+            applyDelta(p, b, req.boxesDelta(), req.unitsDelta());
+            record(p.getId(), b.getId(), MovementType.ADJUSTMENT, req.boxesDelta(), req.unitsDelta(), req.reason(),
+                    req.comment(), null, null);
+        } else {
+            if (req.boxesDelta() > 0 || req.unitsDelta() > 0) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Une entrée positive doit préciser le lot");
+            }
+            removeFefo(p, locked, -req.boxesDelta(), -req.unitsDelta(), MovementType.ADJUSTMENT, req.reason(),
+                    req.comment(), null, null, LocalDate.MIN);
+        }
+        audit.record("STOCK_ADJUSTED", "Product", p.getId(), Map.of("boxesDelta", req.boxesDelta(),
+                "unitsDelta", req.unitsDelta(), "reason", req.reason()));
+        return productStock(p.getId());
+    }
+
+    @Transactional
+    public ProductStock decondition(StockDtos.DeconditionRequest req) {
+        Batch b = batches.findById(req.batchId()).orElseThrow(() -> ApiException.notFound("Lot"));
+        Product p = catalog.load(b.getProductId());
+        batches.lockByProductFefo(p.getId());
+        if (!p.isRetailEnabled()) {
+            throw new ApiException(ErrorCode.RETAIL_NOT_ENABLED);
+        }
+        if (b.getSealedBoxes() < req.boxes()) {
+            throw new ApiException(ErrorCode.STOCK_INSUFFICIENT, "Pas assez de boîtes scellées dans ce lot");
+        }
+        int units = req.boxes() * p.getUnitsPerBox();
+        b.setSealedBoxes(b.getSealedBoxes() - req.boxes());
+        b.setLooseUnits(b.getLooseUnits() + units);
+        batches.save(b);
+        record(p.getId(), b.getId(), MovementType.DECONDITION, -req.boxes(), units, null, null, null, null);
+        audit.record("STOCK_DECONDITIONED", "Product", p.getId(), Map.of("batch", b.getId().toString(),
+                "boxes", req.boxes(), "units", units));
+        return productStock(p.getId());
+    }
+
+    /**
+     * Sortie FEFO (boîtes puis unités) sur des lots déjà verrouillés. Utilisé par les ajustements,
+     * l'inventaire et, plus tard, la caisse.
+     *
+     * @param today lots expirés avant cette date ignorés ({@link LocalDate#MIN} pour tout inclure)
+     */
+    public List<Taken> removeFefo(Product p, List<Batch> locked, int boxes, int units, MovementType type, String reason,
+                                  String comment, String refType, String refId, LocalDate today) {
+        List<Taken> taken = new ArrayList<>();
+        if (boxes > 0) {
+            taken.addAll(removeMode(p, locked, SaleMode.BOX, boxes, type, reason, comment, refType, refId, today));
+        }
+        if (units > 0) {
+            taken.addAll(removeMode(p, locked, SaleMode.UNIT, units, type, reason, comment, refType, refId, today));
+        }
+        return taken;
+    }
+
+    /** Prélèvement effectif sur un lot (pour la traçabilité des ventes et les retours). */
+    public record Taken(UUID batchId, String lotNumber, LocalDate expiryDate, int boxes, int units, int boxesOpened,
+                        long boxCost) {
+    }
+
+    /**
+     * Remise en stock (annulation, retour client) sur le lot d'origine s'il existe encore, sinon sur un
+     * nouveau lot portant le même numéro et la même date.
+     */
+    public Batch restore(Product p, UUID batchId, String lotNumber, LocalDate expiryDate, int boxes, int units,
+                         MovementType type, String reason, String refType, String refId) {
+        Batch b = batchId == null ? null : batches.findById(batchId).orElse(null);
+        if (b == null) {
+            b = new Batch();
+            b.setProductId(p.getId());
+            b.setLotNumber(lotNumber);
+            b.setExpiryDate(expiryDate);
+            b.setPurchasePriceBox(p.getPurchasePriceBox());
+        }
+        b.setSealedBoxes(b.getSealedBoxes() + boxes);
+        b.setLooseUnits(b.getLooseUnits() + (p.isRetailEnabled() ? units : 0));
+        batches.save(b);
+        record(p.getId(), b.getId(), type, boxes, p.isRetailEnabled() ? units : 0, reason, null, refType, refId);
+        return b;
+    }
+
+    private List<Taken> removeMode(Product p, List<Batch> locked, SaleMode mode, int qty, MovementType type,
+                                   String reason, String comment, String refType, String refId, LocalDate today) {
+        List<FefoAllocator.BatchState> states = locked.stream()
+                .map(b -> new FefoAllocator.BatchState(b.getId(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits()))
+                .toList();
+        Map<UUID, Batch> byId = locked.stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
+        List<Taken> taken = new ArrayList<>();
+        for (FefoAllocator.Allocation a : FefoAllocator.allocate(states, mode, qty, p.effectiveUnitsPerBox(), today)) {
+            Batch b = byId.get(a.batchId());
+            long boxCost = b.getPurchasePriceBox() > 0 ? b.getPurchasePriceBox() : p.getPurchasePriceBox();
+            taken.add(new Taken(b.getId(), b.getLotNumber(), b.getExpiryDate(), a.boxesTaken(), a.unitsTaken(),
+                    a.boxesOpened(), boxCost));
+            if (mode == SaleMode.BOX) {
+                b.setSealedBoxes(b.getSealedBoxes() - a.boxesTaken());
+                record(p.getId(), b.getId(), type, -a.boxesTaken(), 0, reason, comment, refType, refId);
+            } else {
+                if (a.boxesOpened() > 0) {
+                    b.setSealedBoxes(b.getSealedBoxes() - a.boxesOpened());
+                    b.setLooseUnits(b.getLooseUnits() + a.boxesOpened() * p.getUnitsPerBox());
+                    record(p.getId(), b.getId(), MovementType.DECONDITION, -a.boxesOpened(),
+                            a.boxesOpened() * p.getUnitsPerBox(), null, "Déconditionnement automatique", refType, refId);
+                }
+                b.setLooseUnits(b.getLooseUnits() - a.unitsTaken());
+                record(p.getId(), b.getId(), type, 0, -a.unitsTaken(), reason, comment, refType, refId);
+            }
+            batches.save(b);
+        }
+        return taken;
+    }
+
+    /** Sortie d'un lot précis (retour fournisseur, destruction) ; le lot doit être verrouillé par l'appelant. */
+    public Batch removeFromBatch(Product p, UUID batchId, int boxes, int units, MovementType type, String reason,
+                                 String comment, String refType, String refId) {
+        Batch b = batches.lockByProductFefo(p.getId()).stream().filter(x -> x.getId().equals(batchId)).findFirst()
+                .orElseThrow(() -> ApiException.notFound("Lot"));
+        applyDelta(p, b, -boxes, -units);
+        record(p.getId(), b.getId(), type, -boxes, -units, reason, comment, refType, refId);
+        return b;
+    }
+
+    private void applyDelta(Product p, Batch b, int boxesDelta, int unitsDelta) {
+        int boxes = b.getSealedBoxes() + boxesDelta;
+        int units = b.getLooseUnits() + unitsDelta;
+        if (boxes < 0 || units < 0) {
+            throw new ApiException(ErrorCode.STOCK_INSUFFICIENT, "Quantité insuffisante dans ce lot");
+        }
+        b.setSealedBoxes(boxes);
+        b.setLooseUnits(units);
+        normalizeLoose(b, p);
+        batches.save(b);
+    }
+
+    /** Les unités en vrac formant des boîtes complètes restent des unités (boîtes ouvertes). */
+    private static void normalizeLoose(Batch b, Product p) {
+        if (!p.isRetailEnabled()) {
+            b.setLooseUnits(0);
+        }
+    }
+
+    public StockMovement record(UUID productId, UUID batchId, MovementType type, int boxesDelta, int unitsDelta,
+                                String reason, String comment, String refType, String refId) {
+        StockMovement m = new StockMovement();
+        m.setProductId(productId);
+        m.setBatchId(batchId);
+        m.setMovementType(type);
+        m.setBoxesDelta(boxesDelta);
+        m.setUnitsDelta(unitsDelta);
+        m.setReason(reason);
+        m.setComment(comment);
+        m.setReferenceType(refType);
+        m.setReferenceId(refId);
+        m.setUserId(TenantContext.actorId());
+        m.setUserName(TenantContext.actorName());
+        return movements.save(m);
+    }
+
+    // ---------------------------------------------------------------- alertes
+
+    @Transactional(readOnly = true)
+    public List<ExpiryAlert> expired() {
+        return alerts(batches.findExpiredWithStock(LocalDate.now()));
+    }
+
+    @Transactional(readOnly = true)
+    public List<ExpiryAlert> expiring(int days) {
+        LocalDate today = LocalDate.now();
+        return alerts(batches.findExpiringWithStock(today, today.plusDays(days)));
+    }
+
+    /** Articles à risque : péremption proche, triés par valeur à risque décroissante. */
+    @Transactional(readOnly = true)
+    public List<ExpiryAlert> atRisk(int days) {
+        List<ExpiryAlert> list = new ArrayList<>(expiring(days));
+        list.sort(Comparator.comparingLong(ExpiryAlert::valueAtCost).reversed());
+        return list;
+    }
+
+    @Transactional(readOnly = true)
+    public List<ExpiryAlert> withoutExpiry() {
+        return alerts(batches.findWithoutExpiry());
+    }
+
+    /** Articles à commander : stock ≤ minimum ; quantité suggérée = maximum - stock. */
+    @Transactional(readOnly = true)
+    public List<ReorderSuggestion> toOrder() {
+        List<Product> active = products.findByStatus(ProductStatus.ACTIVE).stream()
+                .filter(p -> p.isTrackStock() && p.getReorderMin() > 0).toList();
+        Map<UUID, List<Batch>> by = batches.findByProductIdIn(active.stream().map(Product::getId).toList()).stream()
+                .collect(Collectors.groupingBy(Batch::getProductId));
+        LocalDate today = LocalDate.now();
+        List<ReorderSuggestion> out = new ArrayList<>();
+        for (Product p : active) {
+            int boxes = by.getOrDefault(p.getId(), List.of()).stream().filter(b -> !b.isExpired(today))
+                    .mapToInt(Batch::getSealedBoxes).sum();
+            if (boxes <= p.getReorderMin()) {
+                int suggested = Math.max(p.getReorderMax() - boxes, p.getReorderMin() - boxes + 1);
+                out.add(new ReorderSuggestion(p.getId(), p.getName(), p.getDci(), boxes, p.getReorderMin(),
+                        p.getReorderMax(), suggested, suggested * p.getPurchasePriceBox()));
+            }
+        }
+        out.sort(Comparator.comparing(ReorderSuggestion::productName, String.CASE_INSENSITIVE_ORDER));
+        return out;
+    }
+
+    private List<ExpiryAlert> alerts(List<Batch> list) {
+        Map<UUID, Product> prods = products.findAllById(list.stream().map(Batch::getProductId).distinct().toList())
+                .stream().collect(Collectors.toMap(Product::getId, Function.identity()));
+        LocalDate today = LocalDate.now();
+        return list.stream().filter(b -> prods.containsKey(b.getProductId())).map(b -> {
+            Product p = prods.get(b.getProductId());
+            long boxCost = b.getPurchasePriceBox() > 0 ? b.getPurchasePriceBox() : p.getPurchasePriceBox();
+            long value = b.getSealedBoxes() * boxCost + Math.round((double) b.getLooseUnits() * boxCost / p.effectiveUnitsPerBox());
+            long days = b.getExpiryDate() == null ? Long.MAX_VALUE : ChronoUnit.DAYS.between(today, b.getExpiryDate());
+            return new ExpiryAlert(p.getId(), p.getName(), b.getId(), b.getLotNumber(), b.getExpiryDate(),
+                    days == Long.MAX_VALUE ? -1 : days, b.getSealedBoxes(), b.getLooseUnits(), value);
+        }).toList();
+    }
+
+    private static BatchResponse toBatch(Batch b, Product p, LocalDate today) {
+        Long days = b.getExpiryDate() == null ? null : ChronoUnit.DAYS.between(today, b.getExpiryDate());
+        return new BatchResponse(b.getId(), b.getLotNumber(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits(),
+                b.totalUnits(p.effectiveUnitsPerBox()), b.getPurchasePriceBox(), b.getSupplierName(), b.getReceivedAt(),
+                b.isExpired(today), days);
+    }
+
+    private static String blank(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+}

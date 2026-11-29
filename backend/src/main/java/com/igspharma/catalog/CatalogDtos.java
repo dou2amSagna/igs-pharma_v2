@@ -1,0 +1,104 @@
+package com.igspharma.catalog;
+
+import com.igspharma.catalog.domain.CatalogEnums.CodeType;
+import com.igspharma.catalog.domain.CatalogEnums.DrugSchedule;
+import com.igspharma.catalog.domain.CatalogEnums.Location;
+import com.igspharma.catalog.domain.CatalogEnums.ProductStatus;
+import com.igspharma.catalog.domain.Category;
+import com.igspharma.catalog.domain.Shelf;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+public final class CatalogDtos {
+
+    private CatalogDtos() {
+    }
+
+    public record CategoryRequest(@NotBlank @Size(max = 120) String name, UUID parentId, @Size(max = 40) String icon,
+                                  Integer sortOrder, Boolean active) {
+    }
+
+    public record CategoryResponse(UUID id, String name, UUID parentId, String icon, int sortOrder, boolean active,
+                                   UUID globalCategoryId) {
+        public static CategoryResponse of(Category c) {
+            return new CategoryResponse(c.getId(), c.getName(), c.getParentId(), c.getIcon(), c.getSortOrder(),
+                    c.isActive(), c.getGlobalCategoryId());
+        }
+    }
+
+    public record ShelfRequest(@NotBlank @Size(max = 30) String code, @NotBlank @Size(max = 100) String name,
+                               Location location, Boolean active) {
+    }
+
+    public record ShelfResponse(UUID id, String code, String name, Location location, boolean active) {
+        public static ShelfResponse of(Shelf s) {
+            return new ShelfResponse(s.getId(), s.getCode(), s.getName(), s.getLocation(), s.isActive());
+        }
+    }
+
+    public record BarcodeDto(CodeType codeType, @NotBlank @Size(max = 60) String code) {
+    }
+
+    @Schema(description = "Article. Prix en unités de la devise (XOF : sans décimales).")
+    public record ProductRequest(
+            @NotBlank @Size(max = 250) String name,
+            @Size(max = 40) String internalCode,
+            @Size(max = 250) String dci,
+            @Size(max = 100) String dosage,
+            @Size(max = 100) String form,
+            @Size(max = 100) String packaging,
+            @Size(max = 150) String laboratory,
+            UUID categoryId,
+            UUID shelfId,
+            DrugSchedule drugSchedule,
+            @Size(max = 20) String rubric,
+            Boolean socialList,
+            Boolean rxRequired,
+            @DecimalMin("0") @DecimalMax("100") BigDecimal vatRate,
+            @NotNull @Min(0) @Schema(description = "Prix d'achat en gros (boîte)") Long purchasePriceBox,
+            @NotNull @Min(0) @Schema(description = "Prix de vente en gros (boîte)") Long salePriceBox,
+            @Schema(description = "Vente au détail (CH) autorisée") Boolean retailEnabled,
+            @Min(1) @Schema(description = "Nombre d'unités de détail par boîte") Integer unitsPerBox,
+            @Size(max = 40) @Schema(example = "plaquette") String retailUnitLabel,
+            @Min(0) @Schema(description = "Prix de vente au détail (CH), par unité") Long retailPrice,
+            @Min(0) Integer reorderMin,
+            @Min(0) Integer reorderMax,
+            Boolean trackStock,
+            Map<String, Object> attributes,
+            List<@Valid BarcodeDto> barcodes,
+            @Schema(description = "Fiche du catalogue de référence liée") UUID globalProductId) {
+    }
+
+    public record StockSummary(int boxes, int units, int totalUnits, int batchCount, long valueAtCost) {
+    }
+
+    public record ProductResponse(UUID id, String name, String internalCode, String dci, String dosage, String form,
+                                  String packaging, String laboratory, UUID categoryId, UUID shelfId,
+                                  DrugSchedule drugSchedule, String rubric, boolean socialList, boolean rxRequired,
+                                  BigDecimal vatRate, long purchasePriceBox, long salePriceBox, boolean retailEnabled,
+                                  int unitsPerBox, String retailUnitLabel, Long retailPrice, int reorderMin,
+                                  int reorderMax, boolean trackStock, ProductStatus status,
+                                  Map<String, Object> attributes, List<BarcodeDto> barcodes, UUID globalProductId,
+                                  int completeness, List<String> missingFields, UUID imageMediaId,
+                                  StockSummary stock, Instant updatedAt) {
+    }
+
+    public record PriceHistoryResponse(long purchasePriceBox, long salePriceBox, Long retailPrice, Instant changedAt,
+                                       String changedBy) {
+    }
+
+    public record StatusRequest(@NotNull ProductStatus status) {
+    }
+}

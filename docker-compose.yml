@@ -1,0 +1,103 @@
+# =====================================================================
+# IGS Pharma v2 - environnement complet (développement local ET Coolify)
+#
+#   docker compose up -d                      -> base, stockage, mails de test, API
+#   docker compose up -d postgres s3 mailpit -> seulement l'infrastructure (API lancée depuis l'IDE)
+#
+# Services :
+#   api      http://localhost:8094  (Swagger : /swagger-ui.html)
+#   postgres localhost:5432
+#   s3       http://localhost:8333  (stockage compatible S3 : SeaweedFS)
+#   mailpit  http://localhost:8026  (boîte mail de test)
+# =====================================================================
+name: igs-pharma
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-igs_pharma}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
+      DB_OWNER_USER: ${DB_OWNER_USER:-igs_owner}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:-igs_owner}
+      DB_APP_USER: ${DB_APP_USER:-igs_app}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:-igs_app}
+      TZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  s3:
+    # Stockage compatible S3 (SeaweedFS, Apache 2.0). Clés définies dans deploy/seaweedfs/s3.json
+    image: chrislusf/seaweedfs:4.55
+    restart: unless-stopped
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -volume.max=0
+    volumes:
+      - s3data:/data
+      - ./deploy/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    ports:
+      - "${S3_PORT:-8333}:8333"
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1026}:1025"
+      - "${MAILPIT_UI_PORT:-8026}:8025"
+
+  api:
+    build:
+      context: ./backend
+    image: ${API_IMAGE:-igs-pharma-api:local}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-staging}
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-igs_pharma}
+      DB_OWNER_USER: ${DB_OWNER_USER:-igs_owner}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:-igs_owner}
+      DB_APP_USER: ${DB_APP_USER:-igs_app}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:-igs_app}
+      JWT_SECRET: ${JWT_SECRET:-change-me-change-me-change-me-change-me-change-me}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:5174}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:5173}
+      CONSOLE_PUBLIC_URL: ${CONSOLE_PUBLIC_URL:-http://localhost:5174}
+      STORAGE_TYPE: s3
+      S3_ENDPOINT: http://s3:8333
+      S3_BUCKET: ${S3_BUCKET:-igs-media}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-igs-access-key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-igs-secret-key-change-me}
+      MAIL_HOST: ${MAIL_HOST:-mailpit}
+      MAIL_PORT: ${MAIL_PORT:-1025}
+      MAIL_FROM: ${MAIL_FROM:-IGS Pharma <no-reply@igs-pharma.com>}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-admin@igs-pharma.com}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-Admin@12345}
+      CONSOLE_MFA_REQUIRED: ${CONSOLE_MFA_REQUIRED:-false}
+      DEMO_DATA_ENABLED: ${DEMO_DATA_ENABLED:-true}
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
+    ports:
+      - "${API_PORT:-8094}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+volumes:
+  pgdata:
+  s3data:

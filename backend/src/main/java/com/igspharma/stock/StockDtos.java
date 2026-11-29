@@ -1,0 +1,66 @@
+package com.igspharma.stock;
+
+import com.igspharma.catalog.domain.CatalogEnums.MovementType;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+public final class StockDtos {
+
+    private StockDtos() {
+    }
+
+    public record BatchResponse(UUID id, String lotNumber, LocalDate expiryDate, int sealedBoxes, int looseUnits,
+                                int totalUnits, long purchasePriceBox, String supplierName, Instant receivedAt,
+                                boolean expired, Long daysToExpiry) {
+    }
+
+    public record ProductStock(UUID productId, String productName, boolean retailEnabled, int unitsPerBox,
+                               String retailUnitLabel, int boxes, int units, int totalUnits, long valueAtCost,
+                               int reorderMin, int reorderMax, List<BatchResponse> batches) {
+    }
+
+    public record StockLevel(UUID productId, String productName, String dci, int boxes, int units, int totalUnits,
+                             long valueAtCost, int reorderMin, int reorderMax, boolean belowMin,
+                             LocalDate nextExpiry) {
+    }
+
+    @Schema(description = "Entrée en stock d'un lot (stock d'ouverture ou réception manuelle)")
+    public record ReceiptRequest(@NotNull UUID productId, @Size(max = 60) String lotNumber, LocalDate expiryDate,
+                                 @Min(0) int boxes, @Min(0) int units, @Min(0) Long purchasePriceBox,
+                                 @Size(max = 150) String supplierName,
+                                 @Schema(description = "OPENING ou RECEIPT (défaut)") MovementType type,
+                                 @Size(max = 60) String referenceId, @Size(max = 500) String comment) {
+    }
+
+    @Schema(description = "Ajustement manuel avec motif. Sans lot précisé, une sortie est répartie selon FEFO.")
+    public record AdjustmentRequest(@NotNull UUID productId, UUID batchId, int boxesDelta, int unitsDelta,
+                                    @NotBlank @Schema(example = "EXPIRED") String reason,
+                                    @Size(max = 500) String comment) {
+    }
+
+    @Schema(description = "Déconditionnement : ouvre des boîtes pour la vente au détail (CH)")
+    public record DeconditionRequest(@NotNull UUID batchId, @Positive int boxes) {
+    }
+
+    public record MovementResponse(Long id, UUID productId, String productName, UUID batchId, String lotNumber,
+                                   MovementType type, int boxesDelta, int unitsDelta, String reason, String comment,
+                                   String referenceType, String referenceId, String userName, Instant createdAt) {
+    }
+
+    public record ExpiryAlert(UUID productId, String productName, UUID batchId, String lotNumber,
+                              LocalDate expiryDate, long daysToExpiry, int boxes, int units, long valueAtCost) {
+    }
+
+    public record ReorderSuggestion(UUID productId, String productName, String dci, int currentBoxes,
+                                    int reorderMin, int reorderMax, int suggestedBoxes, long estimatedCost) {
+    }
+}

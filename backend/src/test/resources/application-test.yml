@@ -1,0 +1,20 @@
+igs:
+  # Catalogue de base IGS v1 (~6 400 fiches) : non chargé dans les tests (voir ReferenceCatalogSeederIT)
+  reference:
+    seed-catalog: false
+  demo:
+    enabled: true
+    password: demo1234
+  platform:
+    bootstrap-admin-email: admin@test.igs
+    bootstrap-admin-password: Admin@12345
+  security:
+    console-mfa-required: false
+  mail:
+    enabled: false
+  storage:
+    type: fs
+    fs-path: target/test-media
+logging:
+  level:
+    com.igspharma: INFO

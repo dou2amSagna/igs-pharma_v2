@@ -1,0 +1,114 @@
+package com.igspharma.pos;
+
+import com.igspharma.catalog.domain.CatalogEnums.SaleMode;
+import com.igspharma.pos.domain.PosEnums.PaymentMethod;
+import com.igspharma.pos.domain.PosEnums.SaleKind;
+import com.igspharma.pos.domain.PosEnums.SaleStatus;
+import com.igspharma.pos.domain.SaleLine;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+public final class SaleDtos {
+
+    private SaleDtos() {
+    }
+
+    @Schema(description = "Ligne : article vendu en boîte (BOX) ou au détail CH (UNIT). Le prix est calculé par le serveur.")
+    public record LineRequest(UUID productId,
+                              @Size(max = 250) @Schema(description = "Libellé (vente hors visa sans article)") String label,
+                              @NotNull SaleMode mode,
+                              @Positive int quantity,
+                              @Min(0) @Schema(description = "Prix unitaire : uniquement pour une vente hors visa") Long unitPrice,
+                              @DecimalMin("0") @DecimalMax("100") BigDecimal discountPct,
+                              @Min(0) Long discountAmount) {
+    }
+
+    public record PaymentRequest(@NotNull PaymentMethod method, @Positive long amount,
+                                 @Size(max = 100) @Schema(description = "Référence Wave / Orange Money / carte / chèque") String reference) {
+    }
+
+    @Schema(description = "Contrôle d'ordonnance (médicaments soumis à prescription)")
+    public record PrescriptionRequest(boolean verified, @Size(max = 60) String number, @Size(max = 160) String prescriber) {
+    }
+
+    @Schema(description = "Vente. approvals : jetons de validation d'un responsable par droit "
+            + "(pos:discount, rx:validate, credit:manage) obtenus via POST /api/v1/auth/approvals.")
+    public record SaleRequest(
+            @Schema(description = "Identifiant généré par le poste : rend l'envoi idempotent (hors ligne)") UUID clientUuid,
+            @Schema(description = "SALE (défaut) ou VISA (hors visa, sans impact sur le stock)") SaleKind kind,
+            @Size(max = 20) String orderType,
+            @NotEmpty List<@Valid LineRequest> lines,
+            @DecimalMin("0") @DecimalMax("100") BigDecimal discountPct,
+            @Min(0) Long discountAmount,
+            UUID customerId,
+            @Size(max = 160) String customerName,
+            @Size(max = 40) String customerPhone,
+            UUID payerId,
+            UUID memberId,
+            @Valid PrescriptionRequest prescription,
+            List<@Valid PaymentRequest> payments,
+            @Min(0) @Schema(description = "Espèces remises par le client (calcul de la monnaie)") Long cashTendered,
+            @Size(max = 1000) String notes,
+            UUID heldSaleId,
+            UUID quoteId,
+            Map<String, String> approvals,
+            UUID deviceId) {
+    }
+
+    public record LineResponse(UUID id, int lineNo, UUID productId, String label, SaleMode mode, int quantity,
+                               long unitPrice, long discountAmount, long lineTotal, BigDecimal vatRate, boolean rxRequired,
+                               int returnedQty, List<SaleLine.Allocation> allocations) {
+    }
+
+    public record PaymentResponse(PaymentMethod method, long amount, String reference) {
+    }
+
+    public record SaleResponse(UUID id, String number, SaleKind kind, SaleStatus status, String orderType,
+                               UUID sessionId, String team, String cashierName, UUID customerId, String customerName,
+                               String customerPhone, UUID payerId, UUID memberId, BigDecimal coveragePct,
+                               long subtotal, long discountTotal, long total, long payerAmount, long patientAmount,
+                               long paidAmount, Long cashTendered, long changeAmount, boolean rxRequired,
+                               String prescriptionNumber, String prescriber, String prescriptionCheckedBy,
+                               String discountApprovedBy, String notes, String voidReason, String voidedBy,
+                               Instant voidedAt, LocalDate validUntil, Instant createdAt, Instant completedAt,
+                               List<LineResponse> lines, List<PaymentResponse> payments, String verificationUrl) {
+    }
+
+    public record VoidRequest(@NotBlank @Size(max = 300) String reason, String approvalToken) {
+    }
+
+    public record ReturnLineRequest(@NotNull UUID saleLineId, @Positive int quantity) {
+    }
+
+    @Schema(description = "Avoir : retour d'articles. refundMethod CASH, WAVE, ORANGE_MONEY… ou CUSTOMER_CREDIT (crédit sur compte client)")
+    public record ReturnRequest(@NotEmpty List<@Valid ReturnLineRequest> lines, @NotBlank @Size(max = 300) String reason,
+                                @NotBlank String refundMethod, boolean restock, String approvalToken) {
+    }
+
+    public record CreditNoteResponse(UUID id, String number, UUID saleId, String saleNumber, String reason, long total,
+                                     String refundMethod, boolean restocked, List<com.igspharma.pos.domain.CreditNote.Line> lines,
+                                     String createdBy, Instant createdAt) {
+    }
+
+    public record TeamSummary(String team, long sales, long revenue, long discounts, long payerAmount, long credit,
+                              long visaSales, long visaRevenue, long averageBasket, Map<String, Long> byMethod) {
+    }
+
+    public record DailySummary(LocalDate date, TeamSummary global, List<TeamSummary> teams) {
+    }
+}

@@ -1,0 +1,178 @@
+spring:
+  application:
+    name: igs-pharma-api
+  profiles:
+    default: dev
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/igs_pharma}
+    username: ${DB_APP_USER:igs_app}
+    password: ${DB_APP_PASSWORD:igs_app}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      pool-name: igs-pool
+  flyway:
+    enabled: true
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/igs_pharma}
+    user: ${DB_OWNER_USER:igs_owner}
+    password: ${DB_OWNER_PASSWORD:igs_owner}
+    placeholders:
+      appRole: ${DB_APP_USER:igs_app}
+    locations: classpath:db/migration
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+  jackson:
+    default-property-inclusion: non_null
+    deserialization:
+      fail-on-unknown-properties: false
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1026}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  forward-headers-strategy: framework
+  error:
+    include-stacktrace: never
+    include-message: never
+  compression:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  info:
+    env:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+    persist-authorization: true
+    display-request-duration: true
+  default-produces-media-type: application/json
+
+info:
+  app:
+    name: IGS Pharma API
+    description: API IGS Pharma v2 (multi-pharmacies)
+
+igs:
+  public-url: ${APP_PUBLIC_URL:http://localhost:5173}
+  console-url: ${CONSOLE_PUBLIC_URL:http://localhost:5174}
+  jwt:
+    secret: ${JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me-0123456789}
+    issuer: igs-pharma
+    access-token-ttl: 15m
+    refresh-token-ttl: 7d
+    console-refresh-token-ttl: 12h
+  security:
+    max-failed-attempts: 5
+    lock-duration: 15m
+    temp-password-ttl: 72h
+    idle-timeout: ${SESSION_IDLE_TIMEOUT:6h}
+    console-mfa-required: ${CONSOLE_MFA_REQUIRED:true}
+    cookie-secure: ${COOKIE_SECURE:false}
+    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:5174}
+  storage:
+    type: ${STORAGE_TYPE:fs}
+    fs-path: ${STORAGE_FS_PATH:./data/media}
+    s3-endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    s3-region: ${S3_REGION:us-east-1}
+    s3-bucket: ${S3_BUCKET:igs-media}
+    s3-access-key: ${S3_ACCESS_KEY:minioadmin}
+    s3-secret-key: ${S3_SECRET_KEY:minioadmin}
+  mail:
+    enabled: ${MAIL_ENABLED:true}
+    from: ${MAIL_FROM:IGS Pharma <no-reply@igs-pharma.com>}
+  platform:
+    bootstrap-admin-email: ${PLATFORM_ADMIN_EMAIL:admin@igs-pharma.com}
+    bootstrap-admin-password: ${PLATFORM_ADMIN_PASSWORD:}
+  reference:
+    # Charge une fois le catalogue de base (export IGS v1 converti) dans le référentiel global
+    seed-catalog: ${REFERENCE_SEED_CATALOG:true}
+  demo:
+    enabled: ${DEMO_DATA_ENABLED:false}
+    password: ${DEMO_PASSWORD:demo1234}
+
+logging:
+  level:
+    root: INFO
+    com.igspharma: ${LOG_LEVEL_APP:INFO}
+    org.hibernate.SQL: ${LOG_LEVEL_SQL:WARN}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+igs:
+  demo:
+    enabled: ${DEMO_DATA_ENABLED:true}
+  security:
+    console-mfa-required: ${CONSOLE_MFA_REQUIRED:false}
+  platform:
+    bootstrap-admin-password: ${PLATFORM_ADMIN_PASSWORD:Admin@12345}
+logging:
+  level:
+    com.igspharma: DEBUG
+
+---
+spring:
+  config:
+    activate:
+      on-profile: staging
+igs:
+  security:
+    cookie-secure: ${COOKIE_SECURE:true}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+springdoc:
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:false}
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:false}
+igs:
+  security:
+    cookie-secure: true

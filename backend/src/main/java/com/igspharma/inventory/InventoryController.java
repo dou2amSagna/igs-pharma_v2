@@ -1,0 +1,94 @@
+package com.igspharma.inventory;
+
+import com.igspharma.common.api.PageResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
+
+@Tag(name = "Inventaires", description = "Planification, comptages simultanés (mobile), clôture, résultats valorisés")
+@SecurityRequirement(name = "bearer")
+@RestController
+@RequestMapping("/api/v1/inventories")
+@RequiredArgsConstructor
+public class InventoryController {
+
+    private final InventoryService service;
+
+    @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
+    @GetMapping
+    public PageResponse<InventoryService.CampaignResponse> list(@RequestParam(defaultValue = "0") int page,
+                                                                @RequestParam(defaultValue = "20") int size) {
+        return service.list(PageRequest.of(page, Math.min(size, 100)));
+    }
+
+    @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
+    @GetMapping("/{id}")
+    public InventoryService.CampaignResponse get(@PathVariable UUID id) {
+        return service.get(id);
+    }
+
+    @Operation(summary = "Planifier un inventaire (salle de vente, magasin ou tout ; périmètre total ou partiel)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public InventoryService.CampaignResponse create(@Valid @RequestBody InventoryService.CampaignRequest req) {
+        return service.create(req);
+    }
+
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PostMapping("/{id}/start")
+    public InventoryService.CampaignResponse start(@PathVariable UUID id) {
+        return service.start(id);
+    }
+
+    @Operation(summary = "Envoyer des comptages (idempotent par clientUuid ; plusieurs appareils en parallèle)")
+    @PreAuthorize("hasAuthority('PERM_inventory:count')")
+    @PostMapping("/{id}/counts")
+    public InventoryService.CountsResponse counts(@PathVariable UUID id,
+                                                  @Valid @RequestBody InventoryService.CountsRequest req) {
+        return service.addCounts(id, req.counts());
+    }
+
+    @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
+    @GetMapping("/{id}/counts")
+    public PageResponse<InventoryService.CountLine> listCounts(@PathVariable UUID id,
+                                                               @RequestParam(defaultValue = "0") int page,
+                                                               @RequestParam(defaultValue = "50") int size) {
+        return service.listCounts(id, PageRequest.of(page, Math.min(size, 200)));
+    }
+
+    @Operation(summary = "Clôturer : calcul des écarts, ajustement du stock, résultats figés")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PostMapping("/{id}/close")
+    public InventoryService.ResultsResponse close(@PathVariable UUID id) {
+        return service.close(id);
+    }
+
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PostMapping("/{id}/cancel")
+    public InventoryService.CampaignResponse cancel(@PathVariable UUID id) {
+        return service.cancel(id);
+    }
+
+    @Operation(summary = "Résultats valorisés (attendu, compté, écart, valeur)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @GetMapping("/{id}/results")
+    public InventoryService.ResultsResponse results(@PathVariable UUID id) {
+        return service.results(id);
+    }
+}

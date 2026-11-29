@@ -1,0 +1,245 @@
+package com.igspharma.finance;
+
+import com.igspharma.audit.AuditService;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.api.PageResponse;
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.finance.FinanceDtos.SupplierInvoiceRequest;
+import com.igspharma.finance.FinanceDtos.SupplierInvoiceResponse;
+import com.igspharma.finance.FinanceDtos.SupplierPaymentRequest;
+import com.igspharma.finance.FinanceDtos.SupplierPaymentResponse;
+import com.igspharma.finance.domain.BankAccount;
+import com.igspharma.finance.domain.Cheque;
+import com.igspharma.finance.domain.FinanceEnums.BankTxType;
+import com.igspharma.finance.domain.FinanceEnums.SupplierInvoiceStatus;
+import com.igspharma.finance.domain.FinanceEnums.SupplierPaymentMethod;
+import com.igspharma.finance.domain.SupplierInvoice;
+import com.igspharma.finance.domain.SupplierInvoiceRepository;
+import com.igspharma.finance.domain.SupplierPayment;
+import com.igspharma.finance.domain.SupplierPaymentRepository;
+import com.igspharma.pos.DocumentNumberService;
+import com.igspharma.purchasing.SupplierService;
+import com.igspharma.purchasing.domain.Delivery;
+import com.igspharma.purchasing.domain.DeliveryRepository;
+import com.igspharma.purchasing.domain.PurchasingEnums.DeliveryStatus;
+import com.igspharma.purchasing.domain.Supplier;
+import com.igspharma.purchasing.domain.SupplierRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * Factures fournisseurs (périodiques) rapprochées des BL de la période, règlements (espèces, chèque émis,
+ * virement, mobile money) et état des dettes fournisseurs (échues, BL non facturés).
+ */
+@Service
+@RequiredArgsConstructor
+public class PayablesService {
+
+    private final SupplierInvoiceRepository invoices;
+    private final SupplierPaymentRepository payments;
+    private final SupplierRepository suppliers;
+    private final DeliveryRepository deliveries;
+    private final SupplierService supplierService;
+    private final TreasuryService treasury;
+    private final DocumentNumberService numbers;
+    private final AuditService audit;
+
+    @Transactional
+    public SupplierInvoiceResponse create(SupplierInvoiceRequest req) {
+        Supplier s = supplierService.load(req.supplierId());
+        if (invoices.existsBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(s.getId(),
+                req.supplierInvoiceNumber().trim(), SupplierInvoiceStatus.CANCELLED)) {
+            throw new ApiException(ErrorCode.CONFLICT, "Facture " + req.supplierInvoiceNumber() + " de " + s.getName()
+                    + " déjà enregistrée");
+        }
+        Set<UUID> alreadyInvoiced = invoicedDeliveries();
+        List<UUID> ids = new ArrayList<>(req.deliveryIds() == null ? List.of() : req.deliveryIds());
+        if (Boolean.TRUE.equals(req.autoMatchDeliveries())) {
+            if (req.periodFrom() == null || req.periodTo() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Période obligatoire pour rattacher les BL");
+            }
+            deliveries.search(DeliveryStatus.VALIDATED, s.getId(), req.periodFrom(), req.periodTo(), Pageable.unpaged())
+                    .forEach(d -> {
+                        if (!alreadyInvoiced.contains(d.getId()) && !ids.contains(d.getId())) {
+                            ids.add(d.getId());
+                        }
+                    });
+        }
+        long deliveriesTotal = 0;
+        for (UUID id : ids) {
+            Delivery d = deliveries.findById(id).orElseThrow(() -> ApiException.notFound("BL"));
+            if (!d.getSupplierId().equals(s.getId()) || d.getStatus() != DeliveryStatus.VALIDATED) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "BL " + d.getNumber() + " : autre fournisseur ou non validé");
+            }
+            if (alreadyInvoiced.contains(id)) {
+                throw new ApiException(ErrorCode.CONFLICT, "BL " + d.getNumber() + " déjà rattaché à une autre facture");
+            }
+            deliveriesTotal += d.getTotalTtc();
+        }
+        SupplierInvoice i = new SupplierInvoice();
+        i.setNumber(numbers.next(DocumentNumberService.DocType.FF));
+        i.setSupplierId(s.getId());
+        i.setSupplierInvoiceNumber(req.supplierInvoiceNumber().trim());
+        i.setInvoiceDate(req.invoiceDate());
+        i.setDueDate(req.dueDate() != null ? req.dueDate() : req.invoiceDate().plusDays(s.getPaymentTermsDays()));
+        i.setPeriodFrom(req.periodFrom());
+        i.setPeriodTo(req.periodTo());
+        i.setTotalHt(req.totalHt());
+        i.setTotalVat(req.totalVat());
+        i.setTotalTtc(req.totalHt() + req.totalVat());
+        i.setDeliveryIds(ids);
+        i.setDeliveriesTotal(deliveriesTotal);
+        i.setAttachmentMediaId(req.attachmentMediaId());
+        i.setNotes(req.notes());
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_RECORDED", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber(),
+                "supplier", s.getName(), "total", i.getTotalTtc(), "deliveries", ids.size(),
+                "gap", i.getTotalTtc() - deliveriesTotal));
+        return get(i.getId());
+    }
+
+    /** Solde d'ouverture d'un fournisseur (import des états financiers). */
+    @Transactional
+    public SupplierInvoice openingBalance(Supplier s, long amount, LocalDate date) {
+        SupplierInvoice i = new SupplierInvoice();
+        i.setNumber(numbers.next(DocumentNumberService.DocType.FF));
+        i.setSupplierId(s.getId());
+        i.setSupplierInvoiceNumber("OUVERTURE-" + date);
+        i.setInvoiceDate(date);
+        i.setDueDate(date);
+        i.setTotalTtc(amount);
+        i.setTotalHt(amount);
+        i.setOpeningBalance(true);
+        i.setNotes("Solde d'ouverture");
+        return invoices.save(i);
+    }
+
+    @Transactional
+    public SupplierInvoiceResponse pay(UUID invoiceId, SupplierPaymentRequest req) {
+        SupplierInvoice i = load(invoiceId);
+        if (i.getStatus() == SupplierInvoiceStatus.PAID || i.getStatus() == SupplierInvoiceStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.CONFLICT, "Facture déjà réglée ou annulée");
+        }
+        long remaining = i.getTotalTtc() - i.getPaidAmount();
+        if (req.amount() > remaining) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Montant supérieur au reste dû (" + remaining + ")");
+        }
+        Supplier s = supplierService.load(i.getSupplierId());
+        LocalDate date = req.paymentDate() == null ? LocalDate.now() : req.paymentDate();
+        SupplierPayment p = new SupplierPayment();
+        p.setId(UUID.randomUUID());
+        p.setSupplierId(s.getId());
+        p.setInvoiceId(i.getId());
+        p.setPaymentDate(date);
+        p.setAmount(req.amount());
+        p.setMethod(req.method());
+        p.setReference(req.reference());
+        p.setCreatedBy(TenantContext.actorName());
+        if (req.method() == SupplierPaymentMethod.CHEQUE || req.method() == SupplierPaymentMethod.TRANSFER) {
+            if (req.bankAccountId() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Compte bancaire obligatoire pour un chèque ou un virement");
+            }
+            BankAccount a = treasury.account(req.bankAccountId());
+            p.setBankAccountId(a.getId());
+            if (req.method() == SupplierPaymentMethod.CHEQUE) {
+                Cheque c = treasury.issue(a, req.chequeNumber(), date, s.getName(), req.amount(),
+                        "Règlement facture " + i.getSupplierInvoiceNumber(), "SUPPLIER_INVOICE", i.getId());
+                p.setChequeId(c.getId());
+            } else {
+                treasury.bankTx(a, date, BankTxType.SUPPLIER_PAYMENT, -req.amount(), "Virement " + s.getName() + " - facture "
+                        + i.getSupplierInvoiceNumber(), req.reference(), null, "SUPPLIER_INVOICE", i.getId());
+            }
+        }
+        payments.save(p);
+        i.setPaidAmount(i.getPaidAmount() + req.amount());
+        i.setStatus(i.getPaidAmount() >= i.getTotalTtc() ? SupplierInvoiceStatus.PAID : SupplierInvoiceStatus.PARTIAL);
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_PAID", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber(),
+                "amount", req.amount(), "method", req.method().name()));
+        return get(i.getId());
+    }
+
+    @Transactional
+    public SupplierInvoiceResponse cancel(UUID invoiceId) {
+        SupplierInvoice i = load(invoiceId);
+        if (i.getPaidAmount() > 0 || i.getStatus() == SupplierInvoiceStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.CONFLICT, "Facture déjà (partiellement) réglée ou annulée");
+        }
+        i.setStatus(SupplierInvoiceStatus.CANCELLED);
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_CANCELLED", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber()));
+        return get(invoiceId);
+    }
+
+    @Transactional(readOnly = true)
+    public SupplierInvoiceResponse get(UUID id) {
+        SupplierInvoice i = load(id);
+        return toResponse(i, suppliers.findById(i.getSupplierId()).map(Supplier::getName).orElse(""),
+                payments.findByInvoiceIdOrderByPaymentDate(id));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<SupplierInvoiceResponse> search(UUID supplierId, SupplierInvoiceStatus status, Pageable pageable) {
+        Map<UUID, String> names = suppliers.findAll().stream().collect(Collectors.toMap(Supplier::getId, Supplier::getName));
+        return PageResponse.of(invoices.search(supplierId, status, pageable),
+                i -> toResponse(i, names.get(i.getSupplierId()), List.of()));
+    }
+
+    /** Dettes par fournisseur : factures restant dues (dont échues) et BL validés non encore facturés. */
+    @Transactional(readOnly = true)
+    public List<FinanceDtos.SupplierDebt> debts() {
+        LocalDate today = LocalDate.now();
+        Set<UUID> invoiced = invoicedDeliveries();
+        Map<UUID, long[]> by = new LinkedHashMap<>();
+        for (SupplierInvoice i : invoices.findByStatusIn(List.of(SupplierInvoiceStatus.UNPAID, SupplierInvoiceStatus.PARTIAL))) {
+            long[] v = by.computeIfAbsent(i.getSupplierId(), k -> new long[3]);
+            long remaining = i.getTotalTtc() - i.getPaidAmount();
+            v[0] += remaining;
+            if (i.getDueDate() != null && i.getDueDate().isBefore(today)) {
+                v[1] += remaining;
+            }
+        }
+        for (Delivery d : deliveries.search(DeliveryStatus.VALIDATED, null, null, null, Pageable.unpaged())) {
+            if (!invoiced.contains(d.getId())) {
+                by.computeIfAbsent(d.getSupplierId(), k -> new long[3])[2] += d.getTotalTtc();
+            }
+        }
+        Map<UUID, String> names = suppliers.findAll().stream().collect(Collectors.toMap(Supplier::getId, Supplier::getName));
+        return by.entrySet().stream().map(e -> new FinanceDtos.SupplierDebt(e.getKey(), names.get(e.getKey()), e.getValue()[0],
+                e.getValue()[1], e.getValue()[2])).toList();
+    }
+
+    Set<UUID> invoicedDeliveries() {
+        Set<UUID> out = new HashSet<>();
+        invoices.findByStatusNot(SupplierInvoiceStatus.CANCELLED).forEach(i -> out.addAll(i.getDeliveryIds()));
+        return out;
+    }
+
+    private SupplierInvoice load(UUID id) {
+        return invoices.findById(id).orElseThrow(() -> ApiException.notFound("Facture fournisseur"));
+    }
+
+    private static SupplierInvoiceResponse toResponse(SupplierInvoice i, String supplierName, List<SupplierPayment> ps) {
+        return new SupplierInvoiceResponse(i.getId(), i.getNumber(), i.getSupplierId(), supplierName,
+                i.getSupplierInvoiceNumber(), i.getInvoiceDate(), i.getDueDate(), i.getPeriodFrom(), i.getPeriodTo(),
+                i.getTotalHt(), i.getTotalVat(), i.getTotalTtc(), i.getPaidAmount(), i.getTotalTtc() - i.getPaidAmount(),
+                i.getStatus(), i.getDeliveryIds(), i.getDeliveriesTotal(),
+                i.getDeliveryIds().isEmpty() ? 0 : i.getTotalTtc() - i.getDeliveriesTotal(), i.isOpeningBalance(),
+                i.getAttachmentMediaId(), i.getNotes(),
+                ps.stream().map(p -> new SupplierPaymentResponse(p.getId(), p.getInvoiceId(), p.getPaymentDate(), p.getAmount(),
+                        p.getMethod(), p.getBankAccountId(), p.getChequeId(), p.getReference(), p.getCreatedBy())).toList());
+    }
+}

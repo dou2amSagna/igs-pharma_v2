@@ -1,0 +1,381 @@
+package com.igspharma.inventory;
+
+import com.igspharma.audit.AuditService;
+import com.igspharma.catalog.domain.CatalogEnums.MovementType;
+import com.igspharma.catalog.domain.Product;
+import com.igspharma.catalog.domain.ProductRepository;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.api.PageResponse;
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.inventory.domain.InventoryCampaign;
+import com.igspharma.inventory.domain.InventoryCampaignRepository;
+import com.igspharma.inventory.domain.InventoryCount;
+import com.igspharma.inventory.domain.InventoryCountRepository;
+import com.igspharma.inventory.domain.InventoryResult;
+import com.igspharma.inventory.domain.InventoryResultRepository;
+import com.igspharma.stock.StockService;
+import com.igspharma.stock.domain.Batch;
+import com.igspharma.stock.domain.BatchRepository;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Inventaires : planification, comptages simultanés (événements additifs, idempotents), clôture
+ * avec calcul des écarts par lot, ajustements automatiques et résultats valorisés.
+ */
+@Service
+@RequiredArgsConstructor
+public class InventoryService {
+
+    public record CampaignRequest(@NotBlank @Size(max = 150) String name, @NotNull InventoryCampaign.Location location,
+                                  InventoryCampaign.Scope scope, LocalDate plannedFor, @Size(max = 1000) String notes) {
+    }
+
+    public record CampaignResponse(UUID id, String name, InventoryCampaign.Location location,
+                                   InventoryCampaign.Scope scope, InventoryCampaign.Status status, LocalDate plannedFor,
+                                   Instant startedAt, Instant closedAt, String closedBy, String notes, long countLines,
+                                   Instant createdAt, String createdBy) {
+    }
+
+    @Schema(description = "Comptage : boîtes + unités au détail. clientUuid rend l'envoi idempotent (mobile / hors ligne).")
+    public record CountRequest(@NotNull UUID clientUuid, @NotNull UUID productId, UUID batchId, UUID shelfId,
+                               int boxes, int units, UUID deviceId) {
+    }
+
+    public record CountsRequest(@NotEmpty List<@Valid CountRequest> counts) {
+    }
+
+    public record CountsResponse(int accepted, int duplicates) {
+    }
+
+    public record CountLine(UUID id, UUID productId, String productName, UUID batchId, UUID shelfId, int boxes,
+                            int units, String countedBy, Instant countedAt) {
+    }
+
+    public record ResultLine(UUID productId, String productName, UUID batchId, String lotNumber, LocalDate expiryDate,
+                             int expectedUnits, int countedUnits, int diffUnits, long unitCost, long valueDiff) {
+    }
+
+    public record ResultsResponse(CampaignResponse campaign, int lines, int linesWithGap, long totalValueDiff,
+                                  long missingValue, long surplusValue, List<ResultLine> results) {
+    }
+
+    private final InventoryCampaignRepository campaigns;
+    private final InventoryCountRepository counts;
+    private final InventoryResultRepository results;
+    private final ProductRepository products;
+    private final BatchRepository batches;
+    private final StockService stock;
+    private final AuditService audit;
+
+    @Transactional(readOnly = true)
+    public PageResponse<CampaignResponse> list(Pageable pageable) {
+        return PageResponse.of(campaigns.findAllByOrderByCreatedAtDesc(pageable), this::toResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public CampaignResponse get(UUID id) {
+        return toResponse(load(id));
+    }
+
+    @Transactional
+    public CampaignResponse create(CampaignRequest req) {
+        InventoryCampaign c = new InventoryCampaign();
+        c.setName(req.name().trim());
+        c.setLocation(req.location());
+        c.setScope(req.scope() == null ? InventoryCampaign.Scope.PARTIAL : req.scope());
+        c.setPlannedFor(req.plannedFor());
+        c.setNotes(req.notes());
+        campaigns.save(c);
+        audit.record("INVENTORY_PLANNED", "Inventory", c.getId(), Map.of("name", c.getName(),
+                "location", c.getLocation().name(), "scope", c.getScope().name()));
+        return toResponse(c);
+    }
+
+    @Transactional
+    public CampaignResponse start(UUID id) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() != InventoryCampaign.Status.PLANNED) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE);
+        }
+        c.setStatus(InventoryCampaign.Status.IN_PROGRESS);
+        c.setStartedAt(Instant.now());
+        campaigns.save(c);
+        audit.record("INVENTORY_STARTED", "Inventory", c.getId(), Map.of());
+        return toResponse(c);
+    }
+
+    @Transactional
+    public CampaignResponse cancel(UUID id) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() == InventoryCampaign.Status.CLOSED) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, "Inventaire déjà clôturé");
+        }
+        c.setStatus(InventoryCampaign.Status.CANCELLED);
+        campaigns.save(c);
+        audit.record("INVENTORY_CANCELLED", "Inventory", c.getId(), Map.of());
+        return toResponse(c);
+    }
+
+    /** Envoi de comptages (un ou plusieurs appareils en parallèle). Les doublons sont ignorés. */
+    @Transactional
+    public CountsResponse addCounts(UUID id, List<CountRequest> lines) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() != InventoryCampaign.Status.IN_PROGRESS) {
+            throw new ApiException(ErrorCode.INVENTORY_NOT_OPEN);
+        }
+        int accepted = 0;
+        int duplicates = 0;
+        Set<UUID> known = new HashSet<>();
+        for (CountRequest r : lines) {
+            if (!known.add(r.clientUuid()) || counts.findByClientUuid(r.clientUuid()).isPresent()) {
+                duplicates++;
+                continue;
+            }
+            Product p = products.findById(r.productId()).orElseThrow(() -> new ApiException(ErrorCode.PRODUCT_NOT_FOUND));
+            if (r.batchId() != null) {
+                Batch b = batches.findById(r.batchId()).orElseThrow(() -> ApiException.notFound("Lot"));
+                if (!b.getProductId().equals(p.getId())) {
+                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "Le lot n'appartient pas à l'article");
+                }
+            }
+            if (r.units() != 0 && !p.isRetailEnabled()) {
+                throw new ApiException(ErrorCode.RETAIL_NOT_ENABLED, "Comptage au détail impossible pour « " + p.getName() + " »");
+            }
+            InventoryCount ic = new InventoryCount();
+            ic.setId(UUID.randomUUID());
+            ic.setCampaignId(c.getId());
+            ic.setProductId(p.getId());
+            ic.setBatchId(r.batchId());
+            ic.setShelfId(r.shelfId());
+            ic.setCountedBoxes(r.boxes());
+            ic.setCountedUnits(r.units());
+            ic.setClientUuid(r.clientUuid());
+            ic.setDeviceId(r.deviceId());
+            ic.setCountedBy(TenantContext.actorId());
+            ic.setCountedByName(TenantContext.actorName());
+            counts.save(ic);
+            accepted++;
+        }
+        return new CountsResponse(accepted, duplicates);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<CountLine> listCounts(UUID id, Pageable pageable) {
+        load(id);
+        var page = counts.findByCampaignIdOrderByCountedAtDesc(id, pageable);
+        Map<UUID, String> names = products.findAllById(page.getContent().stream().map(InventoryCount::getProductId)
+                .distinct().toList()).stream().collect(Collectors.toMap(Product::getId, Product::getName));
+        return PageResponse.of(page, ic -> new CountLine(ic.getId(), ic.getProductId(), names.get(ic.getProductId()),
+                ic.getBatchId(), ic.getShelfId(), ic.getCountedBoxes(), ic.getCountedUnits(), ic.getCountedByName(),
+                ic.getCountedAt()));
+    }
+
+    /**
+     * Clôture : calcule les écarts (attendu / compté) par lot, ajuste le stock, fige les résultats.
+     * <ul>
+     *   <li>Comptage sur un lot précis : le lot prend la quantité comptée.</li>
+     *   <li>Comptage sans lot : l'écart se répartit sur les lots non comptés (manquant retiré selon FEFO,
+     *       surplus ajouté au lot le plus récent).</li>
+     *   <li>Périmètre FULL : un article en stock non compté est considéré à zéro.</li>
+     * </ul>
+     */
+    @Transactional
+    public ResultsResponse close(UUID id) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() != InventoryCampaign.Status.IN_PROGRESS) {
+            throw new ApiException(ErrorCode.INVENTORY_NOT_OPEN);
+        }
+        List<InventoryCount> all = counts.findByCampaignId(id);
+        Map<UUID, List<InventoryCount>> byProduct = all.stream().collect(Collectors.groupingBy(InventoryCount::getProductId));
+        Set<UUID> productIds = new HashSet<>(byProduct.keySet());
+        if (c.getScope() == InventoryCampaign.Scope.FULL) {
+            batches.findAllWithStock().forEach(b -> productIds.add(b.getProductId()));
+        }
+        Map<UUID, Product> prods = products.findAllById(productIds).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+        String ref = c.getId().toString();
+        for (UUID productId : productIds) {
+            Product p = prods.get(productId);
+            if (p == null) {
+                continue;
+            }
+            int upb = p.effectiveUnitsPerBox();
+            List<Batch> locked = batches.lockByProductFefo(productId);
+            List<InventoryCount> pc = byProduct.getOrDefault(productId, List.of());
+            // 1. Comptages par lot
+            Map<UUID, Integer> countedByBatch = new LinkedHashMap<>();
+            int unbatched = 0;
+            for (InventoryCount ic : pc) {
+                int u = ic.getCountedBoxes() * upb + ic.getCountedUnits();
+                if (ic.getBatchId() != null) {
+                    countedByBatch.merge(ic.getBatchId(), u, Integer::sum);
+                } else {
+                    unbatched += u;
+                }
+            }
+            for (Map.Entry<UUID, Integer> e : countedByBatch.entrySet()) {
+                Batch b = locked.stream().filter(x -> x.getId().equals(e.getKey())).findFirst().orElse(null);
+                if (b == null) {
+                    continue;
+                }
+                int expected = b.totalUnits(upb);
+                int counted = Math.max(0, e.getValue());
+                setBatchUnits(p, b, counted, ref);
+                saveResult(c, p, b, expected, counted);
+            }
+            // 2. Comptages sans lot : comparaison avec les lots non comptés
+            List<Batch> uncounted = locked.stream().filter(b -> !countedByBatch.containsKey(b.getId())).toList();
+            boolean hasUnbatchedCounts = pc.stream().anyMatch(ic -> ic.getBatchId() == null);
+            if (hasUnbatchedCounts || c.getScope() == InventoryCampaign.Scope.FULL) {
+                int expected = uncounted.stream().mapToInt(b -> b.totalUnits(upb)).sum();
+                int counted = Math.max(0, unbatched);
+                int diff = counted - expected;
+                if (diff < 0) {
+                    removeUnits(p, uncounted, -diff, ref);
+                } else if (diff > 0) {
+                    addUnits(p, uncounted, diff, ref);
+                }
+                if (expected != 0 || counted != 0) {
+                    saveResult(c, p, null, expected, counted);
+                }
+            }
+        }
+        c.setStatus(InventoryCampaign.Status.CLOSED);
+        c.setClosedAt(Instant.now());
+        c.setClosedBy(TenantContext.actorName());
+        campaigns.save(c);
+        ResultsResponse res = results(id);
+        audit.record("INVENTORY_CLOSED", "Inventory", c.getId(), Map.of("lines", res.lines(),
+                "linesWithGap", res.linesWithGap(), "totalValueDiff", res.totalValueDiff()));
+        return res;
+    }
+
+    @Transactional(readOnly = true)
+    public ResultsResponse results(UUID id) {
+        InventoryCampaign c = load(id);
+        List<InventoryResult> list = results.findByCampaignId(id);
+        Map<UUID, Product> prods = products.findAllById(list.stream().map(InventoryResult::getProductId).distinct().toList())
+                .stream().collect(Collectors.toMap(Product::getId, Function.identity()));
+        Map<UUID, Batch> bats = batches.findAllById(list.stream().map(InventoryResult::getBatchId)
+                .filter(java.util.Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(Batch::getId, Function.identity()));
+        List<ResultLine> lines = list.stream().map(r -> new ResultLine(r.getProductId(),
+                        prods.containsKey(r.getProductId()) ? prods.get(r.getProductId()).getName() : null, r.getBatchId(),
+                        r.getBatchId() != null && bats.containsKey(r.getBatchId()) ? bats.get(r.getBatchId()).getLotNumber() : null,
+                        r.getExpiryDate(), r.getExpectedUnits(), r.getCountedUnits(), r.getDiffUnits(), r.getUnitCost(),
+                        r.getValueDiff()))
+                .sorted(Comparator.comparing(ResultLine::productName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .toList();
+        long missing = list.stream().filter(r -> r.getValueDiff() < 0).mapToLong(InventoryResult::getValueDiff).sum();
+        long surplus = list.stream().filter(r -> r.getValueDiff() > 0).mapToLong(InventoryResult::getValueDiff).sum();
+        return new ResultsResponse(toResponse(c), lines.size(), (int) list.stream().filter(r -> r.getDiffUnits() != 0).count(),
+                missing + surplus, missing, surplus, lines);
+    }
+
+    // ------------------------------------------------------------ utilitaires
+
+    private void setBatchUnits(Product p, Batch b, int countedUnits, String ref) {
+        int upb = p.effectiveUnitsPerBox();
+        int oldBoxes = b.getSealedBoxes();
+        int oldLoose = b.getLooseUnits();
+        int newBoxes;
+        int newLoose;
+        if (upb <= 1) {
+            newBoxes = countedUnits;
+            newLoose = 0;
+        } else {
+            // Boîtes complètes en boîtes scellées, reste en unités au détail
+            newBoxes = countedUnits / upb;
+            newLoose = countedUnits % upb;
+        }
+        if (newBoxes != oldBoxes || newLoose != oldLoose) {
+            b.setSealedBoxes(newBoxes);
+            b.setLooseUnits(newLoose);
+            batches.save(b);
+            stock.record(p.getId(), b.getId(), MovementType.INVENTORY, newBoxes - oldBoxes, newLoose - oldLoose,
+                    "INVENTORY", null, "INVENTORY", ref);
+        }
+    }
+
+    private void removeUnits(Product p, List<Batch> candidates, int units, String ref) {
+        int upb = p.effectiveUnitsPerBox();
+        int remaining = units;
+        List<Batch> ordered = new ArrayList<>(candidates);
+        ordered.sort(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsLast(Comparator.naturalOrder())));
+        for (Batch b : ordered) {
+            if (remaining == 0) {
+                break;
+            }
+            int available = b.totalUnits(upb);
+            int take = Math.min(available, remaining);
+            if (take > 0) {
+                setBatchUnits(p, b, available - take, ref);
+                remaining -= take;
+            }
+        }
+    }
+
+    private void addUnits(Product p, List<Batch> candidates, int units, String ref) {
+        Batch target = candidates.stream()
+                .max(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsFirst(Comparator.naturalOrder())))
+                .orElseGet(() -> {
+                    Batch n = new Batch();
+                    n.setProductId(p.getId());
+                    n.setLotNumber("INV-" + LocalDate.now());
+                    n.setPurchasePriceBox(p.getPurchasePriceBox());
+                    return batches.save(n);
+                });
+        setBatchUnits(p, target, target.totalUnits(p.effectiveUnitsPerBox()) + units, ref);
+    }
+
+    private void saveResult(InventoryCampaign c, Product p, Batch b, int expected, int counted) {
+        int upb = p.effectiveUnitsPerBox();
+        long boxCost = b != null && b.getPurchasePriceBox() > 0 ? b.getPurchasePriceBox() : p.getPurchasePriceBox();
+        long unitCost = Math.round((double) boxCost / upb);
+        InventoryResult r = new InventoryResult();
+        r.setId(UUID.randomUUID());
+        r.setCampaignId(c.getId());
+        r.setProductId(p.getId());
+        r.setBatchId(b == null ? null : b.getId());
+        r.setExpectedUnits(expected);
+        r.setCountedUnits(counted);
+        r.setDiffUnits(counted - expected);
+        r.setUnitCost(unitCost);
+        r.setValueDiff((long) (counted - expected) * unitCost);
+        r.setExpiryDate(b == null ? null : b.getExpiryDate());
+        results.save(r);
+    }
+
+    private InventoryCampaign load(UUID id) {
+        return campaigns.findById(id).orElseThrow(() -> ApiException.notFound("Inventaire"));
+    }
+
+    private CampaignResponse toResponse(InventoryCampaign c) {
+        return new CampaignResponse(c.getId(), c.getName(), c.getLocation(), c.getScope(), c.getStatus(),
+                c.getPlannedFor(), c.getStartedAt(), c.getClosedAt(), c.getClosedBy(), c.getNotes(),
+                counts.countByCampaignId(c.getId()), c.getCreatedAt(), c.getCreatedBy());
+    }
+}

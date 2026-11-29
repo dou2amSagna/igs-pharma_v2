@@ -1,0 +1,74 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: A4; margin: 14mm 12mm 16mm 12mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #1f2937; }
+        .header { width: 100%; border-bottom: 3px solid [[${h.color()}]]; padding-bottom: 8px; }
+        .logo { max-height: 20mm; max-width: 55mm; }
+        .name { font-size: 14pt; font-weight: bold; color: [[${h.color()}]]; }
+        .muted { color: #6b7280; font-size: 8.5pt; }
+        .doc-title { font-size: 15pt; font-weight: bold; color: [[${h.color()}]]; text-align: right; }
+        table.items { width: 100%; border-collapse: collapse; margin-top: 12px; }
+        table.items th { background: [[${h.color()}]]; color: #fff; padding: 5px; text-align: left; font-size: 8pt; }
+        table.items td { padding: 4px 5px; border-bottom: 1px solid #e5e7eb; font-size: 8.5pt; }
+        table.items thead { display: table-header-group; }
+        .right { text-align: right; }
+        .totals { width: 45%; margin-left: 55%; margin-top: 10px; border-collapse: collapse; }
+        .totals td { padding: 4px 6px; }
+        .grand td { font-weight: bold; font-size: 11pt; border-top: 2px solid [[${h.color()}]]; }
+        .box { border: 1px solid #e5e7eb; padding: 8px; margin-top: 12px; }
+        .sign td { height: 24mm; border: 1px solid #d1d5db; vertical-align: top; width: 50%; padding: 6px; }
+    </style>
+</head>
+<body>
+<table class="header">
+    <tr>
+        <td style="width: 60%;">
+            <img th:if="${h.logo() != null}" class="logo" th:src="${h.logo()}"/>
+            <div class="name" th:text="${h.name()}">Pharmacie</div>
+            <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
+            <div class="muted" th:text="${'Tél. ' + f.text(h.phone())}"/>
+            <div class="muted" th:if="${h.ninea() != null}" th:text="${'NINEA ' + h.ninea()}"/>
+        </td>
+        <td style="vertical-align: top;">
+            <div class="doc-title">BORDEREAU DE FACTURATION</div>
+            <div class="right" th:text="${'N° ' + i.number()}"/>
+            <div class="right muted" th:text="${'Période du ' + f.date(i.periodFrom()) + ' au ' + f.date(i.periodTo())}"/>
+        </td>
+    </tr>
+</table>
+
+<div class="box"><strong>Organisme :</strong> <span th:text="${i.payerName()}"/></div>
+
+<table class="items">
+    <thead>
+    <tr><th>Date</th><th>Ticket</th><th>Adhérent</th><th>Matricule</th><th class="right">Montant vente</th>
+        <th class="right">Part organisme</th></tr>
+    </thead>
+    <tbody>
+    <tr th:each="l : ${i.lines()}">
+        <td th:text="${f.dateTime(l.saleDate())}"/>
+        <td th:text="${l.saleNumber()}"/>
+        <td th:text="${f.text(l.memberName())}"/>
+        <td th:text="${f.text(l.memberNumber())}"/>
+        <td class="right" th:text="${f.money(l.saleTotal())}"/>
+        <td class="right" th:text="${f.money(l.amount())}"/>
+    </tr>
+    </tbody>
+</table>
+
+<table class="totals">
+    <tr><td>Nombre de dossiers</td><td class="right" th:text="${i.lines().size()}"/></tr>
+    <tr class="grand"><td th:text="${'Total à régler ' + h.currency()}">Total</td><td class="right" th:text="${f.money(i.total())}"/></tr>
+</table>
+
+<table class="sign" style="width: 100%; margin-top: 16px; border-collapse: collapse;">
+    <tr>
+        <td><div class="muted">La pharmacie</div></td>
+        <td><div class="muted">Visa de l'organisme</div></td>
+    </tr>
+</table>
+</body>
+</html>
