@@ -3,7 +3,8 @@
 Plateforme SaaS multi-pharmacies (Sénégal, XOF) : caisse, stock par lot (FEFO, vente en boîte ou au détail CH),
 inventaires, tiers payant, finance, RH — avec une **console** pour l'équipe backoffice.
 
-> Phases 0 et 1 livrées : **socle + console + catalogue / stock / inventaire / imports-exports** (backend complet).
+> Phases 0 à 4 livrées côté backend : socle et console, catalogue / stock / inventaire, caisse, achats / finance,
+> **mobile et hors ligne** (pointage géolocalisé avec QR tournant, synchronisation et conflits).
 > Le front (Vue 3 + PWA) sera développé ensuite sur ce backend. Cahier des charges : `../IGS_v2_CAHIER_DES_CHARGES.md`.
 
 ## Démarrage rapide (local)
@@ -50,6 +51,7 @@ node scripts/smoke-test-phase1.mjs http://localhost:8094   # phase 1 : catalogue
 node scripts/smoke-test-phase2.mjs http://localhost:8094   # phase 2 : caisse, paiements, IPM, avoirs, clôture, PDF
 node scripts/smoke-test-phase3.mjs http://localhost:8094   # phase 3 : achats, BL, finance, bordereaux IPM, tableau de bord
 node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et catalogue de base IGS v1, chargement d'une pharmacie
+node scripts/smoke-test-phase4.mjs http://localhost:8094   # champs personnalisés, pointage QR + GPS, synchronisation hors ligne
 ```
 
 ### Qualité et sécurité (vérifiées à chaque build)
@@ -67,7 +69,7 @@ node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et c
 | Configuration de production sûre (secrets, démo, cookies, MFA, CORS) | `ProductionSafetyCheckTest` |
 
 Rapport de couverture JaCoCo : `backend/target/site/jacoco/index.html` (seuils bloquants dans `pom.xml`).
-La CI ajoute la pile Docker complète avec les 5 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
+La CI ajoute la pile Docker complète avec les 6 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
 
 ### Catalogue et rayons de base (reprise IGS v1)
 

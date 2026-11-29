@@ -70,7 +70,8 @@ public final class TenantDtos {
             List<String> modules,
             @Min(1) Integer maxUsers,
             @Min(1) Integer maxDevices,
-            @Min(10) Integer attendanceRadiusM) {
+            @Min(10) Integer attendanceRadiusM,
+            @Min(1) @jakarta.validation.constraints.Max(720) Integer offlineMaxHours) {
     }
 
     @Schema(description = "Abonnement géré manuellement par l'équipe backoffice")
@@ -90,7 +91,7 @@ public final class TenantDtos {
                                  String subscriptionPlan, LocalDate subscriptionStart, LocalDate subscriptionEnd,
                                  Long subscriptionAmount, String subscriptionNotes, boolean subscriptionExpired,
                                  List<String> modules, Integer maxUsers, Integer maxDevices, int attendanceRadiusM,
-                                 Instant createdAt, Instant updatedAt) {
+                                 Instant createdAt, Instant updatedAt, int offlineMaxHours) {
         public static TenantResponse of(Tenant t) {
             return new TenantResponse(t.getId(), t.getCode(), t.getName(), t.getLegalName(), t.getArreteNumber(),
                     t.getAuthorizationDate(), t.getDpmNumber(), t.getNinea(), t.getRcNumber(), t.getAddress(),
@@ -100,7 +101,7 @@ public final class TenantDtos {
                     t.getSubscriptionPlan(), t.getSubscriptionStart(), t.getSubscriptionEnd(),
                     t.getSubscriptionAmount(), t.getSubscriptionNotes(), t.isSubscriptionExpired(LocalDate.now()),
                     List.copyOf(t.getModules()), t.getMaxUsers(), t.getMaxDevices(), t.getAttendanceRadiusM(),
-                    t.getCreatedAt(), t.getUpdatedAt());
+                    t.getCreatedAt(), t.getUpdatedAt(), t.getOfflineMaxHours());
         }
     }
 

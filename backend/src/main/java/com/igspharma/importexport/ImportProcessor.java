@@ -56,6 +56,7 @@ class ImportProcessor {
     private final GlobalCategoryRepository globalCategories;
     private final GlobalSupplierRepository globalSuppliers;
     private final ReferenceCatalogService referenceCatalog;
+    private final com.igspharma.customfield.CustomFieldService customFields;
 
     @FunctionalInterface
     interface RowHandler {
@@ -142,6 +143,13 @@ class ImportProcessor {
                 r.integer("stock min", "stock_min", "seuil_min"), r.integer("stock max", "stock_max", "seuil_max"),
                 null, null, null, null);
         catalog.apply(p, req, creation);
+        // Champs personnalisés : colonnes cf_<code> (une cellule vide ne modifie pas la valeur)
+        Map<String, String> custom = r.prefixed("cf_");
+        if (!custom.isEmpty()) {
+            Map<String, Object> submitted = new java.util.HashMap<>(p.getAttributes());
+            submitted.putAll(custom);
+            p.setAttributes(new java.util.HashMap<>(customFields.normalize(submitted, p.getAttributes(), false)));
+        }
         products.save(p);
         for (String c : codes) {
             catalog.addBarcode(p, c.length() == 7 ? CodeType.CIP : CodeType.EAN, c);

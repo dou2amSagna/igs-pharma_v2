@@ -38,6 +38,7 @@ public class ExportService {
     private final ShelfRepository shelves;
     private final BatchRepository batches;
     private final AuditService audit;
+    private final com.igspharma.customfield.CustomFieldService customFields;
 
     @Transactional
     public void products(Tabular.Format format, OutputStream out) throws IOException {
@@ -50,10 +51,12 @@ public class ExportService {
                 .stream().collect(Collectors.groupingBy(Batch::getProductId));
         List<String> headers = new ArrayList<>(ImportTemplates.HEADERS.get(ImportJob.Type.PRODUCTS));
         headers.addAll(List.of("stock_boites", "stock_unites", "valeur_stock", "completude"));
+        var custom = customFields.activeDefinitions();
+        custom.forEach(d -> headers.add("cf_" + d.getCode()));
         List<List<Object>> rows = new ArrayList<>();
         for (Product p : list) {
             var s = CatalogService.summarize(p, stock.getOrDefault(p.getId(), List.of()));
-            rows.add(java.util.Arrays.asList(p.getInternalCode(), p.getName(), p.getDci(), p.getDosage(), p.getForm(),
+            List<Object> row = new ArrayList<>(java.util.Arrays.asList(p.getInternalCode(), p.getName(), p.getDci(), p.getDosage(), p.getForm(),
                     p.getPackaging(), p.getLaboratory(), cats.get(p.getCategoryId()), shelf.get(p.getShelfId()),
                     p.getDrugSchedule().name().equals("NONE") ? "" : p.getDrugSchedule().name(), p.getRubric(),
                     p.isSocialList() ? "oui" : "non", p.isRxRequired() ? "oui" : "non", p.getVatRate(),
@@ -62,6 +65,11 @@ public class ExportService {
                     codes.getOrDefault(p.getId(), List.of()).stream().map(ProductBarcode::getCode)
                             .collect(Collectors.joining("|")),
                     s.boxes(), s.units(), s.valueAtCost(), p.getCompleteness()));
+            custom.forEach(d -> {
+                Object v = p.getAttributes().get(d.getCode());
+                row.add(v instanceof Boolean b ? (b ? "oui" : "non") : v);
+            });
+            rows.add(row);
         }
         write(format, out, "Articles", headers, rows);
         audit.record("EXPORT_PRODUCTS", "Product", null, Map.of("rows", rows.size(), "format", format.name()));

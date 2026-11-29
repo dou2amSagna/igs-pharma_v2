@@ -6,6 +6,7 @@ import com.igspharma.reference.ReferenceCatalogService;
 import com.igspharma.reference.domain.ReferenceValue;
 import com.igspharma.security.CurrentUser;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Tag(name = "Catalogue", description = "Articles (boîte / détail CH), codes-barres, catégories, rayons, préremplissage")
@@ -50,8 +52,16 @@ public class CatalogController {
                                                             @RequestParam(required = false) UUID shelfId,
                                                             @RequestParam(required = false) ProductStatus status,
                                                             @RequestParam(defaultValue = "0") int page,
-                                                            @RequestParam(defaultValue = "30") int size) {
-        return catalog.search(q, categoryId, shelfId, status, CatalogService.page(page, size)
+                                                            @RequestParam(defaultValue = "30") int size,
+                                                            @Parameter(description = "Filtres sur les champs personnalisés : cf.<code>=valeur")
+                                                            @RequestParam Map<String, String> params) {
+        Map<String, String> custom = new java.util.LinkedHashMap<>();
+        params.forEach((k, v) -> {
+            if (k.startsWith("cf.")) {
+                custom.put(k.substring(3), v);
+            }
+        });
+        return catalog.search(q, categoryId, shelfId, status, custom, CatalogService.page(page, size)
                 .withSort(org.springframework.data.domain.Sort.by("name")));
     }
 

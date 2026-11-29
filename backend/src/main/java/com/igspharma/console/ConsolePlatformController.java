@@ -54,7 +54,8 @@ public class ConsolePlatformController {
     public record DashboardResponse(Map<String, Long> tenantsByStatus, long totalUsers, long activeSessions,
                                     List<TenantDtos.SubscriptionAlert> expiredSubscriptions,
                                     List<TenantDtos.SubscriptionAlert> expiringSubscriptions,
-                                    List<AuditController.AuditResponse> recentActivity) {
+                                    List<AuditController.AuditResponse> recentActivity,
+                                    Map<String, Long> syncConflictsByTenant) {
     }
 
     public record RoleTemplateResponse(String code, String name, String description, Set<String> permissions) {
@@ -78,6 +79,21 @@ public class ConsolePlatformController {
 
     @Operation(summary = "Vue globale : pharmacies, utilisateurs, sessions, abonnements, activité récente")
     @GetMapping("/dashboard")
+    /** Supervision : opérations hors ligne en conflit, par pharmacie. */
+    private Map<String, Long> syncConflicts() {
+        Map<String, Long> out = new LinkedHashMap<>();
+        TenantContext.asPlatform(() -> {
+            jdbc.query("""
+                select t.code, count(*) from sync_operations o join tenants t on t.id = o.tenant_id
+                where o.status = 'CONFLICT' group by t.code order by count(*) desc
+                """, rs -> {
+                out.put(rs.getString(1), rs.getLong(2));
+            });
+            return null;
+        });
+        return out;
+    }
+
     public DashboardResponse dashboard() {
         Map<String, Long> byStatus = new LinkedHashMap<>();
         for (Tenant.Status s : Tenant.Status.values()) {
@@ -87,7 +103,7 @@ public class ConsolePlatformController {
         List<AuditController.AuditResponse> recent = TenantContext.asPlatform(() -> recentAudit());
         return new DashboardResponse(byStatus, totalUsers == null ? 0 : totalUsers,
                 refreshTokens.countActiveTenantSessions(Instant.now()), tenantAdmin.expiredSubscriptions(),
-                tenantAdmin.expiringSubscriptions(15), recent);
+                tenantAdmin.expiringSubscriptions(15), recent, syncConflicts());
     }
 
     @Transactional(readOnly = true)
