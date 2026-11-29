@@ -127,12 +127,15 @@ public class DemoDataLoader implements ApplicationRunner {
     }
 
     private void seedReference() {
-        // Le catalogue de base (ReferenceCatalogSeeder) peut déjà être chargé : on n'ajoute que les fiches absentes
+        // Le catalogue de base (ReferenceCatalogSeeder) peut déjà être chargé : on n'ajoute que les fiches absentes.
+        // La fiche de démonstration est toujours créée (le stock de démo la retrouve par sa désignation exacte),
+        // mais sans les codes déjà portés par un article du catalogue IGS v1 (codes uniques).
         for (Ref r : REFS) {
-            if (!globalProducts.findByDesignation(r.designation()).isEmpty()
-                    || r.ean() != null && !globalProducts.findByCode(r.ean()).isEmpty()) {
+            if (!globalProducts.findByDesignation(r.designation()).isEmpty()) {
                 continue;
             }
+            boolean eanFree = r.ean() != null && globalProducts.findByCode(r.ean()).isEmpty();
+            boolean cipFree = r.cip() != null && globalProducts.findByCode(r.cip()).isEmpty();
             GlobalProduct g = new GlobalProduct();
             g.setDesignation(r.designation());
             g.setDci(r.dci());
@@ -147,10 +150,10 @@ public class DemoDataLoader implements ApplicationRunner {
             g.setCategoryId(globalCategories.findByCodeIgnoreCase(r.category()).map(GlobalCategory::getId).orElse(null));
             g.setPublicPriceBox(r.price());
             g.setPublicPriceRetail(r.retailPrice());
-            if (r.ean() != null) {
+            if (eanFree) {
                 g.addCode(GlobalProductCode.of(CodeType.EAN, r.ean(), null));
             }
-            if (r.cip() != null) {
+            if (cipFree) {
                 g.addCode(GlobalProductCode.of(CodeType.CIP, r.cip(), null));
             }
             globalProducts.save(g);
