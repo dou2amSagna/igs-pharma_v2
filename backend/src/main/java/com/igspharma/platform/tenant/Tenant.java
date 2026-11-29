@@ -75,6 +75,14 @@ public class Tenant extends AuditedEntity {
     private int attendanceRadiusM = 200;
     @Column(name = "offline_max_hours", nullable = false)
     private int offlineMaxHours = 72;
+    @Column(nullable = false)
+    private int expiryWarningDays = 90;
+    @Column(nullable = false)
+    private int expiryRiskDays = 60;
+    @Column(nullable = false)
+    private int orderCoverDays = 15;
+    @Column(nullable = false)
+    private int orderHistoryDays = 30;
 
     public boolean isOperational() {
         return status == Status.ACTIVE || status == Status.TRIAL;

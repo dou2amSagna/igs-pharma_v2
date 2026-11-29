@@ -75,7 +75,8 @@ public final class SaleDtos {
                                int returnedQty, List<SaleLine.Allocation> allocations) {
     }
 
-    public record PaymentResponse(PaymentMethod method, long amount, String reference) {
+    public record PaymentResponse(PaymentMethod method, long amount, String reference,
+                                  @Schema(description = "Frais retenus par l'opérateur (Wave, Orange Money…)") long feeAmount) {
     }
 
     public record SaleResponse(UUID id, String number, SaleKind kind, SaleStatus status, String orderType,

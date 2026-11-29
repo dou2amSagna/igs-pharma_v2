@@ -120,5 +120,17 @@ check('Conflit abandonné avec motif', discard.json?.status === 'DISCARDED');
 const delta = await call('GET', `/api/v1/sync/catalog?since=${encodeURIComponent(since)}&size=200`, { token: c });
 check('Delta du catalogue après la vente', delta.json?.items?.some((i) => i.product.id === doli.id));
 
+// ------------------------------------------------------- frais Wave / Orange Money (recoupement IGS v1)
+const pm = (await call('GET', '/api/v1/settings/payment-methods', { token: c })).json ?? [];
+check('Frais Wave par défaut : 1 % (comme en v1)', pm.some((m) => m.method === 'WAVE' && Number(m.feePct) === 1));
+const waveSale = saleOf(1);
+waveSale.sale.payments = [{ method: 'WAVE', amount: doli.salePriceBox }];
+const wr = (await call('POST', '/api/v1/sales', { token: c, body: waveSale.sale })).json;
+const expectedFee = Math.round(doli.salePriceBox / 100);
+check('Frais retenus sur le paiement Wave (à la charge de la pharmacie)',
+  wr?.payments?.[0]?.feeAmount === expectedFee && wr?.total === doli.salePriceBox, `${wr?.payments?.[0]?.feeAmount} F`);
+const th = await call('GET', '/api/v1/settings/thresholds', { token: t });
+check('Seuils de la pharmacie (péremption, commandes)', th.status === 200 && th.json?.orderCoverDays > 0);
+
 console.log(failures === 0 ? '\nPhase 4 : tous les contrôles sont passés.' : `\n${failures} contrôle(s) en échec.`);
 process.exit(failures === 0 ? 0 : 1);

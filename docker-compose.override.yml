@@ -1,0 +1,16 @@
+# Développement local uniquement : publication des ports sur la machine (chargé automatiquement par
+# « docker compose up »). Coolify n'utilise que docker-compose.yml : ses déploiements ne publient aucun port.
+services:
+  postgres:
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+  s3:
+    ports:
+      - "${S3_PORT:-8333}:8333"
+  mailpit:
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1026}:1025"
+      - "${MAILPIT_UI_PORT:-8026}:8025"
+  api:
+    ports:
+      - "${API_PORT:-8094}:8080"

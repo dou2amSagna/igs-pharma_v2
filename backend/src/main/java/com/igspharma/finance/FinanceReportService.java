@@ -44,6 +44,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class FinanceReportService {
 
+    static final String PAYMENT_FEES_LABEL = "Frais des paiements mobiles (Wave, Orange Money…)";
+
     public record ExportFile(byte[] content, String filename, String contentType) {
     }
 
@@ -72,6 +74,7 @@ public class FinanceReportService {
                     methodTotals("s.session_id = ?", id)));
         }, from, to);
         Map<String, Long> expected = methodTotals("s.completed_at >= ? and s.completed_at < ?", from, to);
+        Map<String, Long> fees = methodFees("s.completed_at >= ? and s.completed_at < ?", from, to);
         long revenue = expected.values().stream().mapToLong(Long::longValue).sum();
         long counted = sessions.stream().mapToLong(s -> s.countedCash() == null ? 0 : s.countedCash()).sum();
         long floats = sessions.stream().filter(s -> s.countedCash() != null).mapToLong(SessionReconciliation::openingFloat).sum();
@@ -94,7 +97,9 @@ public class FinanceReportService {
         all.forEach((method, exp) -> {
             Object[] d = declared.get(method);
             Long dec = d == null ? null : (Long) d[0];
-            methods.add(new MethodReconciliation(method, exp, dec, dec == null ? null : dec - exp,
+            long fee = fees.getOrDefault(method, 0L);
+            long net = exp - fee;
+            methods.add(new MethodReconciliation(method, exp, fee, net, dec, dec == null ? null : dec - net,
                     d == null ? null : (String) d[1], d == null ? null : (String) d[2]));
         });
         // Les espèces à verser = espèces comptées moins les fonds de caisse conservés
@@ -107,6 +112,17 @@ public class FinanceReportService {
         jdbc.query("""
                 select p.method, sum(p.amount) from sale_payments p join sales s on s.id = p.sale_id
                 where s.status = 'COMPLETED' and\s""" + where + " group by p.method", rs -> {
+            out.put(rs.getString(1), rs.getLong(2));
+        }, args);
+        return out;
+    }
+
+    /** Frais retenus par l'opérateur, par mode de paiement. */
+    private Map<String, Long> methodFees(String where, Object... args) {
+        Map<String, Long> out = new TreeMap<>();
+        jdbc.query("""
+                select p.method, sum(p.fee_amount) from sale_payments p join sales s on s.id = p.sale_id
+                where s.status = 'COMPLETED' and p.fee_amount > 0 and\s""" + where + " group by p.method", rs -> {
             out.put(rs.getString(1), rs.getLong(2));
         }, args);
         return out;
@@ -169,6 +185,14 @@ public class FinanceReportService {
             byCategory.put(rs.getString(1), rs.getLong(2));
             expenseVat[0] += rs.getLong(3);
         }, Date.valueOf(from), Date.valueOf(to));
+        // Frais Wave / Orange Money… retenus par les opérateurs : charges de la période
+        long paymentFees = jdbc.queryForObject("""
+                select coalesce(sum(p.fee_amount), 0) from sale_payments p join sales s on s.id = p.sale_id
+                where s.status = 'COMPLETED' and s.completed_at >= ? and s.completed_at < ?
+                """, Long.class, tFrom, tTo);
+        if (paymentFees > 0) {
+            byCategory.put(PAYMENT_FEES_LABEL, paymentFees);
+        }
         long expenses = byCategory.values().stream().mapToLong(Long::longValue).sum();
         Map<String, Object> purchases = jdbc.queryForMap("""
                 select coalesce(sum(total_ht), 0) as ht, coalesce(sum(total_vat), 0) as vat, coalesce(sum(total_ttc), 0) as ttc
@@ -187,7 +211,8 @@ public class FinanceReportService {
                 ((Number) purchases.get("ttc")).longValue(), purchasesVat + expenseVat[0],
                 vatCollected - purchasesVat - expenseVat[0], margin - expenses, customerReceivables, payerReceivables,
                 debts.stream().mapToLong(FinanceDtos.SupplierDebt::invoicesDue).sum(),
-                debts.stream().mapToLong(FinanceDtos.SupplierDebt::deliveriesNotInvoiced).sum(), bank, monthly(12));
+                debts.stream().mapToLong(FinanceDtos.SupplierDebt::deliveriesNotInvoiced).sum(), bank, monthly(12),
+                paymentFees);
     }
 
     private long accountBalance(String type) {

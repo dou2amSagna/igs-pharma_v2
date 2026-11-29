@@ -73,7 +73,7 @@ public class IgsV1MigrationService {
 
     public static final List<String> TABLES = List.of("article", "stock", "codebarre", "fournisseur", "rubrique",
             "client", "pret", "versement", "vente", "lignevente", "compagnie", "adherant", "lignebl", "users",
-            "ressourcehumaine", "fonction", "site");
+            "ressourcehumaine", "fonction", "site", "parametrage");
 
     static final String LOT = "V1-REPRISE";
     static final String BALANCE_REF = "REPRISE-V1";
@@ -154,6 +154,7 @@ public class IgsV1MigrationService {
             migrateCustomers(run);
             migratePayers(run);
             migrateHistory(run);
+            migrateSettings(run);
             if (apply) {
                 audit.record("IGS_V1_MIGRATION", "Tenant", TenantContext.requireTenantId(), Map.of("result", run.result,
                         "anomalies", run.anomalyCount));
@@ -584,6 +585,17 @@ public class IgsV1MigrationService {
                     (int) e.getValue()[1]);
             run.count(n > 0 ? "moisHistorique" : "moisHistoriqueDejaPresents", 1);
         }
+    }
+
+    /** Réglages v1 (table parametrage) : couverture des commandes en jours. */
+    private void migrateSettings(Run run) {
+        run.dump.rows("parametrage").stream().findFirst().ifPresent(p -> {
+            long cover = number(p.get("nbrJourCom"));
+            if (cover >= 1 && cover <= 120) {
+                jdbc.update("update tenants set order_cover_days = ? where id = ?", (int) cover, TenantContext.requireTenantId());
+                run.count("couvertureCommandeJours", cover);
+            }
+        });
     }
 
     /** Total de chaque vente : lignes (quantité × prix) moins la remise ; absente si la vente n'a pas de ligne. */
