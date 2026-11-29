@@ -29,6 +29,9 @@ public class SalePayment extends TenantScoped {
     @Column(nullable = false)
     private long amount;
     private String reference;
+    /** Frais retenus par l'opérateur (à la charge de la pharmacie). */
+    @Column(nullable = false)
+    private long feeAmount;
     @Column(nullable = false)
     private Instant createdAt = Instant.now();
 }

@@ -61,7 +61,9 @@ public class ReadingService {
             new Default("TEMP_SALLE", "Température salle de vente", "°C", "15", "25", true),
             new Default("TEMP_FRIGO", "Température frigo", "°C", "2", "8", true),
             new Default("HUMIDITE", "Humidité", "%", "30", "65", false),
-            new Default("WOYOFAL", "Compteur Woyofal (kWh restants)", "kWh", null, null, true));
+            new Default("WOYOFAL", "Compteur Woyofal (kWh restants)", "kWh", null, null, true),
+            new Default("LUMINOSITE", "Luminosité", "%", null, null, false),
+            new Default("INDEX_COMPTEUR", "Index du compteur électrique", "kWh", null, null, false));
 
     private final ReadingTypeRepository types;
     private final ReadingRepository readings;

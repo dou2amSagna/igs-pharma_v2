@@ -52,6 +52,7 @@ public class PurchasingController {
     private final DeliveryService deliveries;
     private final SupplierReturnService returns;
     private final PurchasingDocumentService documents;
+    private final com.igspharma.platform.ThresholdService thresholds;
 
     // ---------------------------------------------------------- fournisseurs
 
@@ -87,10 +88,12 @@ public class PurchasingController {
 
     @Operation(summary = "Articles à commander (seuils, ventes récentes, stock, quantités déjà en commande)")
     @GetMapping("/suggestions")
-    public List<PurchasingDtos.Suggestion> suggestions(@RequestParam(defaultValue = "15") int coverDays,
-                                                       @RequestParam(defaultValue = "30") int historyDays,
+    public List<PurchasingDtos.Suggestion> suggestions(@RequestParam(required = false) Integer coverDays,
+                                                       @RequestParam(required = false) Integer historyDays,
                                                        @RequestParam(required = false) UUID supplierId) {
-        return orders.suggestions(Math.max(1, coverDays), Math.max(7, historyDays), supplierId);
+        com.igspharma.platform.ThresholdService.Thresholds t = thresholds.get();
+        return orders.suggestions(Math.max(1, coverDays != null ? coverDays : t.orderCoverDays()),
+                Math.max(7, historyDays != null ? historyDays : t.orderHistoryDays()), supplierId);
     }
 
     @Operation(summary = "Créer un BC à partir des suggestions")

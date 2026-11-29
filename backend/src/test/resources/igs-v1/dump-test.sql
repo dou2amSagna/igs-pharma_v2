@@ -76,4 +76,6 @@ INSERT INTO `users` (`userID`, `idRH`, `login`, `password`, `profile`) VALUES
 
 INSERT INTO `site` (`siteID`, `denomination`, `pt`, `numArret`, `numPharmacie`, `ninea`, `adresse`, `email`, `region`) VALUES
 (1, 'PHARMACIE MIGTEST', 'FADEL TEST', '000001', '00001/MSAS/DPM', '000000001', 'BAKEL', 'pharmacie@example.com', 'BAKEL');
+INSERT INTO `parametrage` (`id`, `pourcentageBM`, `recette`, `articleTotal`, `arisque`, `arisquedp`, `criterepp`, `nbrJourCom`) VALUES
+(1, 70, 'NON', 'OUI', 11, 6, 'DP', 8);
 COMMIT;

@@ -91,6 +91,7 @@ public class SaleService {
     private final ReceiptSigner signer;
     private final AuditService audit;
     private final IdempotencyLocks idempotency;
+    private final PaymentMethodService paymentMethods;
 
     // ================================================================ calcul
 
@@ -275,10 +276,15 @@ public class SaleService {
         }
         // Paiements
         List<SaleDtos.PaymentRequest> pays = req.payments() == null ? List.of() : req.payments();
+        Map<PaymentMethod, PaymentMethodService.MethodSetting> methods = paymentMethods.current();
         long sum = 0;
         long cash = 0;
         long credit = 0;
         for (SaleDtos.PaymentRequest p : pays) {
+            PaymentMethodService.MethodSetting setting = methods.get(p.method());
+            if (setting != null && !setting.active()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Moyen de paiement désactivé : " + p.method());
+            }
             if (p.method() == PaymentMethod.THIRD_PARTY) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "La part tiers payant est calculée automatiquement");
             }
@@ -364,11 +370,12 @@ public class SaleService {
 
         List<SalePayment> saved = new ArrayList<>();
         for (SaleDtos.PaymentRequest p : pays) {
-            saved.add(savePayment(s, p.method(), p.amount(), p.reference()));
+            saved.add(savePayment(s, p.method(), p.amount(), p.reference(),
+                    PaymentMethodService.fee(methods.get(p.method()), p.amount())));
         }
         if (d.payerAmount() > 0) {
             saved.add(savePayment(s, PaymentMethod.THIRD_PARTY, d.payerAmount(), d.member() == null ? null
-                    : d.member().getMemberNumber()));
+                    : d.member().getMemberNumber(), 0));
             accounts.movement(AccountType.PAYER, d.payer().getId(), AccountMovementType.CHARGE, d.payerAmount(),
                     PaymentMethod.THIRD_PARTY.name(), d.member() == null ? null : d.member().getMemberNumber(),
                     s.getId(), session.getId(), "Vente " + s.getNumber());
@@ -715,8 +722,9 @@ public class SaleService {
         return s;
     }
 
-    private SalePayment savePayment(Sale s, PaymentMethod method, long amount, String reference) {
+    private SalePayment savePayment(Sale s, PaymentMethod method, long amount, String reference, long fee) {
         SalePayment p = new SalePayment();
+        p.setFeeAmount(fee);
         p.setId(UUID.randomUUID());
         p.setSaleId(s.getId());
         p.setMethod(method);
@@ -775,7 +783,7 @@ public class SaleService {
                 ls.stream().map(l -> new SaleDtos.LineResponse(l.getId(), l.getLineNo(), l.getProductId(), l.getLabel(),
                         SaleMode.valueOf(l.getMode()), l.getQuantity(), l.getUnitPrice(), l.getDiscountAmount(),
                         l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations())).toList(),
-                ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference())).toList(),
+                ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
                 s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null);
     }
 

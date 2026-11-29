@@ -99,6 +99,8 @@ class IgsV1MigrationIT extends IntegrationTest {
         assertThat(applied.result()).containsEntry("articlesCrees", 4L).containsEntry("fournisseursCrees", 1L)
                 .containsEntry("clientsCrees", 2L).containsEntry("tiersPayantsCrees", 1L).containsEntry("adherentsCrees", 1L)
                 .containsEntry("moisHistorique", 2L).containsEntry("creancesClients", 1500L).containsEntry("avancesClients", 500L);
+        assertThat(applied.result()).containsEntry("couvertureCommandeJours", 8L);
+        assertThat(count("select order_cover_days from tenants where id = ?", tenant.getId())).isEqualTo(8);
 
         // Boîte + détail CH fusionnés : 5 boîtes et 3 unités, péremption du stock v1
         Product para = product("v1:1");

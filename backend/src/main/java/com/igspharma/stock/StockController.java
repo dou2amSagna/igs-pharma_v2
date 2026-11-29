@@ -33,6 +33,7 @@ import java.util.UUID;
 public class StockController {
 
     private final StockService stock;
+    private final com.igspharma.platform.ThresholdService thresholds;
 
     @Operation(summary = "Niveaux de stock (boîtes + unités, valeur, prochaine péremption)")
     @PreAuthorize("hasAuthority('PERM_stock:read')")
@@ -94,15 +95,15 @@ public class StockController {
     @Operation(summary = "Lots arrivant à péremption (par défaut 90 jours)")
     @PreAuthorize("hasAuthority('PERM_stock:read')")
     @GetMapping("/alerts/expiring")
-    public List<StockDtos.ExpiryAlert> expiring(@RequestParam(defaultValue = "90") int days) {
-        return stock.expiring(days);
+    public List<StockDtos.ExpiryAlert> expiring(@RequestParam(required = false) Integer days) {
+        return stock.expiring(days != null ? days : thresholds.get().expiryWarningDays());
     }
 
     @Operation(summary = "Articles à risque : péremption proche, triés par valeur")
     @PreAuthorize("hasAuthority('PERM_stock:read')")
     @GetMapping("/alerts/at-risk")
-    public List<StockDtos.ExpiryAlert> atRisk(@RequestParam(defaultValue = "60") int days) {
-        return stock.atRisk(days);
+    public List<StockDtos.ExpiryAlert> atRisk(@RequestParam(required = false) Integer days) {
+        return stock.atRisk(days != null ? days : thresholds.get().expiryRiskDays());
     }
 
     @Operation(summary = "Lots sans date de péremption")

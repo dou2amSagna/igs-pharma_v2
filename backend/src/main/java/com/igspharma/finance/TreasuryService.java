@@ -74,6 +74,11 @@ public class TreasuryService {
             new DefaultCategory("SALAIRES", "Salaires et primes", CategoryKind.SALARY),
             new DefaultCategory("IMPOTS", "Impôts et taxes", CategoryKind.TAX),
             new DefaultCategory("FRAIS_BANCAIRES", "Frais bancaires", CategoryKind.BANK),
+            new DefaultCategory("ASSURANCE", "Assurances", CategoryKind.OPERATING),
+            new DefaultCategory("SECURITE_SOCIALE", "Sécurité sociale (CSS, IPRES)", CategoryKind.SALARY),
+            new DefaultCategory("ORDRE", "Cotisation à l'Ordre des pharmaciens", CategoryKind.TAX),
+            new DefaultCategory("PRESTATIONS", "Prestations de services", CategoryKind.OPERATING),
+            new DefaultCategory("FRAIS_VERSEMENT", "Frais de versement bancaire", CategoryKind.BANK),
             new DefaultCategory("AUTRE", "Autre", CategoryKind.OTHER));
 
     /** Moyens de paiement qui débitent un compte bancaire. */

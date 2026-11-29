@@ -169,8 +169,9 @@ public final class FinanceDtos {
                                         Map<String, Long> byMethod) {
     }
 
-    public record MethodReconciliation(String method, long expected, Long declared, Long difference, String note,
-                                       String reconciledBy) {
+    @Schema(description = "Par mode : encaissé (attendu brut), frais de l'opérateur, attendu net (à comparer au relevé)")
+    public record MethodReconciliation(String method, long expected, long fees, long expectedNet, Long declared,
+                                       Long difference, String note, String reconciledBy) {
     }
 
     @Schema(description = "Recette corrigée : recette logiciel / espèces comptées / versements, par caissier et par mode")
@@ -195,7 +196,8 @@ public final class FinanceDtos {
                                    long purchasesVat, long purchasesTtc, long vatDeductible, long vatDue,
                                    long operatingResult, long customerReceivables, long payerReceivables,
                                    long supplierDebts, long deliveriesNotInvoiced, long bankBalance,
-                                   List<MonthPoint> monthly) {
+                                   List<MonthPoint> monthly,
+                                   @Schema(description = "Frais des paiements mobiles et carte (inclus dans les charges)") long paymentFees) {
     }
 
     public record ImportReport(boolean dryRun, int rows, int applied, List<String> errors, Map<String, Integer> byType) {

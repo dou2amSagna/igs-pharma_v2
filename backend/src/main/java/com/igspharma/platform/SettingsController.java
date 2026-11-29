@@ -29,6 +29,20 @@ public class SettingsController {
     private final TenantRepository tenants;
     private final BrandingService branding;
     private final CurrencyService currencies;
+    private final ThresholdService thresholds;
+
+    @io.swagger.v3.oas.annotations.Operation(summary = "Seuils : péremption proche, à risque, couverture et historique des commandes")
+    @GetMapping("/thresholds")
+    @PreAuthorize("hasAnyAuthority('PERM_stock:read','PERM_purchase:manage','PERM_settings:write')")
+    public ThresholdService.Thresholds thresholds() {
+        return thresholds.get();
+    }
+
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    @PutMapping("/thresholds")
+    public ThresholdService.Thresholds updateThresholds(@Valid @RequestBody ThresholdService.Thresholds req) {
+        return thresholds.update(req);
+    }
 
     @Operation(summary = "Informations de la pharmacie (lecture ; modification via la console)")
     @GetMapping("/pharmacy")
