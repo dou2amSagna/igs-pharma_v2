@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 // Convertit l'export IGS v1 (article.csv + rayon.csv) en catalogue de référence IGS v2.
 //
-//   node scripts/v1/convert-igs-v1-catalog.mjs <article.csv> <rayon.csv> [dossier-sortie]
+//   node scripts/v1/convert-igs-v1-catalog.mjs <article.csv> <rayon.csv> [dossier-sortie] [--dump base.sql]
+//
+// --dump : extraction MySQL complète d'une pharmacie IGS v1 (phpMyAdmin). Le catalogue est alors enrichi
+//          avec les articles réels de la pharmacie (table article + prix de la table stock), leurs
+//          codes-barres / CIP (table codebarre) et les codes produits des grossistes (codeSOD, codeUBI,
+//          codeLBX, codeDUO -> colonnes code_fournisseur_<grossiste>). Les rubriques d'une pharmacie lui sont
+//          propres : un article n'est classé dans un rayon de base que si le libellé correspond.
 //
 // Sortie (UTF-8, séparateur « ; », format du modèle d'import « GLOBAL_PRODUCTS ») :
 //   catalogue-base.csv  : une ligne par article ; les articles CH (détail, idCH) sont fusionnés dans la
@@ -14,8 +20,13 @@
 // d'abord lus dans la désignation, la liste v1 ne sert qu'en secours.
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadDump } from './mysql-dump.mjs';
 
-const [articlePath, rayonPath, outDir = 'out-v1'] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const dumpAt = argv.indexOf('--dump');
+const dumpPath = dumpAt >= 0 ? argv[dumpAt + 1] : null;
+if (dumpAt >= 0) argv.splice(dumpAt, 2);
+const [articlePath, rayonPath, outDir = 'out-v1'] = argv;
 if (!articlePath || !rayonPath) {
   console.error('Usage : node convert-igs-v1-catalog.mjs <article.csv> <rayon.csv> [dossier-sortie]');
   process.exit(1);
@@ -225,17 +236,18 @@ for (const a of articles) {
 const out = [];
 const seen = new Map();
 let formFromDesignation = 0, formFromList = 0, noForm = 0, noDosage = 0, noPack = 0;
-for (const a of articles) {
-  if (a.idCH && a.idCH !== '0' && byId.has(a.idCH)) continue; // fusionné dans la boîte
-  const designation = repair(a.designation);
-  if (!designation) continue;
-  const key = designation.toUpperCase();
-  if (seen.has(key)) {
-    report.push(`Doublon de désignation ignoré : « ${designation} » (v1 #${a.articleID}, déjà vu #${seen.get(key)})`);
-    continue;
-  }
-  seen.set(key, a.articleID);
 
+/** Clé de rapprochement des désignations (majuscules, sans accents ni ponctuation). */
+const nameKey = (s) => (s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase()
+  .replace(/[^A-Z0-9]+/g, ' ').trim();
+
+/** Famille de produit (table « categorie » de la v1). */
+const FAMILY = { 1: 'MEDICAMENT', 2: 'PARAPHARMACIE', 3: 'PANSEMENT', 4: 'ACCESSOIRE', 5: 'ORTHOPEDIE',
+  6: 'DENTAIRE', 7: 'VETERINAIRE', 8: 'NUTRITION', 9: 'EDULCORANT' };
+
+/** Ligne du catalogue de référence pour un article v1 (forme, dosage, conditionnement, détail CH). */
+function buildRow(a, rubric, ch) {
+  const designation = repair(a.designation);
   const form = formOf(designation, a.forme);
   if (form.source === 'designation') formFromDesignation++; else if (form.source === 'liste') formFromList++; else noForm++;
   let dosage = dosageOf(designation);
@@ -253,11 +265,7 @@ for (const a of articles) {
   if (ppu <= 0) report.push(`Prix de vente absent : « ${designation} » (v1 #${a.articleID})`);
   else if (pcu > ppu) report.push(`Prix d'achat (${pcu}) supérieur au prix de vente (${ppu}) : « ${designation} » (v1 #${a.articleID})`);
 
-  const rubric = rayonById.get(a.rayon) || null;
-  if (!rubric) report.push(`Rayon v1 inconnu (${a.rayon}) : « ${designation} »`);
-
   let unitsPerBox = '', retailLabel = '', retailPrice = '';
-  const ch = chByParent.get(a.articleID);
   if (ch && ch.length) {
     const c = ch[0];
     const units = Number(c.qteCH || 0);
@@ -271,8 +279,7 @@ for (const a of articles) {
     if (ch.length > 1) report.push(`Plusieurs articles CH pour « ${designation} » : seul le premier est repris`);
   }
 
-  const codes = [a.codeUniverselle].filter(c => c && /^\d{8,14}$/.test(c));
-  out.push({
+  return {
     designation,
     dosage: dosage || '',
     forme: form.value || '',
@@ -287,12 +294,129 @@ for (const a of articles) {
     prix_achat: pcu > 0 ? String(pcu) : '',
     tva: a.tva === '1' ? 'oui' : 'non',
     liste_sociale: a.ls === '1' ? 'oui' : 'non',
-    ean: codes.join('|'),
+    famille_produit: FAMILY[a.categorie] || '',
+    ean: [],
+    cip: [],
+    code_fournisseur_sodipharm: [],
+    code_fournisseur_ubipharm: [],
+    code_fournisseur_laborex: [],
+    code_fournisseur_duopharm: [],
     ref_v1: a.articleID
-  });
+  };
+}
+
+/** Code scanné : EAN / CIP13 (8 à 14 chiffres) ou CIP7 (7 chiffres). */
+function addScanCode(row, code) {
+  const c = (code ?? '').trim();
+  if (/^\d{8,14}$/.test(c)) row.ean.push(c);
+  else if (/^\d{7}$/.test(c)) row.cip.push(c);
+}
+
+for (const a of articles) {
+  if (a.idCH && a.idCH !== '0' && byId.has(a.idCH)) continue; // fusionné dans la boîte
+  const designation = repair(a.designation);
+  if (!designation) continue;
+  const key = nameKey(designation);
+  if (seen.has(key)) {
+    report.push(`Doublon de désignation ignoré : « ${designation} » (v1 #${a.articleID}, déjà vu #${seen.get(key).ref_v1})`);
+    continue;
+  }
+  const rubric = rayonById.get(a.rayon) || null;
+  if (!rubric) report.push(`Rayon v1 inconnu (${a.rayon}) : « ${designation} »`);
+  const row = buildRow(a, rubric, chByParent.get(a.articleID));
+  addScanCode(row, a.codeUniverselle);
+  seen.set(key, row);
+  out.push(row);
 }
 for (const c of orphanCh) {
   report.push(`Article CH dont la boîte n'existe plus (repris tel quel) : « ${repair(c.designation)} » (v1 #${c.articleID}, boîte #${c.idCH})`);
+}
+
+// ------------------------------------------------------------------ enrichissement par le dump d'une pharmacie
+const dumpStats = { articles: 0, added: 0, enriched: 0, codes: 0, supplierCodes: 0, sharedCodes: 0 };
+if (dumpPath) {
+  const db = loadDump(dumpPath, ['article', 'article1', 'stock', 'codebarre', 'fournisseur', 'rubrique']);
+  const SUPPLIERS = { SOD: 'sodipharm', UBI: 'ubipharm', LBX: 'laborex', DUO: 'duopharm' };
+  const supplierById = new Map(db.fournisseur.map((f) => [f.fournisseurID, SUPPLIERS[(f.code ?? '').trim().toUpperCase()]]));
+  // Rubriques propres à la pharmacie : rattachées à un rayon de base de même libellé
+  const baseRayonByLabel = new Map(rayonRows.map((r) => [nameKey(r.label), r.code]));
+  const rubricOf = new Map(db.rubrique.map((r) => [r.rubriqueID, baseRayonByLabel.get(nameKey(repair(r.libelleRubrique))) ?? null]));
+  const stockBy = new Map(db.stock.map((s) => [s.idarticle, s]));
+  const dumpArticles = db.article.map((a) => ({
+    articleID: a.articleID, designation: a.nom, tva: a.tva, rayon: a.rubrique, tableau: a.tableau, forme: a.forme,
+    ls: a.ls, categorie: a.categorie, conditionement: a.conditionement, idCH: a.idCH, qteCH: a.qteCH,
+    ppuDefaut: stockBy.get(a.articleID)?.ppuDefaut, pcuDefaut: stockBy.get(a.articleID)?.pcuDefaut,
+    codeArticle: a.codeArticle, codeSOD: a.codeSOD, codeUBI: a.codeUBI, codeLBX: a.codeLBX, codeDUO: a.codeDUO
+  }));
+  const dumpById = new Map(dumpArticles.map((a) => [a.articleID, a]));
+  const dumpCh = new Map();
+  for (const a of dumpArticles) {
+    if (a.idCH && a.idCH !== '0' && dumpById.has(a.idCH)) {
+      (dumpCh.get(a.idCH) ?? dumpCh.set(a.idCH, []).get(a.idCH)).push(a);
+    }
+  }
+  // Ligne du catalogue pour chaque article de la pharmacie (créée si absente du catalogue de base)
+  const rowByDumpId = new Map();
+  for (const a of dumpArticles) {
+    if (a.idCH && a.idCH !== '0' && dumpById.has(a.idCH)) continue;
+    const designation = repair(a.designation);
+    if (!designation) continue;
+    dumpStats.articles++;
+    const key = nameKey(designation);
+    let row = seen.get(key);
+    if (row) {
+      dumpStats.enriched++;
+      if (!row.famille_produit) row.famille_produit = FAMILY[a.categorie] || '';
+    } else {
+      row = buildRow(a, rubricOf.get(a.rayon) ?? null, dumpCh.get(a.articleID));
+      seen.set(key, row);
+      out.push(row);
+      dumpStats.added++;
+    }
+    rowByDumpId.set(a.articleID, row);
+    for (const [col, sup] of [['codeSOD', 'sodipharm'], ['codeUBI', 'ubipharm'], ['codeLBX', 'laborex'], ['codeDUO', 'duopharm']]) {
+      const c = (a[col] ?? '').trim();
+      if (c && c !== '0') row['code_fournisseur_' + sup].push(c);
+    }
+    addScanCode(row, a.codeArticle);
+  }
+  // Table codebarre : code de l'article chez un fournisseur (souvent le CIP imprimé sur la boîte)
+  const a1ById = new Map(db.article1.map((a) => [a.articleID, a]));
+  for (const cb of db.codebarre) {
+    let row = rowByDumpId.get(cb.idarticle);
+    if (!row && a1ById.has(cb.idarticle)) row = seen.get(nameKey(repair(a1ById.get(cb.idarticle).nom)));
+    if (!row) continue;
+    const code = (cb.codebarre ?? '').trim();
+    if (!code || code === '0') continue;
+    addScanCode(row, code);
+    const sup = supplierById.get(cb.idfournisseur);
+    if (sup) row['code_fournisseur_' + sup].push(code);
+  }
+  // Un code ne peut désigner qu'un article (par type) : le premier le garde, les autres sont signalés
+  const owner = new Map();
+  for (const row of out) {
+    for (const col of ['ean', 'cip', 'code_fournisseur_sodipharm', 'code_fournisseur_ubipharm', 'code_fournisseur_laborex',
+      'code_fournisseur_duopharm']) {
+      // Codes fournisseur : uniques par grossiste (un même CIP peut être commun à deux grossistes)
+      const type = col;
+      row[col] = [...new Set(row[col])].filter((c) => {
+        const k = type + ':' + c;
+        if (owner.has(k) && owner.get(k) !== row) {
+          dumpStats.sharedCodes++;
+          report.push(`Code ${c} partagé : gardé sur « ${owner.get(k).designation} », retiré de « ${row.designation} »`);
+          return false;
+        }
+        owner.set(k, row);
+        return true;
+      });
+    }
+  }
+}
+for (const row of out) {
+  dumpStats.codes += row.ean.length + row.cip.length;
+  dumpStats.supplierCodes += row.code_fournisseur_sodipharm.length + row.code_fournisseur_ubipharm.length
+    + row.code_fournisseur_laborex.length + row.code_fournisseur_duopharm.length;
+  for (const k of Object.keys(row)) if (Array.isArray(row[k])) row[k] = row[k].join('|');
 }
 
 // ------------------------------------------------------------------ écriture
@@ -317,6 +441,8 @@ const summary = [
   `Dosage non trouvé         : ${noDosage}`,
   `Conditionnement non trouvé: ${noPack}`,
   `Rayons                    : ${rayonRows.length}`,
+  ...(dumpPath ? [`Dump : articles pharmacie  : ${dumpStats.articles} (ajoutés ${dumpStats.added}, enrichis ${dumpStats.enriched})`] : []),
+  `Codes-barres / CIP        : ${dumpStats.codes} ; codes grossistes : ${dumpStats.supplierCodes} ; codes partagés retirés : ${dumpStats.sharedCodes}`,
   `Anomalies                 : ${report.length}`
 ];
 fs.writeFileSync(path.join(outDir, 'rapport.txt'), summary.join('\n') + '\n\n' + report.join('\n') + '\n', 'utf8');

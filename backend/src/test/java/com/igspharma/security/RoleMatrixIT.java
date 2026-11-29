@@ -141,8 +141,11 @@ class RoleMatrixIT extends IntegrationTest {
                     cited.add(m.group(1));
                 }
                 boolean expected = cited.stream().anyMatch(perms::contains);
-                int status = mvc.perform(get(ep.getKey() + queries.get(ep.getKey())).header("Authorization", token)).andReturn().getResponse().getStatus();
-                boolean denied = status == 403;
+                var response = mvc.perform(get(ep.getKey() + queries.get(ep.getKey())).header("Authorization", token))
+                        .andReturn().getResponse();
+                int status = response.getStatus();
+                // Refus de droit (code FORBIDDEN), distinct d'un refus métier en 403 (code propre)
+                boolean denied = status == 403 && response.getContentAsString().contains("\"code\":\"FORBIDDEN\"");
                 if (expected == denied) {
                     wrong.computeIfAbsent(u.getKey(), k -> new TreeSet<>())
                             .add(ep.getKey() + " -> " + status + (expected ? " (attendu : autorisé)" : " (attendu : 403)"));

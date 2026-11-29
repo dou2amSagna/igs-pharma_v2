@@ -29,9 +29,9 @@
         <zxing.version>3.5.4</zxing.version>
         <archunit.version>1.4.1</archunit.version>
         <jacoco.version>0.8.13</jacoco.version>
-        <!-- Seuils de couverture (mvn verify échoue en dessous) : mesurés à 68,7 % / 51,1 % le 29/11/2026, à relever au fil des tests -->
-        <coverage.line.min>0.66</coverage.line.min>
-        <coverage.branch.min>0.49</coverage.branch.min>
+        <!-- Seuils de couverture (mvn verify échoue en dessous) : mesurés à 71,8 % / 54,9 % le 29/11/2026 (phase 4), à relever au fil des tests -->
+        <coverage.line.min>0.69</coverage.line.min>
+        <coverage.branch.min>0.52</coverage.branch.min>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 

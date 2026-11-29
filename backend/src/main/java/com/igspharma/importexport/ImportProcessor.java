@@ -56,6 +56,7 @@ class ImportProcessor {
     private final GlobalCategoryRepository globalCategories;
     private final GlobalSupplierRepository globalSuppliers;
     private final ReferenceCatalogService referenceCatalog;
+    private final com.igspharma.customfield.CustomFieldService customFields;
 
     @FunctionalInterface
     interface RowHandler {
@@ -140,8 +141,15 @@ class ImportProcessor {
                 upb == null ? (creation ? 1 : p.getUnitsPerBox()) : upb,
                 r.text("unite_detail", "unite"), r.amount("prix de détail", "prix_detail", "prix_ch"),
                 r.integer("stock min", "stock_min", "seuil_min"), r.integer("stock max", "stock_max", "seuil_max"),
-                null, null, null, null);
+                null, null, null, null, r.text("famille_produit"));
         catalog.apply(p, req, creation);
+        // Champs personnalisés : colonnes cf_<code> (une cellule vide ne modifie pas la valeur)
+        Map<String, String> custom = r.prefixed("cf_");
+        if (!custom.isEmpty()) {
+            Map<String, Object> submitted = new java.util.HashMap<>(p.getAttributes());
+            submitted.putAll(custom);
+            p.setAttributes(new java.util.HashMap<>(customFields.normalize(submitted, p.getAttributes(), false)));
+        }
         products.save(p);
         for (String c : codes) {
             catalog.addBarcode(p, c.length() == 7 ? CodeType.CIP : CodeType.EAN, c);
@@ -229,6 +237,16 @@ class ImportProcessor {
                     .orElseThrow(() -> new RowException("fournisseur", "Fournisseur inconnu : " + supplierCode));
             codes.add(new ReferenceCatalogService.CodeDto(CodeType.SUPPLIER, supplierProductCode, s == null ? null : s.getId()));
         }
+        // Codes de plusieurs grossistes : colonnes code_fournisseur_<code du fournisseur> (ex. code_fournisseur_sodipharm)
+        for (Map.Entry<String, String> e : r.prefixed("code_fournisseur_").entrySet()) {
+            GlobalSupplier s = globalSuppliers.findByCodeIgnoreCase(e.getKey()).orElseThrow(() ->
+                    new RowException("code_fournisseur_" + e.getKey(), "Fournisseur inconnu : " + e.getKey()));
+            for (String c : e.getValue().split("[|]")) {
+                if (!c.isBlank()) {
+                    codes.add(new ReferenceCatalogService.CodeDto(CodeType.SUPPLIER, c.trim(), s.getId()));
+                }
+            }
+        }
         // Rapprochement : par code-barres / CIP, sinon par désignation exacte (articles v1 souvent sans code)
         GlobalProduct g = codes.stream().filter(c -> c.codeType() != CodeType.SUPPLIER)
                 .flatMap(c -> globalProducts.findByCode(c.code()).stream()).findFirst()
@@ -238,7 +256,8 @@ class ImportProcessor {
         List<ReferenceCatalogService.CodeDto> merged = new ArrayList<>(g.getCodes().stream()
                 .map(c -> new ReferenceCatalogService.CodeDto(c.getCodeType(), c.getCode(), c.getSupplierId())).toList());
         for (ReferenceCatalogService.CodeDto c : codes) {
-            if (merged.stream().noneMatch(m -> m.codeType() == c.codeType() && m.code().equals(c.code()))) {
+            if (merged.stream().noneMatch(m -> m.codeType() == c.codeType() && m.code().equals(c.code())
+                    && (c.codeType() != CodeType.SUPPLIER || java.util.Objects.equals(m.supplierId(), c.supplierId())))) {
                 merged.add(c);
             }
         }
@@ -255,7 +274,7 @@ class ImportProcessor {
                 parseSchedule(r.text("tableau")), r.text("rubrique"), r.text("classe_therapeutique", "classe"),
                 categoryId, r.amount("prix public", "prix_public", "ppu"), r.amount("prix public détail", "prix_public_detail"),
                 r.bool("tva"), r.bool("liste_sociale"), r.bool("ordonnance"), null, merged,
-                r.amount("prix d'achat", "prix_achat", "pcu")));
+                r.amount("prix d'achat", "prix_achat", "pcu"), r.text("famille_produit")));
         globalProducts.save(g);
         return creation;
     }

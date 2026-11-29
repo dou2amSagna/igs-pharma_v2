@@ -6,6 +6,8 @@ import com.igspharma.catalog.domain.CatalogEnums.ProductStatus;
 import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.customfield.CustomFieldDefinition.FieldType;
+import com.igspharma.customfield.CustomFieldService;
 import com.igspharma.demo.DemoDataLoader;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
@@ -43,12 +45,16 @@ class ProductMergeIT extends IntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
     @Autowired JwtService jwtService;
+    @Autowired CustomFieldService fields;
 
     private Tenant demo;
 
     @BeforeEach
     void setUp() {
         demo = tenants.findByCodeIgnoreCase(DemoDataLoader.DEMO_CODE).orElseThrow();
+        asDemo(() -> fields.list().stream().filter(f -> f.code().equals("note")).findFirst()
+                .orElseGet(() -> fields.create(new CustomFieldService.FieldRequest("note", "Note", FieldType.TEXT,
+                        null, false, false, false, 0, true))));
     }
 
     private <T> T asDemo(Supplier<T> action) {

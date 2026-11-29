@@ -48,7 +48,8 @@ public class ReferenceCatalogService {
                                        @Min(0) Long publicPriceBox, @Min(0) Long publicPriceRetail,
                                        Boolean vatApplicable, Boolean socialList, Boolean rxRequired,
                                        GlobalProduct.Status status, List<@Valid CodeDto> codes,
-                                       @Min(0) Long purchasePriceBox) {
+                                       @Min(0) Long purchasePriceBox,
+                                       @Size(max = 30) String productFamily) {
     }
 
     public record GlobalProductResponse(UUID id, String designation, String dci, String dosage, String form,
@@ -57,14 +58,14 @@ public class ReferenceCatalogService {
                                         UUID categoryId, Long publicPriceBox, Long publicPriceRetail,
                                         boolean vatApplicable, boolean socialList, boolean rxRequired,
                                         GlobalProduct.Status status, List<CodeDto> codes, Instant updatedAt,
-                                        Long purchasePriceBox) {
+                                        Long purchasePriceBox, String productFamily) {
         public static GlobalProductResponse of(GlobalProduct g) {
             return new GlobalProductResponse(g.getId(), g.getDesignation(), g.getDci(), g.getDosage(), g.getForm(),
                     g.getPackaging(), g.getUnitsPerBox(), g.getRetailUnitLabel(), g.getLaboratory(), g.getDrugSchedule(),
                     g.getRubric(), g.getTherapeuticClass(), g.getCategoryId(), g.getPublicPriceBox(),
                     g.getPublicPriceRetail(), g.isVatApplicable(), g.isSocialList(), g.isRxRequired(), g.getStatus(),
                     g.getCodes().stream().map(c -> new CodeDto(c.getCodeType(), c.getCode(), c.getSupplierId())).toList(),
-                    g.getUpdatedAt(), g.getPurchasePriceBox());
+                    g.getUpdatedAt(), g.getPurchasePriceBox(), g.getProductFamily());
         }
     }
 
@@ -106,6 +107,7 @@ public class ReferenceCatalogService {
     private final ReferenceValueRepository values;
     private final CatalogContributionRepository contributions;
     private final AuditService audit;
+    private final ProductFamilies families;
 
     // ----------------------------------------------------------------- produits
 
@@ -131,6 +133,12 @@ public class ReferenceCatalogService {
         return GlobalProductResponse.of(g);
     }
 
+    /** Même code : type et valeur, et même fournisseur pour un code fournisseur (un CIP peut être commun à deux grossistes). */
+    static boolean sameCode(GlobalProductCode c, CodeDto d) {
+        return c.getCodeType() == d.codeType() && c.getCode().equals(d.code().trim())
+                && (c.getCodeType() != CodeType.SUPPLIER || java.util.Objects.equals(c.getSupplierId(), d.supplierId()));
+    }
+
     public void apply(GlobalProduct g, GlobalProductRequest r) {
         g.setDesignation(r.designation().trim());
         g.setDci(r.dci());
@@ -150,20 +158,18 @@ public class ReferenceCatalogService {
         g.setPublicPriceBox(r.publicPriceBox());
         g.setPublicPriceRetail(r.publicPriceRetail());
         g.setPurchasePriceBox(r.purchasePriceBox());
+        g.setProductFamily(families.normalize(r.productFamily()));
         g.setVatApplicable(Boolean.TRUE.equals(r.vatApplicable()));
         g.setSocialList(Boolean.TRUE.equals(r.socialList()));
         g.setRxRequired(Boolean.TRUE.equals(r.rxRequired()));
         g.setStatus(r.status() == null ? GlobalProduct.Status.ACTIVE : r.status());
         if (r.codes() != null) {
-            g.getCodes().removeIf(c -> r.codes().stream().noneMatch(d -> d.codeType() == c.getCodeType()
-                    && d.code().trim().equals(c.getCode())));
+            g.getCodes().removeIf(c -> r.codes().stream().noneMatch(d -> sameCode(c, d)));
             for (CodeDto d : r.codes()) {
-                boolean present = g.getCodes().stream().anyMatch(c -> c.getCodeType() == d.codeType()
-                        && c.getCode().equals(d.code().trim()));
+                boolean present = g.getCodes().stream().anyMatch(c -> sameCode(c, d));
                 if (!present) {
                     products.findByCode(d.code().trim()).stream().filter(o -> !o.getId().equals(g.getId()))
-                            .filter(o -> o.getCodes().stream().anyMatch(c -> c.getCodeType() == d.codeType()
-                                    && c.getCode().equals(d.code().trim())))
+                            .filter(o -> o.getCodes().stream().anyMatch(c -> sameCode(c, d)))
                             .findFirst().ifPresent(o -> {
                                 throw new ApiException(ErrorCode.BARCODE_TAKEN,
                                         "Code " + d.code() + " déjà présent sur « " + o.getDesignation() + " »");

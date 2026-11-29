@@ -72,7 +72,7 @@ public class StockService {
     @Transactional(readOnly = true)
     public PageResponse<StockLevel> levels(String q, boolean belowMinOnly, Pageable pageable) {
         Page<Product> page = products.search(q == null || q.isBlank() ? null : q.trim(), null, null,
-                ProductStatus.ACTIVE, pageable);
+                ProductStatus.ACTIVE, null, null, pageable);
         Map<UUID, List<Batch>> by = batches.findByProductIdIn(page.getContent().stream().map(Product::getId).toList())
                 .stream().collect(Collectors.groupingBy(Batch::getProductId));
         List<StockLevel> levels = page.getContent().stream().map(p -> {

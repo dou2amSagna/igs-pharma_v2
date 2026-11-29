@@ -168,6 +168,10 @@ public class TenantAdminService {
         if (req.attendanceRadiusM() != null) {
             t.setAttendanceRadiusM(req.attendanceRadiusM());
         }
+        if (req.offlineMaxHours() != null) {
+            changes.put("offlineMaxHours", req.offlineMaxHours());
+            t.setOfflineMaxHours(req.offlineMaxHours());
+        }
         tenants.save(t);
         audit.record(id, "TENANT_SETTINGS_UPDATED", "Tenant", id, changes);
         return TenantResponse.of(t);

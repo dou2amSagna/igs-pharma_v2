@@ -74,6 +74,13 @@ public enum ErrorCode {
     CUSTOMER_REQUIRED(HttpStatus.BAD_REQUEST, "Client obligatoire pour une vente à crédit"),
     SALE_STATE(HttpStatus.CONFLICT, "Opération impossible dans l'état actuel de la vente"),
     RETURN_EXCEEDS_SALE(HttpStatus.BAD_REQUEST, "Quantité retournée supérieure à la quantité vendue"),
+    // Mobile, pointage et hors ligne
+    ATTENDANCE_QR_INVALID(HttpStatus.UNPROCESSABLE_ENTITY, "QR de pointage invalide ou expiré : scanner le QR affiché sur la caisse principale"),
+    ATTENDANCE_DEVICE_NOT_REFERENCE(HttpStatus.FORBIDDEN, "Le QR de pointage s'affiche uniquement sur la caisse principale"),
+    ATTENDANCE_SEQUENCE(HttpStatus.CONFLICT, "Pointage incohérent (arrivée et départ doivent alterner)"),
+    OFFLINE_TOO_OLD(HttpStatus.CONFLICT, "Opération hors ligne trop ancienne : validation d'un responsable requise"),
+    OFFLINE_LIMIT(HttpStatus.CONFLICT, "Montant supérieur au plafond de vente hors ligne du profil"),
+    SYNC_STATE(HttpStatus.CONFLICT, "Opération de synchronisation déjà résolue"),
     // Approvisionnement
     PURCHASE_STATE(HttpStatus.CONFLICT, "Opération impossible dans l'état actuel du document"),
     EXCHANGE_PROFILE_MISSING(HttpStatus.CONFLICT, "Aucun profil d'échange actif pour ce fournisseur"),

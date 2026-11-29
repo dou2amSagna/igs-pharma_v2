@@ -39,6 +39,17 @@ public final class RowReader {
         this.row = row;
     }
 
+    /** Valeurs non vides des colonnes commençant par le préfixe (clé sans le préfixe). */
+    public Map<String, String> prefixed(String prefix) {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        row.forEach((k, v) -> {
+            if (k.startsWith(prefix) && k.length() > prefix.length() && v != null && !v.isBlank()) {
+                out.put(k.substring(prefix.length()), v.trim());
+            }
+        });
+        return out;
+    }
+
     /** Première valeur non vide parmi les alias. */
     public String text(String... aliases) {
         for (String a : aliases) {

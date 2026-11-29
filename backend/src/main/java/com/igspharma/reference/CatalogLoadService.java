@@ -13,7 +13,6 @@ import com.igspharma.catalog.Completeness;
 import com.igspharma.reference.domain.GlobalCategory;
 import com.igspharma.reference.domain.GlobalCategoryRepository;
 import com.igspharma.reference.domain.GlobalProduct;
-import com.igspharma.reference.domain.GlobalProductCode;
 import com.igspharma.reference.domain.GlobalProductRepository;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.RequiredArgsConstructor;
@@ -51,6 +50,11 @@ public class CatalogLoadService {
     private final ProductBarcodeRepository barcodes;
     private final CatalogService catalog;
     private final AuditService audit;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final jakarta.persistence.EntityManager em;
+
+    /** Vidage du contexte JPA tous les N articles : le chargement porte sur plusieurs milliers de fiches. */
+    static final int FLUSH_EVERY = 500;
 
     @Transactional
     public LoadResult load(LoadRequest req) {
@@ -86,7 +90,22 @@ public class CatalogLoadService {
         int created = 0;
         int skipped = 0;
         int codes = 0;
+        // Codes déjà présents dans la pharmacie et codes du référentiel : préchargés (une requête chacun) ;
+        // une requête par code provoquerait un vidage du contexte JPA à chaque article (coût quadratique)
+        java.util.Set<String> existingCodes = new java.util.HashSet<>(
+                jdbc.queryForList("select code from product_barcodes", String.class));
+        Map<UUID, List<String[]>> codesByGlobal = new HashMap<>();
+        jdbc.query("select global_product_id, code_type, code from global_product_codes where code_type <> 'SUPPLIER'"
+                + " order by code", rs -> {
+            codesByGlobal.computeIfAbsent(rs.getObject(1, UUID.class), k -> new java.util.ArrayList<>())
+                    .add(new String[]{rs.getString(2), rs.getString(3)});
+        });
+        int processed = 0;
         for (GlobalProduct g : source) {
+            if (++processed % FLUSH_EVERY == 0) {
+                em.flush();
+                em.clear();
+            }
             if (alreadyLoaded.contains(g.getId())) {
                 skipped++;
                 continue;
@@ -101,6 +120,7 @@ public class CatalogLoadService {
             p.setLaboratory(g.getLaboratory());
             p.setCategoryId(g.getCategoryId() == null ? null : categoryMap.get(g.getCategoryId()));
             p.setDrugSchedule(g.getDrugSchedule());
+            p.setProductFamily(g.getProductFamily());
             // Rubrique = code du rayon de base (R1…), à défaut celui de la catégorie
             p.setRubric(g.getRubric() != null ? g.getRubric()
                     : g.getCategoryId() == null ? null : categoryCodes.get(g.getCategoryId()));
@@ -121,14 +141,14 @@ public class CatalogLoadService {
             }
             products.save(p);
             boolean hasBarcode = false;
-            for (GlobalProductCode gc : g.getCodes()) {
-                if (gc.getCodeType() == CodeType.SUPPLIER || barcodes.existsByCode(gc.getCode())) {
+            for (String[] gc : codesByGlobal.getOrDefault(g.getId(), List.of())) {
+                if (!existingCodes.add(gc[1])) {
                     continue;
                 }
                 ProductBarcode b = new ProductBarcode();
                 b.setProductId(p.getId());
-                b.setCodeType(gc.getCodeType());
-                b.setCode(gc.getCode());
+                b.setCodeType(CodeType.valueOf(gc[0]));
+                b.setCode(gc[1]);
                 barcodes.save(b);
                 hasBarcode = true;
                 codes++;

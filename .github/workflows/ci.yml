@@ -1,7 +1,7 @@
 # Intégration continue (gitflow : feature/* -> develop -> main)
 #   backend  : compilation, tests unitaires + intégration (Testcontainers / PostgreSQL), règles
 #              d'architecture, matrice de sécurité, couverture JaCoCo avec seuils bloquants
-#   e2e      : pile Docker complète sur base neuve + les 5 scénarios de bout en bout
+#   e2e      : pile Docker complète sur base neuve + les 6 scénarios de bout en bout
 #   security : secrets commités (gitleaks), vulnérabilités des dépendances (Trivy)
 #   image    : image Docker publiée sur GHCR (develop, main) après analyse de vulnérabilités
 name: CI
@@ -96,6 +96,7 @@ jobs:
           node scripts/smoke-test-phase2.mjs http://localhost:8094
           node scripts/smoke-test-phase3.mjs http://localhost:8094
           node scripts/smoke-test-catalogue-base.mjs http://localhost:8094
+          node scripts/smoke-test-phase4.mjs http://localhost:8094
 
       - name: Journaux de l'API
         if: failure()

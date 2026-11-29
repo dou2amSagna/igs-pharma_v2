@@ -3,7 +3,8 @@
 Plateforme SaaS multi-pharmacies (Sénégal, XOF) : caisse, stock par lot (FEFO, vente en boîte ou au détail CH),
 inventaires, tiers payant, finance, RH — avec une **console** pour l'équipe backoffice.
 
-> Phases 0 et 1 livrées : **socle + console + catalogue / stock / inventaire / imports-exports** (backend complet).
+> Phases 0 à 4 livrées côté backend : socle et console, catalogue / stock / inventaire, caisse, achats / finance,
+> **mobile et hors ligne** (pointage géolocalisé avec QR tournant, synchronisation et conflits).
 > Le front (Vue 3 + PWA) sera développé ensuite sur ce backend. Cahier des charges : `../IGS_v2_CAHIER_DES_CHARGES.md`.
 
 ## Démarrage rapide (local)
@@ -50,6 +51,7 @@ node scripts/smoke-test-phase1.mjs http://localhost:8094   # phase 1 : catalogue
 node scripts/smoke-test-phase2.mjs http://localhost:8094   # phase 2 : caisse, paiements, IPM, avoirs, clôture, PDF
 node scripts/smoke-test-phase3.mjs http://localhost:8094   # phase 3 : achats, BL, finance, bordereaux IPM, tableau de bord
 node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et catalogue de base IGS v1, chargement d'une pharmacie
+node scripts/smoke-test-phase4.mjs http://localhost:8094   # champs personnalisés, pointage QR + GPS, synchronisation hors ligne
 ```
 
 ### Qualité et sécurité (vérifiées à chaque build)
@@ -67,18 +69,34 @@ node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et c
 | Configuration de production sûre (secrets, démo, cookies, MFA, CORS) | `ProductionSafetyCheckTest` |
 
 Rapport de couverture JaCoCo : `backend/target/site/jacoco/index.html` (seuils bloquants dans `pom.xml`).
-La CI ajoute la pile Docker complète avec les 5 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
+La CI ajoute la pile Docker complète avec les 6 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
+
+### Reprise d'une pharmacie IGS v1
+
+À partir de l'extraction MySQL (phpMyAdmin) de la pharmacie, d'abord en **contrôle à blanc** (rien n'est
+enregistré, rapport des anomalies), puis avec `--apply` :
+
+```bash
+node scripts/v1/migrate-igs-v1.mjs http://localhost:8094 PH-XXXX chemin/pca3.sql --create "Pharmacie X"
+node scripts/v1/migrate-igs-v1.mjs http://localhost:8094 PH-XXXX chemin/pca3.sql --apply
+```
+
+Sont repris : rayons propres de la pharmacie, fournisseurs, articles (prix, seuils, famille, détail CH, codes-barres,
+lien avec le référentiel), stock d'ouverture (un lot par article, péremption du stock ou du dernier BL), clients et
+soldes des bons, tiers payants et adhérents, historique mensuel des ventes. Les comptes utilisateurs sont listés pour
+être recréés (mots de passe v1 non repris). Rejouable sans doublon.
 
 ### Catalogue et rayons de base (reprise IGS v1)
 
-Le référentiel est livré avec **22 rayons de base** (R1 à R22, issus des rubriques IGS v1) et **6 402 fiches**
-converties depuis l'export IGS v1. Le catalogue est chargé une seule fois au premier démarrage (1 à 2 minutes ;
+Le référentiel est livré avec **22 rayons de base** (R1 à R22, issus des rubriques IGS v1) et **8 819 fiches**
+converties depuis IGS v1 (export du catalogue et extraction d'une pharmacie : codes-barres, CIP, codes des 4 grossistes,
+famille de produit). Le catalogue est chargé une seule fois au premier démarrage (1 à 2 minutes ;
 `REFERENCE_SEED_CATALOG=false` pour l'ignorer). La pharmacie de démonstration le reçoit en entier.
 
 Pour régénérer le fichier à partir d'un nouvel export v1 :
 
 ```bash
-node scripts/v1/convert-igs-v1-catalog.mjs ../article.csv ../rayon.csv out-v1
+node scripts/v1/convert-igs-v1-catalog.mjs ../article.csv ../rayon.csv out-v1 --dump ../pca3.sql
 # out-v1/catalogue-base.csv -> backend/src/main/resources/reference/igs-v1/ (ou import console « référentiel »)
 # out-v1/rapport.txt        -> anomalies à faire vérifier (prix, articles CH)
 ```
