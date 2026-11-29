@@ -62,6 +62,7 @@ public class CatalogService {
     private final MediaService media;
     private final AuditService audit;
     private final com.igspharma.customfield.CustomFieldService customFields;
+    private final com.igspharma.reference.ProductFamilies families;
 
     // -------------------------------------------------------------- catégories
 
@@ -293,6 +294,9 @@ public class CatalogService {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Stock maximum inférieur au stock minimum");
         }
         p.setTrackStock(r.trackStock() == null || r.trackStock());
+        if (r.productFamily() != null) {
+            p.setProductFamily(families.normalize(r.productFamily()));
+        }
         if (r.attributes() != null) {
             p.setAttributes(new HashMap<>(customFields.normalize(r.attributes(), p.getAttributes(), false)));
         }
@@ -413,7 +417,7 @@ public class CatalogService {
                     p.getStatus(), p.getAttributes(),
                     codes.stream().map(c -> new BarcodeDto(c.getCodeType(), c.getCode())).toList(),
                     p.getGlobalProductId(), comp.score(), comp.missing(), p.getImageMediaId(),
-                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId()));
+                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId(), p.getProductFamily()));
         }
         return out;
     }

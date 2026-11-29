@@ -64,7 +64,7 @@ public class ExportService {
                     p.getUnitsPerBox(), p.getRetailUnitLabel(), p.getRetailPrice(), p.getReorderMin(), p.getReorderMax(),
                     codes.getOrDefault(p.getId(), List.of()).stream().map(ProductBarcode::getCode)
                             .collect(Collectors.joining("|")),
-                    s.boxes(), s.units(), s.valueAtCost(), p.getCompleteness()));
+                    p.getProductFamily(), s.boxes(), s.units(), s.valueAtCost(), p.getCompleteness()));
             custom.forEach(d -> {
                 Object v = p.getAttributes().get(d.getCode());
                 row.add(v instanceof Boolean b ? (b ? "oui" : "non") : v);

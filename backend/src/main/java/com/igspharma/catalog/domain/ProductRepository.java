@@ -39,6 +39,9 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
 
     Optional<Product> findFirstByNameIgnoreCase(String name);
 
+    /** Article repris d'un autre logiciel (ex. « v1:123 » pour IGS v1). */
+    Optional<Product> findByLegacyRef(String legacyRef);
+
     Page<Product> findByCompletenessLessThanAndStatus(short completeness, CatalogEnums.ProductStatus status,
                                                       Pageable pageable);
 

@@ -47,6 +47,8 @@ public class GlobalProduct extends AuditedEntity {
     private Long publicPriceRetail;
     /** Prix d'achat indicatif (prix de cession grossiste), repris de la v1. */
     private Long purchasePriceBox;
+    /** Famille de produit (liste PRODUCT_FAMILY). */
+    private String productFamily;
     @Column(nullable = false)
     private boolean vatApplicable;
     @Column(nullable = false)
