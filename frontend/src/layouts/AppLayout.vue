@@ -83,6 +83,7 @@
           <button class="btn primary sm" @click="router.push({ path: '/duties', query: { duty: dutyAlert.DutyID } })">Préparer l'affiche</button>
           <button class="x" title="Masquer pour aujourd'hui" @click="hideDuty"><AppIcon name="x" :size="14" /></button></div>
         <router-view :key="routeKey" />
+        <HrNotified />
       </main>
     </div>
 
@@ -144,6 +145,7 @@ import AssistantChat from '../components/AssistantChat.vue';
 import { assistantOpen } from '../utils/assistant.js';
 const setAi = (v) => { assistantOpen.value = v; };
 import { api } from '../api.js';
+import HrNotified from '../components/hr/HrNotified.vue';
 import { assetUrl, roleLabel } from '../utils/format.js';
 
 const session = useSession();

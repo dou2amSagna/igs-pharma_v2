@@ -79,7 +79,6 @@ route('GET', '/terms/pending', async () => ({ terms: null }));
 route('POST', '/terms/sign', async () => ({}));
 route('GET', '/security/alerts', async () => ({ rows: [] }));
 route('POST', '/security/answer', async () => ({}));
-route('GET', '/hr/alerts', async () => ({ rows: [] }));
 
 // Aide et support : coordonnées de l'assistance IGS (WhatsApp conservé) ; tickets non portés en v2
 route('GET', '/support/info', async () => ({ ...SUPPORT, categories: ['Caisse', 'Stock', 'Achats', 'Comptes', 'Autre'], priorities: ['Normale', 'Urgente'] }));

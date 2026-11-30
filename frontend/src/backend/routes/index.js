@@ -20,3 +20,5 @@ import './offline.js';
 import './regulatory.js';
 import './customerorders.js';
 import './counters.js';
+import './hr.js';
+import './hrpay.js';

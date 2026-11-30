@@ -9,6 +9,12 @@
   <template v-if="tab === 'dash'">
     <div v-if="!dash" class="skel" style="height:420px"></div>
     <template v-else>
+      <div v-if="notif && W" class="card" style="margin-bottom:12px"><div class="cardBody rowFlex" style="gap:14px;flex-wrap:wrap;align-items:center">
+        <AppIcon name="mail" :size="16" /><b>Prévenir le personnel</b>
+        <small class="fHint" style="margin:0;flex:1;min-width:220px">Planning publié, congé accordé ou refusé, avance versée, bulletin disponible, salaire versé.</small>
+        <label class="chk"><input v-model="notif.notifyEmail" type="checkbox" @change="saveNotif"> Mail automatique</label>
+        <label class="chk"><input v-model="notif.notifyWhatsapp" type="checkbox" @change="saveNotif"> Bouton « Informer via WhatsApp »</label>
+      </div></div>
       <div class="kpiGrid">
         <div class="kpi"><span>Effectif</span><b>{{ dash.kpis.headcount }}</b><small>{{ dash.byContract.map((x) => x.value + ' ' + x.label).join(' · ') }}</small></div>
         <div class="kpi" style="cursor:pointer" @click="$router.replace({ query: { tab: 'leave' } })"><span>Congés et absences</span><b>{{ dash.kpis.onLeaveToday }}</b><small>aujourd'hui · {{ dash.kpis.pendingLeaves }} demande(s) à traiter</small></div>
@@ -121,6 +127,8 @@
       <button class="btn ghost sm" @click="exportMonth"><AppIcon name="download" :size="14" />Excel</button>
       <button class="btn ghost sm" @click="printMonth"><AppIcon name="print" :size="14" />Imprimer</button>
     </div></div>
+    <PlanningPublishBar :from="pm.month + '-01'" :to="pm.days[pm.days.length - 1].date" :label="monthTitle(pm.month)" :publication="pm.publication" :dirty="pmDirty" :can-write="W" @published="openMonth(pm.month)" />
+    <PlanningRequestsCard :can-write="W" />
     <div v-if="pmDirty" class="planDraft">Mois modifié, pas encore enregistré. <button class="btn primary sm" :disabled="pm.issues.some((i) => i.level === 'red')" @click="saveMonth">Enregistrer le mois</button> <button class="btn ghost sm" @click="openMonth(pm.month)">Annuler</button></div>
     <div v-if="pm.issues.length" class="card" style="margin-top:10px"><div class="cardBody"><b>À vérifier ({{ pm.issues.length }})</b>
       <div v-for="(i, k) in pm.issues.slice(0, pmAllIssues ? 999 : 6)" :key="k" :style="{ color: i.level === 'red' ? 'var(--danger)' : 'var(--warn-ink)', fontSize: '12.5px' }">{{ i.level === 'red' ? '⛔' : '⚠' }} {{ i.msg }}</div>
@@ -162,6 +170,8 @@
       </template>
       <button class="btn ghost sm" @click="printPlan"><AppIcon name="print" :size="14" />Imprimer</button>
     </div></div>
+    <PlanningPublishBar :from="plan.monday" :to="addDays(plan.monday, 6)" :label="'de la semaine du ' + fmtDate(plan.monday)" :publication="plan.publication" :dirty="planDirty" :can-write="W" @published="loadPlan(plan.monday)" />
+    <PlanningRequestsCard :can-write="W" />
     <div v-if="planDirty" class="planDraft">Semaine modifiée, pas encore enregistrée. <button class="btn primary sm" :disabled="planIssues.some((i) => i.level === 'red')" @click="savePlan">Enregistrer la semaine</button> <button class="btn ghost sm" @click="loadPlan(plan.monday)">Annuler</button></div>
     <div v-if="planIssues.length" class="card" style="margin-top:10px"><div class="cardBody"><b>À vérifier</b>
       <div v-for="(i, k) in planIssues" :key="k" :style="{ color: i.level === 'red' ? 'var(--danger)' : 'var(--warn-ink)', fontSize: '12.5px' }">{{ i.level === 'red' ? '⛔' : '⚠' }} {{ i.msg }}</div></div></div>
@@ -232,6 +242,7 @@
         <template #cell-BalanceAfter="{ value }"><span v-if="value !== null" :style="{ color: value < 0 ? 'var(--warn-ink)' : '' }">{{ value }} j</span></template>
         <template #actions="{ row }">
           <template v-if="W && row.Status === 'Pending'"><button class="btn primary sm" @click="decide(row, true)">Accorder</button><button class="btn ghost sm" @click="decide(row, false)">Refuser</button></template>
+          <button v-if="W && ['Approved', 'Rejected'].includes(row.Status)" class="rowBtn" title="Informer via WhatsApp" @click="waInform('/hr/leaves/' + row.LeaveID + '/whatsapp')"><AppIcon name="whatsapp" :size="14" /></button>
           <button v-if="W && row.Status === 'Approved'" class="rowBtn del" title="Annuler" @click="cancelLeave(row)"><AppIcon name="trash" :size="14" /></button>
         </template>
       </DataTable>
@@ -308,6 +319,7 @@
             <td><div class="rowBtns">
               <button v-if="full && run.run.Status === 'Draft'" class="rowBtn" title="Éléments du mois" @click="editVars(s)"><AppIcon name="edit" :size="14" /></button>
               <button v-if="full && run.run.Status !== 'Draft' && s.PaidStatus !== 'Payé'" class="rowBtn" title="Enregistrer le paiement" @click="paySalaries(s)"><AppIcon name="wallet" :size="14" /></button>
+              <button v-if="full && run.run.Status !== 'Draft'" class="rowBtn" title="Informer via WhatsApp : bulletin disponible" @click="waInform('/hr/slips/' + s.SlipID + '/whatsapp')"><AppIcon name="whatsapp" :size="14" /></button>
               <button class="rowBtn" title="Bulletin" @click="printSlip(s)"><AppIcon name="print" :size="14" /></button></div></td>
           </tr></tbody>
         </table></div>
@@ -329,6 +341,7 @@
         <template #cell-Status="{ row }"><span class="pill" :class="{ warn: row.Status === 'Requested', ok: row.Status === 'Paid' }">{{ AS[row.Status] }}{{ row.SlipID ? ' · retenue' : '' }}</span></template>
         <template #actions="{ row }">
           <template v-if="row.Status === 'Requested'"><button class="btn primary sm" @click="payAdv(row)">Verser</button><button class="btn ghost sm" @click="refuseAdv(row)">Refuser</button></template>
+          <button v-if="row.Status === 'Paid'" class="rowBtn" title="Informer via WhatsApp" @click="waInform('/hr/advances/' + row.AdvID + '/whatsapp')"><AppIcon name="whatsapp" :size="14" /></button>
           <button v-if="row.Status === 'Paid'" class="btn ghost sm" @click="cancelAdv(row)">Annuler</button>
         </template>
       </DataTable>
@@ -415,7 +428,11 @@
       <div class="field"><label>Diplôme / qualification</label><input v-model="emp.Qualification" placeholder="Docteur en pharmacie, BEP…"></div>
       <div v-if="emp.IsPharmacist === 'YES'" class="field"><label>N° d'inscription à l'Ordre</label><input v-model="emp.OrdreNo"></div>
       <div class="field"><label>Personne à prévenir</label><input v-model="emp.EmergencyContact" placeholder="Nom et téléphone"></div>
-      <div class="field"><label>Téléphone</label><input v-model="emp.Phone"></div>
+      <div class="field"><label>Téléphone (WhatsApp)</label><input v-model="emp.Phone" placeholder="77 123 45 67"></div>
+      <div class="field"><label>E-mail (planning, congés, bulletins)</label><input v-model="emp.Email" type="email" placeholder="prenom.nom@exemple.sn"></div>
+      <div class="field"><label>Prévenir par</label><div class="rowFlex" style="gap:14px;flex-wrap:wrap">
+        <label class="chk"><input type="checkbox" :checked="emp.NotifyEmail !== 'NO'" @change="emp.NotifyEmail = $event.target.checked ? 'YES' : 'NO'"> Mail automatique</label>
+        <label class="chk"><input type="checkbox" :checked="emp.NotifyWhatsapp !== 'NO'" @change="emp.NotifyWhatsapp = $event.target.checked ? 'YES' : 'NO'"> WhatsApp</label></div></div>
       <div class="field"><label>Situation de famille</label><select v-model="emp.MaritalStatus"><option v-for="x in MARITAL" :key="x">{{ x }}</option></select></div>
       <div class="field"><label>Enfants à charge</label><input v-model.number="emp.Children" type="number" min="0"></div>
       <div v-if="emp.MaritalStatus === 'Marié(e)'" class="field"><label>Conjoint avec revenus</label><select v-model="emp.SpouseWorks"><option value="NO">Non</option><option value="YES">Oui</option></select></div>
@@ -666,6 +683,8 @@ import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
+import PlanningPublishBar from '../components/hr/PlanningPublishBar.vue';
+import PlanningRequestsCard from '../components/hr/PlanningRequestsCard.vue';
 import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import { useSession } from '../stores/session.js';
@@ -746,12 +765,14 @@ onMounted(async () => {
   const t = route.query.tab; if (route.query.flag) onlyFlag.value = true;
   go(t && ['dash', 'emp', 'plan', 'att', 'leave', 'pay', 'journal'].includes(t) && (staffOk.value || ['dash', 'pay'].includes(t)) ? t : staffOk.value ? 'dash' : 'pay');
   if (full.value) { try { const u = await api.get('/hr/users'); users.value = u.rows; staffCustomers.value = u.staffCustomers; } catch (e) { users.value = []; } }
-  try { accOpts.value = (await api.get('/finance/accounts')).rows.filter((a) => a.Status === 'Active'); } catch (e) { accOpts.value = []; }
+  try { accOpts.value = (await api.get('/hr/pay-accounts')).rows; } catch (e) { accOpts.value = []; }
 });
 
 /* tableau de bord, journal, présences en tableaux */
 const dash = ref(null);
-async function loadDash() { const r = await ui.run('Tableau de bord...', () => api.get('/hr/dashboard')); if (r) dash.value = r; }
+async function loadDash() { const r = await ui.run('Tableau de bord...', () => api.get('/hr/dashboard')); if (r) dash.value = r; if (W.value) { try { notif.value = await api.get('/hr/notification-settings'); } catch (e) { notif.value = null; } } }
+const notif = ref(null);
+async function saveNotif() { const r = await ui.run('Enregistrement...', () => api.post('/hr/notification-settings', notif.value)); if (r) { notif.value = r; ui.toast('Réglage des notifications enregistré.'); } }
 const journal = ref([]), jq = ref(''), jUser = ref('');
 const HR_ACTIONS = /employ|fiche|pointage|punch|clock|leave|cong|absence|advance|avance|saving|épargne|pay|paie|bulletin|slip|planning|schedule|holiday|férié|availability|dispon|phone|téléphone|staff|post|pin|code|exit|sortie|document|threshold|seuil/i;
 async function loadJournal() {
@@ -1173,6 +1194,14 @@ async function holAction(h, a) {
   if (a === 'confirm') { if (await ui.run('...', () => api.post('/hr/holidays', { date: h.Date, name: h.Name }))) loadHol(holYear.value); return; }
   if (a === 'other') { const v = await ui.prompt(h.Name, 'Date annoncée', h.Date, { type: 'date' }); if (v && await ui.run('...', () => api.post('/hr/holidays', { date: v, name: h.Name }))) loadHol(holYear.value); return; }
   if (await ui.run('...', () => api.post('/hr/holidays', { date: h.Date, name: h.Name, action: a }))) loadHol(holYear.value);
+}
+
+/* WhatsApp : lien prêt à envoyer (aucun mail n'est renvoyé) */
+async function waInform(path) {
+  const d = await ui.run('Préparation du message...', () => api.get(path));
+  if (!d) return;
+  if (!d.WhatsAppURL) { ui.toast(d.Phone ? 'WhatsApp désactivé pour cette personne ou la pharmacie.' : 'Pas de numéro de téléphone sur la fiche.', true); return; }
+  window.open(d.WhatsAppURL, '_blank', 'noopener');
 }
 
 /* paie */
