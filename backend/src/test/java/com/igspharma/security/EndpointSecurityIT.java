@@ -63,6 +63,7 @@ class EndpointSecurityIT extends IntegrationTest {
 
     /** Données communes à tout utilisateur connecté de la pharmacie (listes, identité visuelle, coupures). */
     static final Set<String> COMMON_READS = Set.of("GET /api/v1/catalog/reference-values", "GET /api/v1/settings/branding",
+            "GET /api/v1/duties", "GET /api/v1/duties/upcoming",
             "GET /api/v1/settings/cash-denominations", "GET /api/v1/settings/pharmacy");
 
     private static final Pattern AUTHORITY = Pattern.compile("'((?:PERM|PLATFORM)_[A-Za-z_:]+)'");

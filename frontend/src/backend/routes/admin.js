@@ -1,0 +1,117 @@
+// Administration : utilisateurs et profils, journal d'audit, listes paramétrables, paramètres de la pharmacie.
+import { route } from '../registry.js';
+import { java } from '../http.js';
+import { dt, alias, realId } from '../mappers.js';
+import { settingsCache } from '../settings.js';
+import { useUi } from '../../stores/ui.js';
+
+const list = (r) => (Array.isArray(r) ? r : (r && r.content) || []);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/** Mot de passe provisoire généré par le serveur : montré une seule fois au titulaire. */
+async function showTemporary(username, r) {
+  if (!r || !r.temporaryPassword) {
+    if (r && r.emailSent) await useUi().ask({ title: 'Compte ' + username, icon: 'check', message: 'Un e-mail avec un mot de passe provisoire a été envoyé à l\'utilisateur.', buttons: [{ label: 'OK', value: true, cls: 'primary' }] });
+    return;
+  }
+  await useUi().ask({
+    title: 'Mot de passe provisoire', icon: 'lock',
+    message: `Identifiant : <b>${esc(username)}</b><br>Mot de passe provisoire : <b style="font-size:18px;letter-spacing:1px">${esc(r.temporaryPassword)}</b><br><br>Communiquez-le à l'utilisateur : il devra le changer à sa première connexion${r.temporaryPasswordExpiresAt ? ' (valable jusqu\'au ' + new Date(r.temporaryPasswordExpiresAt).toLocaleString('fr-FR') + ')' : ''}.`,
+    buttons: [{ label: 'C\'est noté', value: true, cls: 'primary' }]
+  });
+}
+
+/* ------------------------------------------------------------------ utilisateurs */
+let rolesCache = null;
+async function roles() { if (!rolesCache) rolesCache = list(await java.get('/roles')); return rolesCache; }
+const STATUS = { ACTIVE: 'Active', SUSPENDED: 'Inactive', DISABLED: 'Inactive', LOCKED: 'Inactive' };
+
+function userRow(u) {
+  const role = (u.roles || [])[0];
+  return {
+    UserID: alias(u.username, u.id), UserUUID: u.id, Name: [u.firstName, u.lastName].filter(Boolean).join(' '), FirstName: u.firstName, LastName: u.lastName, Username: u.username,
+    Email: u.email || '', Phone: u.phone || '', WhatsApp: u.whatsapp || '', Team: u.team || '', JobTitle: u.jobTitle || '', Matricule: u.matricule || '',
+    Role: role ? role.name : '', RoleID: role ? role.id : '', Profile: role ? role.code : '', Roles: (u.roles || []).map((r) => r.name).join(', '),
+    Status: STATUS[u.status] || u.status, LastLogin: dt(u.lastLoginAt), CreatedAt: dt(u.createdAt), AvatarURL: u.avatarMediaId ? '/api/v1/media/' + u.avatarMediaId + '/content' : '',
+    MustChangePassword: u.mustChangePassword ? 'YES' : 'NO', OpenShift: false, SeesPayroll: 'NO', ManagesStaff: 'NO', CanCash: 'NO'
+  };
+}
+const splitName = (name) => { const p = String(name || '').trim().split(/\s+/); return p.length > 1 ? { firstName: p.slice(0, -1).join(' '), lastName: p[p.length - 1] } : { firstName: p[0] || '', lastName: p[0] || '' }; };
+
+route('GET', '/users', async () => {
+  const [users, rs] = await Promise.all([java.all('/users', {}, 100, 5), roles()]);
+  return { rows: users.map(userRow), roles: rs.map((r) => r.name) };
+});
+
+route('POST', '/users', async ({ body }) => {
+  const rs = await roles();
+  const role = rs.find((r) => r.name === body.Role || r.code === body.Role);
+  const { firstName, lastName } = body.FirstName ? { firstName: body.FirstName, lastName: body.LastName } : splitName(body.Name);
+  const info = { firstName, lastName, email: body.Email || null, phone: body.Phone || null, whatsapp: body.WhatsApp || null, matricule: body.Matricule || null, jobTitle: body.JobTitle || null, team: body.Team || null, language: null };
+  const uid = body.UserID ? realId(body.UserID) : null;
+  if (uid) {
+    await java.put('/users/' + uid, info);
+    if (role && role.id !== body.RoleID) await java.put('/users/' + uid + '/roles', { roleIds: [role.id] });
+    if (body.Status === 'Inactive') await java.post('/users/' + uid + '/suspend', {}).catch(() => {});
+    return { id: uid, mode: 'updated' };
+  }
+  if (!role) throw new Error('Choisissez le profil de l\'utilisateur.');
+  const r = await java.post('/users', { username: String(body.Username).trim(), ...info, roleIds: [role.id] });
+  await showTemporary(r.user.username, r);
+  return { id: r.user.id, mode: 'created' };
+});
+
+// réinitialisation : le serveur génère un mot de passe provisoire (le mot de passe saisi n'est pas utilisé)
+route('POST', '/users/:id/password', async ({ params }) => {
+  const r = await java.post('/users/' + params.id + '/reset-password', {});
+  await showTemporary(r.user.username, r);
+  return {};
+});
+
+route('POST', '/users/:id/toggle', async ({ params }) => {
+  const u = await java.get('/users/' + params.id);
+  const active = u.status === 'ACTIVE';
+  await java.post('/users/' + params.id + (active ? '/suspend' : '/activate'), {});
+  return { status: active ? 'Inactive' : 'Active' };
+});
+
+/* ------------------------------------------------------------------ journal d'audit */
+route('GET', '/modules/audit', async ({ query }) => {
+  const max = Math.min(Number(query.limit) || 2000, 5000);
+  const rows = await java.all('/audit', {}, 200, Math.ceil(max / 200));
+  return {
+    rows: rows.slice(0, max).map((a, i) => ({
+      AuditID: a.id || i, Timestamp: dt(a.occurredAt || a.createdAt || a.at), Username: a.actorName || a.actor || a.username || '', Role: a.actorType || '',
+      Action: a.action, Module: a.entityType || '', RecordID: a.entityId || '', Details: a.details ? (typeof a.details === 'string' ? a.details : JSON.stringify(a.details)) : '', IP: a.ipAddress || ''
+    }))
+  };
+});
+
+/* ---------------------------------------------------------------- paramètres */
+// Les réglages de la pharmacie (nom, coordonnées, devise, modules) sont gérés depuis la console IGS ; la pharmacie
+// règle ses seuils, ses moyens de paiement et le bas de page de ses documents.
+route('PUT', '/settings', async ({ body }) => {
+  const cur = settingsCache.get();
+  const tasks = [];
+  if (['NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays'].some((k) => body[k] !== undefined)) {
+    tasks.push(java.put('/settings/thresholds', {
+      expiryWarningDays: Number(body.NearExpiryDays ?? cur.NearExpiryDays) || 90, expiryRiskDays: Number(body.ExpiryRiskDays ?? cur.ExpiryRiskDays) || 30,
+      orderCoverDays: Number(body.OrderCoverDays ?? cur.OrderCoverDays) || 15, orderHistoryDays: Number(body.OrderHistoryDays ?? cur.OrderHistoryDays) || 60
+    }));
+  }
+  if (body.ReceiptFooterText !== undefined && body.ReceiptFooterText !== cur.ReceiptFooterText) {
+    tasks.push(java.put('/settings/documents', { footerText: body.ReceiptFooterText, documentColor: cur.DocumentColor || null }).catch(() => null));
+  }
+  if (body.CardPaymentEnabled !== undefined && body.CardPaymentEnabled !== cur.CardPaymentEnabled) {
+    const card = (cur.PaymentMethods || []).find((m) => m.method === 'CARD');
+    tasks.push(java.put('/settings/payment-methods/CARD', { active: body.CardPaymentEnabled === 'YES', feePct: card ? card.feePct : 0 }));
+  }
+  if (body.DutyAlertDays !== undefined && String(body.DutyAlertDays) !== String(cur.DutyAlertDays)) {
+    tasks.push(java.put('/duties/alert-days', { alertDays: Math.max(0, Math.min(30, Number(body.DutyAlertDays) || 0)) }));
+  }
+  await Promise.all(tasks);
+  // réglages d'affichage propres au poste (non gérés par le serveur v2) : gardés sur ce navigateur
+  try { localStorage.setItem('igs-local-settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('igs-local-settings') || '{}'), ...body })); } catch (e) { /* stockage indisponible */ }
+  const data = await settingsCache.load(true);
+  return { data };
+});

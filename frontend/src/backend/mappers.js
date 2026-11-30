@@ -149,7 +149,8 @@ export const PAY_FROM_JAVA = {
 export function payMethod(mode) {
   if (PAY_TO_JAVA[mode]) return PAY_TO_JAVA[mode];
   if (/cr[ée]dit/i.test(mode)) return 'CREDIT';
-  if (/avoir/i.test(mode)) throw new Error('Le paiement par avoir client n\'est pas encore disponible sur IGS Pharma v2.');
+  // avoir du client (acompte, avoir gardé) : payé sur son compte, dans la limite de l'avoir
+  if (/avoir/i.test(mode)) return 'CREDIT';
   throw new Error('Moyen de paiement « ' + mode + ' » inconnu du serveur IGS Pharma v2.');
 }
 
@@ -177,13 +178,17 @@ export function saleFromJava(s, productsById = {}) {
     };
   });
   const modes = [...new Set(payments.map((p) => p.PaymentMode))];
+  // retours d'articles (avoirs) : montant remboursé et état de la facture
+  const refunded = (s.lines || []).reduce((a, l) => a + (l.quantity ? Math.round(n(l.lineTotal) * n(l.returnedQty) / l.quantity) : 0), 0);
+  const allBack = (s.lines || []).length > 0 && (s.lines || []).every((l) => n(l.returnedQty) >= l.quantity);
+  const refundStatus = s.status === 'COMPLETED' && refunded > 0 ? (allBack ? 'Refunded' : 'Partial Refund') : null;
   const bill = {
     BillID: s.id, BillNo: s.number, DateTime: dt(s.completedAt || s.createdAt), OrderID: '', OrderType: s.orderType || 'Vente directe',
     TableNumber: '', CustomerID: s.customerId || '', CustomerName: s.customerName || 'Client de passage', Mobile: s.customerPhone || '',
     Cashier: s.cashierName || '', ShiftID: s.sessionId || '', Team: s.team || '', ItemCount: items.length, Subtotal: n(s.subtotal),
     DiscountAmount: n(s.discountTotal), TaxAmount: 0, ServiceCharge: 0, Tip: 0, GrandTotal: n(s.total), PaidAmount: n(s.paidAmount),
-    ChangeDue: n(s.changeAmount), PaymentMode: modes.length > 1 ? 'Combiné' : (modes[0] || ''), Status: STATUS[s.status] || s.status,
-    Kind: s.kind, RefundAmount: 0, VoidRefundReason: s.voidReason || '', VoidedBy: s.voidedBy || '', RxVerified: yn(!!s.prescriptionCheckedBy),
+    ChangeDue: n(s.changeAmount), PaymentMode: modes.length > 1 ? 'Combiné' : (modes[0] || ''), Status: refundStatus || STATUS[s.status] || s.status,
+    Kind: s.kind, RefundAmount: refunded, VoidRefundReason: s.voidReason || '', VoidedBy: s.voidedBy || '', RxVerified: yn(!!s.prescriptionCheckedBy),
     PrescriptionRef: s.prescriptionNumber || '', PrescriberName: s.prescriber || '', Notes: s.notes || '',
     InsurerID: s.payerId || '', CoverageRate: n(s.coveragePct), InsurerShare: n(s.payerAmount), PatientShare: n(s.patientAmount),
     VerificationURL: s.verificationUrl || '', ValidUntil: day(s.validUntil)
@@ -220,7 +225,7 @@ export function customerToJava(rec, existing = {}) {
 
 export function payerFromJava(p) {
   return {
-    InsurerID: p.id, Name: p.name, ShortName: p.shortName || '', Kind: p.kind, DefaultCoverage: n(p.defaultCoveragePct),
+    InsurerID: p.id, Name: p.name, ShortName: p.shortName || '', Kind: p.kind, Type: p.kind, DefaultCoverage: n(p.defaultCoveragePct),
     Phone: p.phone || '', Email: p.email || '', Address: p.address || '', Status: p.active ? 'Active' : 'Inactive',
     Balance: n(p.balance), RequireRef: 'NO'
   };
@@ -244,3 +249,15 @@ export function shiftFromJava(s) {
     Notes: s.notes || '', TotalSales: n(sum.salesTotal ?? sum.total), CashSales: n(sum.cash ?? sum.CASH), Summary: sum
   };
 }
+
+/* ------------------------------------------------------ numéros lisibles <-> UUID */
+// Les écrans affichent l'identifiant (PurchaseID, InvID…) : on y met le numéro lisible du serveur
+// (BL-2026-00012) et l'aiguilleur retrouve l'UUID Java quand ce numéro revient dans une URL.
+const ALIASES = {};
+export function alias(number, uuid) {
+  if (!uuid) return number || '';
+  if (!number) return uuid;
+  ALIASES[number] = uuid;
+  return number;
+}
+export const realId = (x) => ALIASES[x] || x;

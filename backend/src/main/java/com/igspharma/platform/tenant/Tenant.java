@@ -83,6 +83,8 @@ public class Tenant extends AuditedEntity {
     private int orderCoverDays = 15;
     @Column(nullable = false)
     private int orderHistoryDays = 30;
+    @Column(nullable = false)
+    private int dutyAlertDays = 2;
 
     public boolean isOperational() {
         return status == Status.ACTIVE || status == Status.TRIAL;

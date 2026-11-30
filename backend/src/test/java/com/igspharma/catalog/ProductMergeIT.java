@@ -86,7 +86,8 @@ class ProductMergeIT extends IntegrationTest {
                 where c.contype = 'f' and c.confrelid = 'products'::regclass and a.attname = 'product_id'
                 """, String.class));
         assertThat(referencing).as("Nouvelle table liée aux articles : l'ajouter à ProductMergeService.REFERENCING_TABLES")
-                .isEqualTo(new TreeSet<>(ProductMergeService.REFERENCING_TABLES));
+                .isEqualTo(new TreeSet<>(java.util.stream.Stream.concat(ProductMergeService.REFERENCING_TABLES.stream(),
+                        ProductMergeService.HISTORICAL_TABLES.stream()).toList()));
     }
 
     @Test

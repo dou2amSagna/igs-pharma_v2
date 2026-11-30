@@ -15,8 +15,8 @@ import java.time.Year;
 @RequiredArgsConstructor
 public class DocumentNumberService {
 
-    /** Préfixes : V vente, HV hors visa, PF proforma, AV avoir, SH session de caisse. */
-    public enum DocType { V, HV, PF, AV, SH, BC, BL, RF, DP, FF, FT }
+    /** Préfixes : V vente, HV hors visa, PF proforma, AV avoir, SH session de caisse, ORD ordonnancier… */
+    public enum DocType { V, HV, PF, AV, SH, BC, BL, RF, DP, FF, FT, ORD, CC, DSP }
 
     private final JdbcTemplate jdbc;
 

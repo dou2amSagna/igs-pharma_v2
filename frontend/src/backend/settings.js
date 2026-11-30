@@ -30,11 +30,12 @@ export const settingsCache = {
   /** Charge les réglages (chaque partie est facultative : un profil sans droit garde les valeurs par défaut). */
   async load(force = false) {
     if (cached && !force) return cached;
-    const [ph, br, th, pm] = await Promise.all([
+    const [ph, br, th, pm, du] = await Promise.all([
       java.get('/settings/pharmacy').catch(() => null),
       java.get('/settings/branding').catch(() => null),
       java.get('/settings/thresholds').catch(() => null),
-      java.get('/settings/payment-methods').catch(() => null)
+      java.get('/settings/payment-methods').catch(() => null),
+      java.get('/duties/upcoming').catch(() => null)
     ]);
     const s = { ...DEFAULTS };
     if (ph) {
@@ -60,11 +61,19 @@ export const settingsCache = {
         OrderCoverDays: String(th.orderCoverDays), OrderHistoryDays: String(th.orderHistoryDays)
       });
     }
+    if (du) s.DutyAlertDays = String(du.alertDays);
     if (Array.isArray(pm)) {
       const card = pm.find((m) => m.method === 'CARD');
       s.CardPaymentEnabled = s.CardPayments = yn(!card || card.active);
       s.PaymentMethods = pm;
     }
+    // réglages propres au poste (impression, affichage…) enregistrés par Paramètres : le serveur garde la main sur les siens
+    const SERVER = ['BusinessName', 'LegalName', 'Address', 'City', 'Phone', 'Email', 'Website', 'Ninea', 'Rc', 'TaxID', 'RCCM', 'TenantCode', 'CurrencyCode',
+      'DutyAlertDays', 'NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'CardPaymentEnabled', 'CardPayments', 'PaymentMethods', 'Modules', 'ReceiptFooterText'];
+    try {
+      const local = JSON.parse(localStorage.getItem('igs-local-settings') || '{}');
+      Object.entries(local).forEach(([k, v]) => { if (!SERVER.includes(k) && v !== undefined && v !== null) s[k] = v; });
+    } catch (e) { /* stockage indisponible */ }
     cached = s;
     return s;
   },

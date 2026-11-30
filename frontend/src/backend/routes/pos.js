@@ -4,6 +4,9 @@ import { java, ApiError } from '../http.js';
 import { saleFromJava, payMethod, shiftFromJava, customerFromJava, payerFromJava, dt } from '../mappers.js';
 import { loadCatalog, catalogRefs, categoryFromJava } from './catalog.js';
 import { settingsCache } from '../settings.js';
+import { prescriberFromJava } from './regulatory.js';
+import { collectOrder } from './customerorders.js';
+import { countersBoard, placeOnCounter, dispensingTicket } from './counters.js';
 
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)));
 const list = (r) => (Array.isArray(r) ? r : (r && r.content) || []);
@@ -36,25 +39,27 @@ const heldToOrder = (s) => ({
 });
 
 route('GET', '/pos/bootstrap', async () => {
-  const [products, refs, custs, pm, held, shift, settings] = await Promise.all([
+  const [products, refs, custs, pm, held, shift, settings, prescribers, counters] = await Promise.all([
     loadCatalog(),
     catalogRefs(),
     java.all('/customers', { active: true }, 200, 50).catch(() => []),
     payersAndMembers(),
     java.get('/sales/held').catch(() => []),
     currentShift().catch(() => null),
-    settingsCache.load()
+    settingsCache.load(),
+    java.get('/prescribers').then((r) => r.map(prescriberFromJava)).catch(() => []),
+    countersBoard().catch(() => [])
   ]);
   rememberProducts(products);
   return {
     products: products.filter((p) => p.Status === 'Active'),
     categories: refs.cats.filter((c) => c.active).map(categoryFromJava),
-    tables: [],
+    tables: counters,
     customers: custs.map((c) => customerFromJava(c, pm.members)),
     insurers: pm.payers.filter((p) => p.active).map(payerFromJava),
-    prescribers: [],
+    prescribers: prescribers.filter((x) => x.Status === 'Active'),
     countingLots: {},
-    heldOrders: list(held).map(heldToOrder),
+    heldOrders: list(held).map(heldToOrder).map((o) => ({ ...o, TableNumber: (counters.find((c) => c.OpenOrder && c.OpenOrder.OrderID === o.OrderID) || {}).TableNumber || '' })),
     openShift: shiftFromJava(shift),
     refreshedAt: dt(new Date().toISOString()),
     settings
@@ -96,16 +101,22 @@ async function saleRequest(p, extra = {}) {
     customerPhone: p.customerMobile || null,
     payerId: p.insurerId || null,
     memberId,
-    prescription: p.rxVerified || rxRef || p.prescriberName ? { verified: !!p.rxVerified, number: rxRef || p.coverageRef || null, prescriber: p.prescriberName || null } : null,
+    // contrôle d'ordonnance + ordonnancier (patient, prescripteur de l'annuaire, date de l'ordonnance)
+    prescription: p.rxVerified || rxRef || p.prescriberName || p.prescriberId || p.patientName ? {
+      verified: !!p.rxVerified, number: rxRef || p.coverageRef || null, prescriber: p.prescriberName || null,
+      patientName: p.patientName || null, patientAddress: p.patientAddress || null, prescriberId: p.prescriberId || null, rxDate: p.rxDate || null
+    } : null,
     notes: [p.notes, p.discountReason ? 'Motif de remise : ' + p.discountReason : ''].filter(Boolean).join(' — ') || null,
     heldSaleId: p.sourceOrderId || null,
-    quoteId: p.quoteId || null,
+    quoteId: QUOTE_IDS[p.quoteId] || p.quoteId || null,
     ...extra
   };
 }
 
-route('POST', '/sales', async ({ body }) => {
+/** Vente complète prête à envoyer (lignes, paiements, monnaie rendue) : utilisée en ligne et à la synchro hors ligne. */
+export async function buildSale(body, clientUuid) {
   const req = await saleRequest(body);
+  if (clientUuid) req.clientUuid = clientUuid;
   // montant dû calculé par le serveur (remises, part du tiers payant) : la monnaie rendue sort des espèces
   const preview = await java.post('/sales/preview', { ...req, payments: [] });
   const due = preview.patientAmount;
@@ -122,8 +133,16 @@ route('POST', '/sales', async ({ body }) => {
   }
   const payments = pays.filter((x) => x.amount > 0);
   if (!payments.length && due > 0) throw new Error('Ajoutez un paiement.');
-  const s = await java.post('/sales', { ...req, payments, cashTendered });
+  return { ...req, payments, cashTendered };
+}
+
+route('POST', '/sales', async ({ body }) => {
+  const s = await java.post('/sales', await buildSale(body));
+  // commande client retirée : rattachée à cette vente
+  if (body.custOrderId) await collectOrder(body.custOrderId, s.id).catch(() => {});
   const out = saleFromJava(s, knownProducts());
+  // ticket de dispensation automatique (Paramètres) pour la préparation
+  if (settingsCache.get().AutoDispensingTicket === 'YES') out.kotNumbers = [await dispensingTicket(s.id, body.tableNumber).catch(() => null)].filter(Boolean);
   return out;
 });
 
@@ -134,9 +153,15 @@ route('POST', '/sales/preview', async ({ body }) => {
 
 /* --------------------------------------------------------- commandes en attente */
 route('POST', '/orders/hold', async ({ body }) => {
-  const s = await java.post('/sales/hold', await saleRequest(body));
+  const req = await saleRequest({ ...body, sourceOrderId: '' });
+  const s = await java.post('/sales/hold', req);
+  // commande reprise puis remise en attente : l'ancienne version est retirée
+  if (body.orderId && body.orderId !== s.id) await java.del('/sales/held/' + body.orderId).catch(() => {});
+  // panier préparé au comptoir, ticket de préparation envoyé à la file de dispensation
+  if (body.tableNumber) await placeOnCounter(body.tableNumber, s.id);
+  const kotNumbers = body.sendKot ? [await dispensingTicket(s.id, body.tableNumber, body.notes)] : [];
   const held = await java.get('/sales/held').catch(() => []);
-  return { orderId: s.id, kotNumbers: [], heldOrders: list(held).map(heldToOrder) };
+  return { orderId: s.id, kotNumbers, heldOrders: list(held).map(heldToOrder) };
 });
 
 route('GET', '/orders/:id', async ({ params }) => {
@@ -162,3 +187,19 @@ route('POST', '/quotes', async ({ body }) => {
   const q = saleFromJava(s, knownProducts());
   return { quote: { ...q.bill, QuoteID: s.id, QuoteNo: s.number, Status: 'Open' }, items: q.items, id: s.id, number: s.number };
 });
+
+// liste des proformas : numéro lisible affiché (QuoteID), UUID Java retrouvé pour le détail
+const QUOTE_IDS = {};
+function quoteFromJava(s) {
+  const q = saleFromJava(s, knownProducts());
+  if (s.number) QUOTE_IDS[s.number] = s.id;
+  const expired = s.validUntil && s.validUntil < new Date().toISOString().slice(0, 10);
+  return {
+    ...q.bill, QuoteID: s.number || s.id, QuoteUUID: s.id, CreatedBy: s.cashierName || '', ValidUntil: s.validUntil || '',
+    Expired: expired ? 'YES' : 'NO', Status: s.status === 'CONVERTED' ? 'Transformée' : expired ? 'Expirée' : 'Ouverte',
+    items: q.items.map((it) => ({ productId: it.ProductID, name: it.ProductName, qty: it.Qty, price: it.Price, itemDiscount: it.ItemDiscount, lineTotal: it.LineTotal, unit: it.SaleUnit === 'unit' ? 'L1' : 'box', ProductID: it.ProductID, Qty: it.Qty, Price: it.Price, SaleUnit: it.SaleUnit === 'unit' ? 'L1' : 'box' }))
+  };
+}
+route('GET', '/quotes', async () => ({ rows: (await java.all('/sales', { kind: 'QUOTE' }, 100, 5)).map(quoteFromJava) }));
+route('GET', '/quotes/:id', async ({ params }) => ({ quote: quoteFromJava(await java.get('/sales/' + (QUOTE_IDS[params.id] || params.id))) }));
+route('POST', '/quotes/:id/cancel', async () => { throw new Error('Une proforma ne s\'annule pas sur IGS Pharma v2 : elle expire à sa date de validité.'); });

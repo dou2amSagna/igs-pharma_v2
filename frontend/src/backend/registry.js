@@ -6,6 +6,8 @@
 // La réponse renvoyée est complétée par { ok: true } comme le faisait le backend Node.
 // Un appel sans traduction lève NotConnectedError : l'écran affiche un message clair au lieu de planter.
 
+import { realId } from './mappers.js';
+
 const ROUTES = [];
 
 export class NotConnectedError extends Error {
@@ -41,7 +43,7 @@ export function resolve(method, url) {
     const m = path.match(r.rx);
     if (!m) continue;
     const params = {};
-    r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+    r.keys.forEach((k, i) => { params[k] = realId(decodeURIComponent(m[i + 1])); });
     return { handler: r.handler, params, query, path };
   }
   return null;
