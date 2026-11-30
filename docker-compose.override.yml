@@ -14,3 +14,6 @@ services:
   api:
     ports:
       - "${API_PORT:-8094}:8080"
+  web:
+    ports:
+      - "${WEB_PORT:-8095}:8080"
