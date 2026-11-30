@@ -1,0 +1,173 @@
+<template>
+  <AppModal :title="(p.ProductID ? 'Modifier' : 'Nouveau') + ' produit'" icon="box" size="lg" :z-index="65" @close="$emit('close')">
+    <div class="uplRow mb14">
+      <img v-if="preview" class="imgPrev" :src="preview" alt="">
+      <div v-else class="imgPrev" style="display:flex;align-items:center;justify-content:center;opacity:.35"><AppIcon name="box" :size="34" /></div>
+      <div style="flex:1">
+        <div class="dropZone" style="padding:14px 18px" @click="fileEl.click()">
+          <AppIcon :name="pending ? 'check' : 'upload'" :size="18" />
+          {{ pending ? ' ' + pending.name + ' prête : envoi à l\'enregistrement' : ' Choisir une photo du produit' }}<br>
+          <small>JPG / PNG / WEBP, 4 Mo maximum, stockée sur le serveur</small>
+        </div>
+        <input ref="fileEl" type="file" accept="image/*" style="display:none" @change="pickFile">
+        <div class="field" style="margin-top:8px"><input v-model="f.ImageURL" type="text" placeholder="ou coller l'URL d'une image" @change="pending = null"></div>
+      </div>
+    </div>
+    <div v-if="!p.ProductID" class="refSearch"><label>Chercher dans le catalogue de référence (la fiche se remplit)</label>
+      <input v-model="refQ" type="search" placeholder="Nom, code ou code-barres… ex. amoxicilline" @input="searchRef">
+      <div v-if="refRows.length" class="refList"><button v-for="r in refRows" :key="r.Code" type="button" @click="useRef(r)"><b>{{ r.Name }} {{ r.Dosage }}</b> <span>{{ r.Form }} · {{ r.Category }}{{ r.List ? ' · liste ' + r.List : '' }}{{ r.Price ? ' · ' + money(r.Price, session.settings) : '' }}</span></button></div></div>
+    <div class="fGrid">
+      <div class="field"><label>Nom du produit *</label><input v-model="f.ProductName" type="text"></div>
+      <div class="field"><label>Catégorie</label><ComboBox v-model="f.Category" :options="catOptions" /></div>
+      <div class="field"><label>DCI / composition</label><ComboBox v-model="f.SubCategory" :options="session.listOpts('Product Sub Category')" placeholder="ex. Paracétamol" /></div>
+      <div class="field"><label>Type de produit</label>
+        <select v-model="f.ProductType"><option v-for="o in session.listOpts('Product Type', ['Médicament', 'OTC', 'Complément', 'Matériel', 'Service', 'Autre'])" :key="o">{{ o }}</option></select></div>
+      <div class="field"><label>Code produit</label><input v-model="f.ProductCode" type="text" placeholder="généré à partir du nom"></div>
+      <div class="field"><label>Code-barres</label><input v-model="f.Barcode" type="text" placeholder="scanner ou saisir"></div>
+      <div class="field"><label>Laboratoire / fabricant</label><input v-model="f.Brand" type="text"></div>
+      <div class="field"><label>Conditionnement</label><input v-model="f.SizeVolume" type="text" placeholder="Boîte de 16 cp / 100 ml"></div>
+      <div class="field"><label>Unité de vente</label><ComboBox v-model="f.Unit" :options="session.listOpts('Unit')" /></div>
+      <div class="field"><label>Prix de vente *</label><input v-model.number="f.SellingPrice" type="number" step="any" min="0"><div v-if="Number(f.SellingPrice) === 0 && f.ProductType !== 'Service'" class="fHint" style="color:var(--danger)">0 = « Prix à fixer » : ni vendu ni commandé tant que le prix n'est pas fixé.</div></div>
+      <div class="field"><label>Prix d'achat</label><input v-model.number="f.PurchasePrice" type="number" step="any" min="0"></div>
+      <div class="field"><label>Taux de taxe %</label><ComboBox v-model="f.TaxRate" :options="session.listOpts('Tax Rate')" :placeholder="'Par défaut : ' + (session.settings.DefaultTaxRate || 0) + ' %'" /></div>
+      <div class="field"><label>Suivi du stock ?</label><select v-model="f.StockTracking"><option value="YES">OUI</option><option value="NO">NON</option></select></div>
+      <div class="field"><label>{{ p.ProductID ? 'Stock actuel (via ajustement)' : 'Stock initial' }}</label>
+        <input v-if="!p.ProductID" v-model.number="f.OpeningStock" type="number" step="any">
+        <input v-else :value="p.CurrentStock" type="number" readonly></div>
+      <div class="field"><label>Seuil minimum (« Stock bas »)</label><input v-model.number="f.ReorderLevel" type="number" step="any"></div>
+      <div class="field"><label>Stock maximum (« Surstock »)</label><input v-model.number="f.MaxStock" type="number" step="any" min="0" placeholder="facultatif"></div>
+      <div class="field"><label>Unité d'achat</label><input v-model="f.PurchaseUnit" type="text" placeholder="Carton / Boîte"></div>
+      <div class="field"><label>Facteur de conversion</label><input v-model.number="f.ConversionFactor" type="number" step="any" min="0"></div>
+      <template v-if="!p.ProductID">
+        <div class="field"><label>Péremption du stock initial</label><input v-model="f.ExpiryDate" type="date"></div>
+      </template>
+      <div v-else class="field"><label>Prochaine péremption vendue (FEFO)</label><input :value="p.ExpiryDate || '-'" type="text" readonly></div>
+      <div class="field"><label>Liste (ordonnancier)</label><select v-model="f.DrugList"><option value="">Aucune</option><option value="I">Liste I</option><option value="II">Liste II</option><option value="Stupéfiant">Stupéfiant</option></select></div>
+      <!-- vente au détail : la boîte se déconditionne automatiquement à la caisse -->
+      <div class="field"><label>Vendu au détail ?</label><select v-model="retail"><option :value="false">NON (boîte entière seulement)</option><option :value="true">OUI (boîte ou détail)</option></select></div>
+      <div v-if="retail" class="field full packEd">
+        <label>Vente au détail : déconditionnement</label>
+        <div class="packGrid">
+          <div><small>Vendu par</small><ComboBox v-model="packs[0].name" :options="['plaquette', 'sachet', 'ampoule', 'flacon', 'tube', 'sachet-dose']" placeholder="plaquette, sachet..." /></div>
+          <div><small>Quantité dans la boîte</small><input v-model.number="packs[0].per" type="number" min="2" step="1" placeholder="ex. 3"></div>
+          <div><small>Prix de déconditionnement ({{ packs[0].name || 'unité' }})</small><input v-model.number="packs[0].price" type="number" min="1" step="any" :placeholder="autoPrice(0) ? 'suggéré ' + autoPrice(0) : 'prix'"></div>
+        </div>
+        <div class="fHint" style="margin-top:6px">{{ packText || 'Ex. boîte de 3 plaquettes à 1 200 F : vendu par « plaquette », 3 dans la boîte, 450 F la plaquette. Pas de vente au comprimé.' }}</div>
+      </div>
+      <div class="field"><label>Sur ordonnance (Rx) ?</label><select v-model="f.PrescriptionRequired"><option value="NO">NON</option><option value="YES">OUI</option></select></div>
+      <div class="field"><label>Pris en charge (tiers payant) ?</label><select v-model="f.Reimbursable"><option value="YES">OUI</option><option value="NO">NON (parapharmacie, matériel...)</option></select></div>
+      <div class="field"><label>Rayon / emplacement</label><ComboBox v-model="f.RackLocation" :options="zones" placeholder="A1, B2-03, FRIGO-1" /></div>
+      <div class="field"><label>Statut</label><select v-model="f.Status"><option value="Active">Actif</option><option value="Inactive">Inactif</option></select></div>
+      <div class="field full"><label>Notes</label><input v-model="f.Notes" type="text"></div>
+    </div>
+    <p class="fHint">Renseignez le <b>lot</b> et la <b>date de péremption</b> : les produits proches de la péremption sont signalés au tableau de bord, les produits périmés ne peuvent plus être vendus.
+      Facteur de conversion = unités de vente par unité d'achat (ex. carton de 20 boîtes → 20).</p>
+    <template #footer><button class="btn primary" :disabled="busy" @click="save"><AppIcon name="check" :size="15" />Enregistrer</button></template>
+  </AppModal>
+</template>
+
+<script setup>
+import { ref, reactive, computed, onMounted } from 'vue';
+import AppModal from './AppModal.vue';
+import AppIcon from './AppIcon.vue';
+import { packLevels, NO_UNIT_SALE } from '../utils/packaging.js';
+import ComboBox from './ComboBox.vue';
+import { useSession } from '../stores/session.js';
+import { usePos } from '../stores/pos.js';
+import { useUi } from '../stores/ui.js';
+import { api } from '../api.js';
+import { assetUrl, fileToBase64, money } from '../utils/format.js';
+
+const props = defineProps({ product: { type: Object, default: null } });
+const emit = defineEmits(['close', 'saved']);
+const session = useSession();
+const pos = usePos();
+const ui = useUi();
+const p = props.product || {};
+const busy = ref(false);
+const fileEl = ref(null);
+const pending = ref(null);
+
+const f = reactive({
+  ProductName: p.ProductName || '', Category: p.Category || '', SubCategory: p.SubCategory || '', ProductType: p.ProductType || 'Médicament',
+  ProductCode: p.ProductCode || '', Barcode: p.Barcode || '', Brand: p.Brand || '', SizeVolume: p.SizeVolume || '', Unit: p.Unit || '',
+  SellingPrice: p.SellingPrice ?? '', PurchasePrice: p.PurchasePrice ?? '', TaxRate: p.TaxRate === null || p.TaxRate === undefined ? '' : String(p.TaxRate),
+  StockTracking: p.ProductID ? (p.StockTracking === 'YES' ? 'YES' : 'NO') : 'YES', // correction : suivi du stock activé par défaut
+  OpeningStock: 0, ReorderLevel: p.ReorderLevel ?? 0, PurchaseUnit: p.PurchaseUnit || '', ConversionFactor: p.ConversionFactor || 1,
+  BatchNo: p.BatchNo || '', ExpiryDate: p.ExpiryDate || '', PrescriptionRequired: p.PrescriptionRequired === 'YES' ? 'YES' : 'NO',
+  DrugList: p.DrugList || '', MaxStock: p.MaxStock || '',
+  RackLocation: p.RackLocation || '', Reimbursable: p.Reimbursable === 'NO' ? 'NO' : 'YES', ImageURL: p.ImageURL || '', Status: p.Status || 'Active', Notes: p.Notes || ''
+});
+/* catalogue de référence commun (console) : remplit la fiche */
+const refQ = ref(''), refRows = ref([]);
+let refT = null;
+function searchRef() { clearTimeout(refT); refT = setTimeout(async () => { if (refQ.value.trim().length < 2) { refRows.value = []; return; } try { refRows.value = (await api.get('/refcatalog', { q: refQ.value })).rows; } catch (e) { refRows.value = []; } }, 250); }
+function useRef(r) {
+  Object.assign(f, { ProductName: r.Dosage && !r.Name.includes(r.Dosage) ? `${r.Name} ${r.Dosage}` : r.Name, ProductCode: f.ProductCode || r.Code, Barcode: f.Barcode || r.Barcode, Category: r.Category || f.Category, Unit: r.Form || f.Unit, DrugList: r.List || f.DrugList, TaxRate: r.Tva !== null && r.Tva !== undefined ? String(r.Tva) : f.TaxRate });
+  if (r.Price) f.SellingPrice = r.Price;
+  if (r.List) f.PrescriptionRequired = 'YES';
+  refRows.value = []; refQ.value = '';
+}
+const catOptions = computed(() => [...new Set([...pos.categories.map((c) => c.CategoryName), ...session.listOpts('Product Category')])]);
+const packs = ref(packLevels(p).map((l) => ({ name: l.name, per: l.per, price: l.price || '' })));
+const retail = ref(packs.value.length > 0);
+if (!packs.value.length) packs.value.push({ name: 'plaquette', per: '', price: '' });
+const autoPrice = (i) => { let per = 1; for (let k = 0; k <= i; k++) per *= Number(packs.value[k].per) || 1; return Math.round((Number(f.SellingPrice) || 0) / per); };
+const packText = computed(() => {
+  const l = packs.value[0];
+  const per = Number(l.per), price = Number(l.price), box = Number(f.SellingPrice) || 0;
+  if (!String(l.name || '').trim() || !(per >= 2)) return '';
+  const nm = (k) => l.name + (k > 1 && !/[sx]$/.test(l.name) ? 's' : '');
+  let t = `Boîte = ${per} ${nm(per)} · vendue entière à ${money(box)} ou ${l.name} par ${l.name} à ${money(price || autoPrice(0))}.`;
+  if (price > 0 && box > 0) { const diff = price * per - box; t += ` Boîte vendue au détail : ${money(price * per)} (${diff >= 0 ? '+' : ''}${money(diff)} par rapport à la boîte).`; }
+  return t;
+});
+const zones = ref([]);
+onMounted(async () => { try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
+const preview = computed(() => (pending.value ? pending.value.dataUrl : assetUrl(f.ImageURL)));
+
+async function pickFile(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (file.size > 4 * 1024 * 1024) { ui.toast('L\'image doit faire moins de 4 Mo.', true); return; }
+  pending.value = await fileToBase64(file);
+}
+
+async function save() {
+  if (!f.ProductName.trim()) { ui.toast('Le nom du produit est obligatoire.', true); return; }
+  if (!(Number(f.SellingPrice) >= 0) || f.SellingPrice === '') { ui.toast('Le prix de vente doit être positif ou nul.', true); return; }
+  busy.value = true;
+  await ui.run('Enregistrement du produit...', async () => {
+    const l0 = packs.value[0];
+    if (retail.value && !String(l0.name || '').trim()) { ui.toast('Vente au détail : indiquez l\'unité de détail (plaquette, sachet...).', true); return; }
+    if (retail.value && !(Number(l0.per) >= 2)) { ui.toast('Vente au détail : la quantité dans la boîte doit être d\'au moins 2.', true); return; }
+    if (retail.value && !(Number(l0.price) > 0)) { ui.toast('Vente au détail : indiquez le prix de déconditionnement.', true); return; }
+    const bad = retail.value && packs.value.slice(1).find((l) => (String(l.name || '').trim() || l.per) && !(String(l.name || '').trim() && Number(l.per) >= 2));
+    if (bad) { ui.toast('Conditionnement : chaque niveau a un nom et une quantité d\'au moins 2.', true); return; }
+    if (packs.value.some((l) => NO_UNIT_SALE.test(String(l.name || '')))) { ui.toast('Pas de vente au comprimé / à la gélule : utilisez plaquette ou sachet.', true); return; }
+    const data = { ...f, ProductID: p.ProductID || '', Packaging: retail.value ? packs.value.filter((l) => String(l.name || '').trim()).map((l) => ({ name: String(l.name).trim(), per: Number(l.per), price: Number(l.price) || 0 })) : [] };
+    // le lot et la péremption d'un produit existant viennent de ses lots (réceptions, inventaires)
+    if (p.ProductID) { delete data.BatchNo; delete data.ExpiryDate; }
+    const r = await api.post('/modules/products', data);
+    if (pending.value) {
+      try { await api.post('/products/' + encodeURIComponent(r.id) + '/image', { name: pending.value.name, type: pending.value.type, base64: pending.value.base64 }); }
+      catch (e) { ui.toast('Produit enregistré mais l\'envoi de l\'image a échoué : ' + e.message, true); }
+    }
+    pos.invalidate();
+    ui.toast(`Produit ${r.id} ${r.mode === 'created' ? 'créé' : 'modifié'}.`);
+    emit('saved', r);
+  });
+  busy.value = false;
+}
+</script>
+
+<style scoped>
+.refSearch { margin-bottom: 12px; position: relative; } .refSearch label { font-size: 12px; font-weight: 700; color: var(--muted); display: block; margin-bottom: 4px; }
+.refList { position: absolute; left: 0; right: 0; z-index: 5; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: 260px; overflow: auto; }
+.refList button { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; cursor: pointer; color: inherit; } .refList button:hover { background: var(--soft); } .refList span { color: var(--muted); font-size: 12px; }
+.packGrid { display: grid; grid-template-columns: 1.3fr 1fr 1.2fr; gap: 8px; }
+.packGrid small { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+@media (max-width: 640px) { .packGrid { grid-template-columns: 1fr; } }
+.packLine { display: grid; grid-template-columns: 24px 1.4fr 1fr 1.2fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.lvl { width: 22px; height: 22px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+</style>

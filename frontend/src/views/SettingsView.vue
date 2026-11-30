@@ -1,0 +1,148 @@
+<template>
+  <PageHead title="Paramètres" sub="Identité de la pharmacie, règles de vente, impression et stock." />
+  <div v-if="!s" class="skel" style="height:380px"></div>
+  <template v-else>
+    <div class="settGrid">
+      <div class="card"><div class="cardHead"><h3><AppIcon name="box" :size="16" /> Identité de la pharmacie</h3></div><div class="cardBody">
+        <div class="field"><label>Nom de la pharmacie</label><input v-model="s.BusinessName" type="text"></div>
+        <div class="field"><label>URL du logo (reçus + bandeau)</label><input v-model="s.LogoImageURL" type="text"></div>
+        <div class="field"><label>URL de l'image de connexion</label><input v-model="s.LoginImageURL" type="text"></div>
+        <div class="field"><label>Cachet / signature (image PNG transparente) pour les factures A4, proformas et bulletins</label>
+          <div class="rowFlex"><input v-model="s.StampImageURL" type="text" placeholder="téléversez l'image du cachet"><button type="button" class="btn secondary sm" @click="stampEl.click()"><AppIcon name="upload" :size="14" />Téléverser</button></div>
+          <input ref="stampEl" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" @change="uploadStamp">
+          <img v-if="s.StampImageURL" :src="assetUrl(s.StampImageURL)" alt="cachet" style="max-height:80px;margin-top:6px;transform:rotate(-6deg)"></div>
+        <div class="field"><label>Mention au-dessus du cachet</label><input v-model="s.SignatureLabel" type="text"></div>
+        <div class="field"><label>WhatsApp / SMS du propriétaire (résumé à chaque clôture de caisse)</label><input v-model="s.CloseNotifyPhone" type="tel" placeholder="221 77 000 00 00"></div>
+        <div class="field"><label>Rappel des gardes (jours avant)</label><input v-model="s.DutyAlertDays" type="number" min="0" max="14" placeholder="2"></div>
+        <div class="field"><label>Signaler un écart de caisse au-delà de (FCFA)</label><input v-model="s.CashGapThreshold" type="number" min="0" placeholder="500"></div>
+        <Toggle v-model="s.KeepCashInDrawer" label="Espèces gardées dans le tiroir après la clôture (rien ne part au coffre ; le propriétaire « reprend » quand il veut)" />
+        <div class="field"><label>Assistant IA (clé Claude, modèle)</label><router-link class="btn secondary sm" to="/supply?tab=ai">Réglages IA</router-link></div>
+        <div class="field"><label>Aide et support : nom affiché</label><input v-model="s.SupportName" type="text" placeholder="Assistance IGS Pharma"></div>
+        <div class="field"><label>WhatsApp de l'assistance (format international)</label><input v-model="s.SupportWhatsApp" type="tel" placeholder="221 77 000 00 00"></div>
+        <div class="field"><label>Téléphone de l'assistance</label><input v-model="s.SupportPhone" type="tel"></div>
+        <div class="field"><label>E-mail de l'assistance</label><input v-model="s.SupportEmail" type="email"></div>
+        <div class="field"><label>Horaires de l'assistance</label><input v-model="s.SupportHours" type="text" placeholder="Lundi au samedi, 8 h - 20 h"></div>
+        <div class="fGrid"><div class="field"><label>NINEA</label><input v-model="s.TaxID" type="text"></div><div class="field"><label>RCCM</label><input v-model="s.RCCM" type="text"></div></div>
+        <div class="fGrid"><div class="field"><label>Représentant légal (signe les contrats de travail)</label><input v-model="s.OwnerName" type="text" placeholder="Dr Aminata Diop, pharmacien titulaire"></div><div class="field"><label>Ville (« Fait à … »)</label><input v-model="s.City" type="text"></div></div>
+        <div class="field"><label>Adresse</label><input v-model="s.Address" type="text"></div>
+        <div class="fGrid"><div class="field"><label>Téléphone</label><input v-model="s.Phone" type="text"></div><div class="field"><label>E-mail</label><input v-model="s.Email" type="text"></div></div>
+        <div class="field"><label>Site web</label><input v-model="s.Website" type="text"></div>
+        <div class="fGrid">
+          <div class="field"><label>Symbole monétaire</label><input v-model="s.CurrencySymbol" type="text"></div>
+          <div class="field"><label>Position</label><select v-model="s.CurrencyPosition"><option value="after">Après (1 000 FCFA)</option><option value="before">Avant ($ 1,000)</option></select></div>
+          <div class="field"><label>Décimales</label><select v-model="s.CurrencyDecimals"><option value="0">0 (FCFA)</option><option value="2">2</option></select></div>
+          <div class="field"><label>Aperçu</label><input :value="money(12500, s)" readonly></div>
+        </div>
+      </div></div>
+
+      <div class="card"><div class="cardHead"><h3><AppIcon name="shield" :size="16" /> Accès du support</h3></div><div class="cardBody">
+        <p class="fHint" style="margin-top:0">L'équipe d'assistance n'accède aux données de la pharmacie (migration, restauration, mots de passe) que si vous l'autorisez, pour la durée choisie. Chaque action est tracée.</p>
+        <p v-if="sup"><b>{{ sup.allowed ? (sup.until === 'always' ? 'Autorisé sans limite de durée' : 'Autorisé jusqu\'au ' + sup.until.slice(8, 10) + '/' + sup.until.slice(5, 7) + ' à ' + sup.until.slice(11, 16)) : 'Non autorisé' }}</b></p>
+        <div class="rowFlex" style="gap:6px;flex-wrap:wrap"><button v-for="o in [['1', '24 heures'], ['7', '7 jours'], ['30', '30 jours'], ['always', 'Sans limite']]" :key="o[0]" class="btn secondary sm" @click="setSupport(o[0])">{{ o[1] }}</button>
+          <button v-if="sup && sup.allowed" class="btn ghost sm" style="color:var(--bad)" @click="setSupport('')">Retirer l'accès</button></div>
+      </div></div>
+      <div class="card"><div class="cardHead"><h3><AppIcon name="wallet" :size="16" /> Règles de vente</h3></div><div class="cardBody">
+        <Toggle v-model="s.TaxEnabled" label="Taxe activée" />
+        <Toggle v-if="String(s.TaxEnabled).toUpperCase() === 'YES'" v-model="s.PricesIncludeTax" label="Prix toutes taxes comprises (TVA calculée à l'intérieur du prix)" />
+        <div class="fGrid"><div class="field"><label>Nom de la taxe</label><input v-model="s.TaxName" type="text"></div><div class="field"><label>Taux par défaut %</label><input v-model="s.DefaultTaxRate" type="number" step="any" min="0"></div></div>
+        <Toggle v-model="s.ServiceChargeEnabled" label="Frais de livraison sur le panier" />
+        <Toggle v-model="s.AllowDiscount" label="Autoriser les remises" />
+        <Toggle v-model="s.DiscountReasonRequired" label="Une remise demande un motif" />
+        <Toggle v-model="s.CardPaymentEnabled" label="Paiement par carte bancaire (terminal à la caisse)" />
+        <div class="field"><label>Qui peut modifier un prix à la caisse</label>
+          <select v-model="s.PriceEditRoles"><option value="pharmacists">Administrateur, responsables et pharmaciens</option><option value="all">Tout le personnel de caisse</option><option value="none">Administrateur seulement</option></select>
+          <div class="fHint">Un prix modifié est tracé (rapport « Prix modifiés ») ; vendre sous le prix d'achat reste réservé à l'administrateur.</div></div>
+        <div class="field"><label>Remise maximale caissier %</label><input v-model="s.MaxCashierDiscountPercent" type="number" min="0" max="100"><div class="fHint">Contrôlé par le serveur : au-delà, un responsable doit encaisser.</div></div>
+        <Toggle v-model="s.RxVerificationEnabled" label="Contrôle d'ordonnance (Rx) à l'encaissement" />
+        <div class="field"><label>Alerte de péremption (jours)</label><input v-model="s.NearExpiryDays" type="number" min="1"></div>
+        <div class="field"><label>Type de vente par défaut</label><select v-model="s.DefaultOrderType"><option v-for="o in session.listOpts('Order Type', ['Vente directe'])" :key="o">{{ o }}</option></select></div>
+        <div class="field"><label>Montant pour 1 point de fidélité (0 = désactivé)</label><input v-model="s.LoyaltyAmountPerPoint" type="number" min="0"></div>
+      </div></div>
+
+      <div class="card"><div class="cardHead"><h3><AppIcon name="print" :size="16" /> Reçus & impression</h3></div><div class="cardBody">
+        <div class="field"><label>Format du reçu</label><select v-model="s.ReceiptPaperSize"><option value="3 inch">80 mm (thermique)</option><option value="4 inch">100 mm</option><option value="A4">A4 (facture)</option></select></div>
+        <div class="field"><label>Message de bas de reçu</label><input v-model="s.ReceiptFooterText" type="text"></div>
+        <Toggle v-model="s.ShowTaxBreakup" label="Afficher le détail des taxes" />
+        <Toggle v-model="s.AutoDispensingTicket" label="Créer un ticket de dispensation à chaque vente" />
+        <div class="fGrid"><div class="field"><label>Préfixe facture</label><input v-model="s.BillPrefix" type="text"></div><div class="field"><label>Préfixe ticket</label><input v-model="s.KOTPrefix" type="text"></div></div>
+        <div class="fGrid"><div class="field"><label>Préfixe session</label><input v-model="s.ShiftPrefix" type="text"></div><div class="field"><label>Préfixe commande</label><input v-model="s.OrderPrefix" type="text"></div></div>
+        <button class="btn secondary sm" style="margin-top:6px" @click="testPrint"><AppIcon name="print" :size="13" />Imprimer un reçu de test</button>
+      </div></div>
+
+      <div class="card"><div class="cardHead"><h3><AppIcon name="layers" :size="16" /> Stock</h3></div><div class="cardBody">
+        <Toggle v-model="s.AllowNegativeStock" label="Autoriser le stock négatif (vente sous zéro)" />
+        <div class="fHint">Sinon, « Vendre quand même » reste possible à la caisse : le stock reste à 0 et la vente apparaît dans « Ventes hors stock ».</div>
+        <Toggle v-model="s.InventoryPhoneEnabled" label="Inventaire par téléphone (QR code)" />
+        <div class="fGrid"><div class="field"><label>Seuil d'alerte des écarts d'inventaire</label><input v-model="s.InventoryAlertThreshold" type="number" min="1"></div>
+          <div class="field"><label>Téléphones de comptage en même temps (0 = sans limite)</label><input v-model="s.InventoryMaxPhones" type="number" min="0"></div></div>
+      </div></div>
+
+      <div class="card"><div class="cardHead"><h3><AppIcon name="users" :size="16" /> Clients et finances</h3></div><div class="cardBody">
+        <Toggle v-model="s.CustomerCreditEnabled" label="Crédit client (vente mise sur le compte d'un patient)" />
+        <Toggle v-model="s.StaffCreditEnabled" label="Crédit du personnel seulement (retenue sur salaire)" />
+        <div class="fHint">Le crédit s'accorde ensuite client par client (fiche client → Compte → « Accorder un crédit »).</div>
+        <Toggle v-model="s.CustomerOrderDepositRequired" label="Acompte obligatoire sur les commandes clients" />
+        <div v-if="s.CustomerOrderDepositRequired === 'YES'" class="field"><label>Acompte minimum (% de la commande)</label><input v-model="s.CustomerOrderDepositMinPercent" type="number" min="0" max="100"></div>
+        <div class="field"><label>Mois de début de l'exercice comptable</label><input v-model="s.FiscalYearStartMonth" type="number" min="1" max="12"><div class="fHint">Sert au résultat de l'exercice et à la TVA (janvier par défaut).</div></div>
+        <div class="fHint">Les photos et pièces jointes sont stockées sur le serveur (dossier backend/data/uploads).</div>
+      </div></div>
+    </div>
+
+    <ArchivePanel style="margin-top:16px" />
+
+    <div style="margin-top:16px;display:flex;justify-content:flex-end">
+      <button class="btn primary big" style="max-width:300px" @click="save"><AppIcon name="check" :size="16" />Enregistrer les paramètres</button>
+    </div>
+  </template>
+</template>
+
+<script setup>
+import { ref, onMounted, h } from 'vue';
+import PageHead from '../components/PageHead.vue';
+import AppIcon from '../components/AppIcon.vue';
+import ArchivePanel from '../components/ArchivePanel.vue';
+import { useSession } from '../stores/session.js';
+import { usePos } from '../stores/pos.js';
+import { useUi } from '../stores/ui.js';
+import { api } from '../api.js';
+import { money, todayStr, assetUrl, fileToBase64 } from '../utils/format.js';
+import { printReceipt } from '../utils/print.js';
+
+// Interrupteur OUI/NON (les réglages sont stockés en 'YES' / 'NO')
+const Toggle = (props, { emit }) => h('label', { class: 'switch', style: 'margin:9px 0' }, [
+  h('input', { type: 'checkbox', checked: String(props.modelValue).toUpperCase() === 'YES', onChange: (e) => emit('update:modelValue', e.target.checked ? 'YES' : 'NO') }),
+  h('span', { class: 'tr' }), props.label
+]);
+Toggle.props = ['modelValue', 'label'];
+Toggle.emits = ['update:modelValue'];
+
+const session = useSession();
+const pos = usePos();
+const ui = useUi();
+const s = ref(null);
+const stampEl = ref(null);
+async function uploadStamp(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (f.size > 3 * 1024 * 1024) { ui.toast('Image de 3 Mo au plus.', true); return; }
+  const b = await fileToBase64(f);
+  const up = await ui.run('Envoi du cachet...', () => api.post('/uploads', { name: b.name, type: b.type, base64: b.base64 }));
+  if (up) { s.value.StampImageURL = up.url; ui.toast('Cachet téléversé : enregistrez les paramètres.'); }
+}
+
+const sup = ref(null);
+async function setSupport(d) { const r = await ui.run('...', () => api.post('/support/access', { duration: d })); if (r) { sup.value = r.access; ui.toast(r.access.allowed ? 'Accès du support autorisé.' : 'Accès du support retiré.'); } }
+onMounted(async () => { const r = await ui.run('Chargement...', () => api.get('/settings')); if (r) s.value = r.data; try { sup.value = (await api.get('/support/access')).access; } catch (e) { sup.value = null; } });
+
+async function save() {
+  const r = await ui.run('Enregistrement...', () => api.put('/settings', s.value));
+  if (r) { session.setSettings(r.settings); s.value = { ...r.settings }; pos.invalidate(); document.title = r.settings.BusinessName + ' | Pharmacie POS'; ui.toast('Paramètres enregistrés.'); }
+}
+function testPrint() {
+  printReceipt(
+    { BillNo: 'TEST-0001', DateTime: todayStr() + ' ' + new Date().toTimeString().slice(0, 8), OrderType: 'Vente directe', CustomerName: 'Client de passage', Cashier: session.user.username, Subtotal: 4900, DiscountAmount: 0, TaxAmount: 0, ServiceCharge: 0, GrandTotal: 4900, PaidAmount: 5000, ChangeDue: 100, PaymentMode: 'Espèces', RxVerified: 'YES', PrescriptionRef: 'ORD-123' },
+    [{ ProductName: 'Doliprane 1000 mg (8 cp)', Qty: 2, Price: 1200, TaxRate: 0, LineTotal: 2400, BatchNo: 'L2401' }, { ProductName: 'Amoxicilline 500 mg (12 gél.)', Qty: 1, Price: 2500, TaxRate: 0, LineTotal: 2500, BatchNo: 'L2403' }],
+    s.value, s.value.ReceiptPaperSize
+  );
+}
+</script>

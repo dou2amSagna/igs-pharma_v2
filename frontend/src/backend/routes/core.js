@@ -1,0 +1,90 @@
+// Connexion, session, paramètres de la pharmacie, listes et appels de fond du menu.
+import { route } from '../registry.js';
+import { java, registeredDeviceId, withToken } from '../http.js';
+import { permissionsFromMe, userFromMe } from '../permissions.js';
+import { settingsCache } from '../settings.js';
+
+// Assistance IGS (bouton WhatsApp, téléphone, mail) : réglée au déploiement du front
+const ENV = (import.meta.env || {});
+export const SUPPORT = {
+  name: ENV.VITE_SUPPORT_NAME || 'Assistance IGS Pharma',
+  whatsapp: ENV.VITE_SUPPORT_WHATSAPP || '',
+  phone: ENV.VITE_SUPPORT_PHONE || '',
+  email: ENV.VITE_SUPPORT_EMAIL || '',
+  hours: ENV.VITE_SUPPORT_HOURS || 'Lundi au samedi, 8 h - 20 h'
+};
+
+/** Session complète au format du front après connexion ou renouvellement. */
+export async function sessionFromToken(token) {
+  return withToken(token.accessToken, async () => {
+    const me = token.user || await java.get('/auth/me');
+    const settings = await settingsCache.load(true).catch(() => settingsCache.defaults());
+    return { token: token.accessToken, expiresAt: token.expiresAt, user: userFromMe(me), permissions: permissionsFromMe(me), settings };
+  });
+}
+
+route('POST', '/auth/login', async ({ body }) => {
+  const t = await java.post('/auth/login', {
+    tenantCode: String(body.tenantCode || '').trim().toUpperCase(),
+    username: String(body.username || '').trim(),
+    password: body.password,
+    channel: body.channel || 'WEB',
+    deviceId: registeredDeviceId() || undefined
+  }, { noRefresh: true });
+  return sessionFromToken(t);
+});
+
+// Onglet « Personnel » (téléphone + code) : le backend v2 connecte chaque employé avec son identifiant et son mot de passe
+route('POST', '/auth/staff-login', async () => {
+  throw new Error('Sur IGS Pharma v2, chaque employé se connecte avec l\'identifiant pharmacie, son identifiant et son mot de passe (onglet Officine).');
+});
+
+route('POST', '/auth/logout', async () => { await java.post('/auth/logout', {}, { noRefresh: true }).catch(() => {}); return {}; });
+
+route('GET', '/auth/me', async () => {
+  const me = await java.get('/auth/me');
+  return { user: userFromMe(me), permissions: permissionsFromMe(me) };
+});
+
+route('POST', '/password', async ({ body }) => {
+  await java.post('/auth/change-password', { currentPassword: body.oldPassword ?? body.currentPassword, newPassword: body.newPassword });
+  return {};
+});
+
+route('GET', '/health', async () => ({}));
+
+// Avant connexion : le serveur v2 ne publie pas les réglages d'une pharmacie (nom et logo affichés après connexion)
+route('GET', '/public/settings', async () => ({ data: {} }));
+route('GET', '/tenant/info', async ({ query }) => ({ tenant: { code: String(query.code || '').toUpperCase(), name: '' } }));
+
+route('GET', '/settings', async () => ({ data: await settingsCache.load(true) }));
+
+// Listes paramétrables (formes, unités de détail, motifs…) : listes de référence du backend
+const LIST_TYPES = { Unit: 'RETAIL_UNIT', Form: 'FORM', AdjustmentReason: 'ADJUSTMENT_REASON', Rubric: 'RUBRIC', Team: 'TEAM' };
+route('GET', '/lists', async () => {
+  const grouped = {};
+  const rows = [];
+  await Promise.all(Object.entries(LIST_TYPES).map(async ([front, type]) => {
+    const vals = await java.get('/catalog/reference-values', { listType: type }).catch(() => []);
+    grouped[front] = vals.filter((v) => v.active !== false).map((v) => v.label);
+    vals.forEach((v) => rows.push({ ListID: v.id, ListType: front, ListValue: v.label, SortOrder: v.sortOrder, Status: v.active === false ? 'Inactive' : 'Active', Code: v.code }));
+  }));
+  return { rows, grouped };
+});
+
+// Appels de fond du menu : fonctions de la plateforme Node pas (encore) portées en v2 -> réponses vides
+route('GET', '/announcements', async () => ({ rows: [] }));
+route('POST', '/announcements/:id/hide', async () => ({}));
+route('GET', '/terms/pending', async () => ({ terms: null }));
+route('POST', '/terms/sign', async () => ({}));
+route('GET', '/security/alerts', async () => ({ rows: [] }));
+route('POST', '/security/answer', async () => ({}));
+route('GET', '/duties/upcoming', async () => ({ alertDays: 2, soon: [], current: [] }));
+route('GET', '/hr/alerts', async () => ({ rows: [] }));
+
+// Aide et support : coordonnées de l'assistance IGS (WhatsApp conservé) ; tickets non portés en v2
+route('GET', '/support/info', async () => ({ ...SUPPORT, categories: ['Caisse', 'Stock', 'Achats', 'Comptes', 'Autre'], priorities: ['Normale', 'Urgente'] }));
+route('GET', '/support/unread', async () => {
+  const r = await java.get('/notifications/unread-count').catch(() => null);
+  return { unread: 0, notifications: r && typeof r === 'object' ? (r.count ?? r.unread ?? 0) : Number(r) || 0 };
+});
