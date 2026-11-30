@@ -101,6 +101,8 @@ services:
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-Admin@12345}
       CONSOLE_MFA_REQUIRED: ${CONSOLE_MFA_REQUIRED:-false}
       DEMO_DATA_ENABLED: ${DEMO_DATA_ENABLED:-true}
+      # jeu de démonstration complet (ventes, achats, personnel, paie) en plus du socle ; la CI le coupe
+      DEMO_ENRICH: ${DEMO_ENRICH:-true}
       SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
     # Mémoire du conteneur : la JVM prend 75 % de cette limite (MaxRAMPercentage du Dockerfile)
     mem_limit: ${API_MEM_LIMIT:-2g}

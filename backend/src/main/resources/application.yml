@@ -131,6 +131,8 @@ igs:
   demo:
     enabled: ${DEMO_DATA_ENABLED:false}
     password: ${DEMO_PASSWORD:demo1234}
+    # Jeu de démonstration complet (ventes, achats, personnel, paie…) en plus du socle : développement et staging
+    enrich: ${DEMO_ENRICH:false}
 
 logging:
   level:
@@ -146,6 +148,7 @@ spring:
 igs:
   demo:
     enabled: ${DEMO_DATA_ENABLED:true}
+    enrich: ${DEMO_ENRICH:true}
   security:
     console-mfa-required: ${CONSOLE_MFA_REQUIRED:false}
   platform:
@@ -160,6 +163,8 @@ spring:
     activate:
       on-profile: staging
 igs:
+  demo:
+    enrich: ${DEMO_ENRICH:true}
   security:
     cookie-secure: ${COOKIE_SECURE:true}
 

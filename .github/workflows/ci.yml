@@ -111,6 +111,9 @@ jobs:
           node-version: '20'
 
       - name: Démarrage de la pile (base neuve, données de démonstration, front)
+        # socle de démonstration seul : les scénarios vérifient des quantités exactes
+        env:
+          DEMO_ENRICH: 'false'
         run: docker compose up -d --build --wait --wait-timeout 900
 
       - name: Scénarios de bout en bout
