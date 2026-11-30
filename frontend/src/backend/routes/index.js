@@ -22,3 +22,4 @@ import './customerorders.js';
 import './counters.js';
 import './hr.js';
 import './hrpay.js';
+import './accounting.js';
