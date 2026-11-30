@@ -12,6 +12,7 @@
 #   postgres localhost:5432
 #   s3       http://localhost:8333  (stockage compatible S3 : SeaweedFS)
 #   mailpit  http://localhost:8026  (boîte mail de test)
+#   web      http://localhost:8095  (front Vue compilé, nginx : relaie /api vers l'API)
 # =====================================================================
 name: igs-pharma
 
@@ -109,6 +110,26 @@ services:
       timeout: 5s
       retries: 10
       start_period: 60s
+
+  web:
+    # Front compilé servi par nginx ; /api est relayé vers le service api (même domaine, pas de CORS)
+    build:
+      context: ./frontend
+      args:
+        VITE_SUPPORT_NAME: ${VITE_SUPPORT_NAME:-Assistance IGS Pharma}
+        VITE_SUPPORT_WHATSAPP: ${VITE_SUPPORT_WHATSAPP:-}
+        VITE_SUPPORT_PHONE: ${VITE_SUPPORT_PHONE:-}
+        VITE_SUPPORT_EMAIL: ${VITE_SUPPORT_EMAIL:-}
+    image: ${WEB_IMAGE:-igs-pharma-web:local}
+    restart: unless-stopped
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   pgdata:
