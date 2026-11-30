@@ -91,6 +91,18 @@ class AuthFlowIT extends IntegrationTest {
     }
 
     @Test
+    void consoleDashboardAnswersForThePlatformAdmin() throws Exception {
+        MvcResult login = mvc.perform(post("/api/console/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"email":"admin@test.igs","password":"Admin@12345"}
+                        """)).andExpect(status().isOk()).andReturn();
+        mvc.perform(get("/api/console/v1/dashboard").header("Authorization", "Bearer " + token(login)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalUsers").isNumber())
+                .andExpect(jsonPath("$.syncConflictsByTenant").exists());
+    }
+
+    @Test
     void tenantTokenCannotCallTheConsole() throws Exception {
         String titulaire = token(login("titulaire", "demo1234", "WEB"));
         mvc.perform(get("/api/console/v1/dashboard").header("Authorization", "Bearer " + titulaire))

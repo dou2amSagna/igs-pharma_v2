@@ -77,8 +77,6 @@ public class ConsolePlatformController {
 
     // ----------------------------------------------------------- tableau de bord
 
-    @Operation(summary = "Vue globale : pharmacies, utilisateurs, sessions, abonnements, activité récente")
-    @GetMapping("/dashboard")
     /** Supervision : opérations hors ligne en conflit, par pharmacie. */
     private Map<String, Long> syncConflicts() {
         Map<String, Long> out = new LinkedHashMap<>();
@@ -94,6 +92,8 @@ public class ConsolePlatformController {
         return out;
     }
 
+    @Operation(summary = "Vue globale : pharmacies, utilisateurs, sessions, abonnements, activité récente")
+    @GetMapping("/dashboard")
     public DashboardResponse dashboard() {
         Map<String, Long> byStatus = new LinkedHashMap<>();
         for (Tenant.Status s : Tenant.Status.values()) {
