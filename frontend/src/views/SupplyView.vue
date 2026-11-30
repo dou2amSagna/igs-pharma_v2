@@ -1,0 +1,378 @@
+<template>
+  <PageHead title="Approvisionnement" sub="Importer factures et bons de livraison (CSV, Excel, PDF), préparer les commandes fournisseurs avec l'assistant.">
+    <button class="btn secondary" @click="reloadTab"><AppIcon name="refresh" :size="15" />Actualiser</button>
+  </PageHead>
+  <div class="tabs">
+    <button v-for="(l, k) in TABS" :key="k" :class="{ on: tab === k }" @click="go(k)">{{ l }}</button>
+  </div>
+
+  <!-- ================= préparer une commande ================= -->
+  <template v-if="tab === 'prep'">
+    <div class="card mb14"><div class="cardBody">
+      <div class="aiHead"><span class="aiIc"><AppIcon name="chart" :size="20" /></span>
+        <div><b>Assistant de commande</b><small>Il étudie les ventes des 90 derniers jours (avec la tendance du dernier mois), le stock vendable, les lots qui vont périmer, ce qui est déjà commandé, les seuils et le stock maximum, puis propose les quantités à commander.{{ aiCfg.enabled ? ' L\'IA Claude peut ensuite relire la proposition.' : '' }}</small></div></div>
+      <div class="fGrid" style="margin-top:12px">
+        <div class="field"><label>Fournisseur</label><select v-model="pp.supplierId"><option value="">Tous (selon le dernier fournisseur de chaque produit)</option><option v-for="s in suppliers" :key="s.SupplierID" :value="s.SupplierID">{{ s.SupplierName }}</option></select></div>
+        <div class="field"><label>Couvrir les ventes pendant (jours)</label><input v-model.number="pp.coverDays" type="number" min="3" max="180"></div>
+        <div class="field"><label>Délai de livraison (jours)</label><input v-model.number="pp.leadDays" type="number" min="0" max="60"></div>
+        <div class="field"><label>Budget (facultatif, FCFA)</label><input v-model.number="pp.budget" type="number" min="0" placeholder="sans limite"></div>
+        <div class="field"><label>Niveau de sécurité</label><select v-model.number="pp.serviceLevel"><option :value="90">Normal (90 %)</option><option :value="95">Élevé (95 %)</option><option :value="98">Très élevé (98 %)</option></select></div>
+      </div>
+      <div class="rowFlex" style="gap:8px;flex-wrap:wrap"><button class="btn primary" @click="suggest"><AppIcon name="check" :size="15" />Calculer la proposition</button>
+        <button v-if="sg && aiCfg.enabled" class="btn secondary aiBtn" @click="review"><AppIcon name="info" :size="15" />Relecture par l'IA</button>
+        <span v-if="!aiCfg.enabled && session.isAdmin" class="fHint">IA Claude : <a href="#" @click.prevent="go('ai')">à configurer</a> (facultatif).</span></div>
+    </div></div>
+
+    <template v-if="sg">
+      <div class="sumChips mb14">
+        <div class="sumChip">Lignes retenues<b>{{ chosen.length }}</b></div>
+        <div class="sumChip">Montant<b>{{ m(chosenTotal) }}</b></div>
+        <div class="sumChip">Ruptures<b style="color:var(--danger)">{{ sg.totals.ruptures }}</b></div>
+        <div class="sumChip">Urgent<b style="color:var(--warn-ink)">{{ sg.totals.urgent }}</b></div>
+        <div v-if="sg.totals.outOfBudget" class="sumChip">Hors budget<b>{{ sg.totals.outOfBudget }}</b></div>
+      </div>
+      <div v-if="aiRes" class="card mb14 aiCard"><div class="cardBody">
+        <b><AppIcon name="info" :size="15" /> Avis de l'IA</b><p style="white-space:pre-wrap;margin:6px 0">{{ aiRes.summary }}</p>
+        <div v-if="aiRes.adjustments.length"><small>Ajustements proposés :</small>
+          <div v-for="a in aiRes.adjustments" :key="a.productId" class="tRow"><span class="tl">{{ nameOf(a.productId) }} : {{ qtyOf(a.productId) }} → <b>{{ a.qty }}</b> · {{ a.reason }}</span><button class="btn ghost sm" @click="applyAdj(a)">Appliquer</button></div>
+          <button class="btn secondary sm" style="margin-top:6px" @click="aiRes.adjustments.forEach(applyAdj)">Tout appliquer</button></div>
+        <small class="fHint">Conseils à vérifier : l'IA ne connaît que les chiffres envoyés (aucun nom de patient).</small>
+      </div></div>
+      <div class="card"><div class="tScroll"><table class="dt">
+        <thead><tr><th><input type="checkbox" :checked="sg.lines.every((l) => l.on)" style="width:auto" @change="(e) => sg.lines.forEach((l) => (l.on = e.target.checked))"></th><th>Produit</th><th>Priorité</th><th class="num">Stock</th><th class="num">Ventes / j</th><th class="num">Jours</th><th class="num">À commander</th><th class="num">Coût</th><th class="num">Montant</th><th>Pourquoi</th></tr></thead>
+        <tbody><tr v-for="l in sg.lines" :key="l.productId" :style="{ opacity: l.on ? 1 : .45 }">
+          <td><input v-model="l.on" type="checkbox" style="width:auto"></td>
+          <td><b>{{ l.name }}</b><small v-if="l.supplierName" style="display:block;color:var(--muted)">{{ l.supplierName }}</small></td>
+          <td><span class="pill" :class="PRIO[l.priority]">{{ l.priority }}</span></td>
+          <td class="num">{{ fmtNum(l.stock) }}<small v-if="l.onOrder" style="display:block;color:var(--muted)">+{{ fmtNum(l.onOrder) }} cdé</small></td>
+          <td class="num">{{ fmtNum(l.avgDaily) }}<small v-if="Math.abs(l.trend) >= .15" :style="{ display: 'block', color: l.trend > 0 ? 'var(--price)' : 'var(--danger)' }">{{ l.trend > 0 ? '↗' : '↘' }} {{ Math.round(Math.abs(l.trend) * 100) }} %</small></td>
+          <td class="num">{{ l.daysLeft === null ? '-' : l.daysLeft }}</td>
+          <td class="num"><input v-model.number="l.qty" type="number" min="0" style="width:74px;text-align:right"><small style="display:block;color:var(--muted)">{{ l.purchaseUnit }}{{ l.factor > 1 ? ' ×' + l.factor : '' }}</small></td>
+          <td class="num">{{ m(l.unitCost) }}</td><td class="num"><b>{{ m(l.qty * l.unitCost) }}</b></td>
+          <td style="font-size:12px;color:var(--muted);max-width:320px">{{ l.reason }}<span v-if="l.aiNote" style="display:block;color:var(--brand)">IA : {{ l.aiNote }}</span></td>
+        </tr></tbody>
+      </table></div>
+        <p v-if="!sg.lines.length" class="fHint" style="padding:14px">Rien à commander avec ces paramètres : le stock couvre les ventes prévues.</p>
+      </div>
+      <div class="rowFlex" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn primary" :disabled="!chosen.length" @click="createOrders"><AppIcon name="cart" :size="15" />Créer {{ groups.length > 1 ? groups.length + ' bons de commande (un par fournisseur)' : 'le bon de commande' }}</button>
+        <button class="btn ghost" :disabled="!chosen.length" @click="exportSuggest"><AppIcon name="download" :size="15" />Excel</button>
+      </div>
+    </template>
+  </template>
+
+  <!-- ================= bons de commande ================= -->
+  <template v-if="tab === 'orders'">
+    <DataTable :rows="orders || []" :columns="ordCols" export-name="Bons_de_commande" empty-icon="cart" empty-text="Aucun bon de commande : préparez-en un avec l'assistant.">
+      <template #cell-OrderID="{ value }"><b>{{ value }}</b></template>
+      <template #cell-Status="{ value }"><span class="pill" :class="ORD_CLS[value]">{{ value }}</span></template>
+      <template #actions="{ row }"><button class="rowBtn" title="Ouvrir" @click="openOrder(row.OrderID)"><AppIcon name="eye" :size="14" /></button></template>
+    </DataTable>
+  </template>
+
+  <!-- ================= importer ================= -->
+  <template v-if="tab === 'import'">
+    <div class="card mb14"><div class="cardBody">
+      <div class="drop" :class="{ over: dragOver }" @click="fileEl.click()" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
+        <AppIcon name="upload" :size="28" />
+        <b>Déposez une facture, un bon de livraison ou un état de stock</b>
+        <small>PDF du fournisseur, CSV ou Excel (.xlsx). Les colonnes sont reconnues par leur nom : code / CIP, désignation, quantité, prix, lot, péremption.</small>
+      </div>
+      <input ref="fileEl" type="file" accept=".pdf,.csv,.txt,.xlsx,.xls" style="display:none" @change="(e) => readFile(e.target.files[0])">
+      <div class="fGrid" style="margin-top:12px">
+        <div class="field"><label>Utilisation du fichier</label><select v-model="imp.mode"><option value="reception">Entrée en stock (facture / livraison)</option><option value="count">Mise à jour du stock (le fichier donne le stock réel)</option></select></div>
+        <div v-if="aiCfg.enabled" class="field"><label>IA pour les PDF</label><select v-model="imp.useAi"><option :value="false">Si la lecture automatique échoue</option><option :value="true">Toujours relire avec l'IA</option></select></div>
+      </div>
+    </div></div>
+
+    <template v-if="pv">
+      <div class="card mb14"><div class="cardBody">
+        <div class="sumChips"><div class="sumChip">Fichier<b style="font-size:13px">{{ imp.fileName }}</b></div><div class="sumChip">Lignes lues<b>{{ pv.stats.total }}</b></div>
+          <div class="sumChip">Produits reconnus<b :style="{ color: unmatched ? 'var(--warn-ink)' : 'var(--price)' }">{{ pv.lines.filter((l) => l.productId).length }} / {{ pv.lines.length }}</b></div>
+          <div class="sumChip">Montant<b>{{ m(pv.lines.filter((l) => !l.skip).reduce((a, l) => a + num(l.qty) * num(l.price), 0)) }}</b></div>
+          <div v-if="pv.aiUsed" class="sumChip">Lecture<b>IA</b></div></div>
+        <div v-if="pv.columns.length" class="fGrid" style="margin-top:10px">
+          <div v-for="k in ['code', 'name', 'qty', 'price', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
+          <div class="field" style="align-self:end"><button class="btn secondary sm" @click="preview">Relire avec ces colonnes</button></div>
+        </div>
+        <div v-if="imp.mode === 'reception'" class="fGrid" style="margin-top:10px">
+          <div class="field"><label>Fournisseur *<small v-if="pv.head.supplierGuess" style="color:var(--muted)"> (lu : {{ pv.head.supplierGuess }})</small></label><select v-model="imp.supplierId"><option value="">Choisir…</option><option v-for="s in suppliers" :key="s.SupplierID" :value="s.SupplierID">{{ s.SupplierName }}</option></select></div>
+          <div class="field"><label>N° de facture / BL</label><input v-model="imp.invoiceNo" type="text"></div>
+          <div class="field"><label>Date</label><input v-model="imp.date" type="date"></div>
+          <div class="field"><label>Bon de commande reçu</label><select v-model="imp.orderId"><option value="">(aucun)</option><option v-for="o in (orders || []).filter((x) => ['Envoyée', 'Reçue partiellement'].includes(x.Status))" :key="o.OrderID" :value="o.OrderID">{{ o.OrderID }} · {{ o.SupplierName }}</option></select></div>
+        </div>
+      </div></div>
+      <div class="card"><div class="tScroll"><table class="dt">
+        <thead><tr><th></th><th>Lu dans le fichier</th><th>Produit du catalogue</th><th class="num">Qté</th><th class="num">Prix unitaire</th><th>Lot</th><th>Péremption</th></tr></thead>
+        <tbody><tr v-for="(l, i) in pv.lines" :key="i" :style="{ opacity: l.skip ? .4 : 1 }">
+          <td><input type="checkbox" :checked="!l.skip" style="width:auto" @change="l.skip = !$event.target.checked"></td>
+          <td><b>{{ l.name }}</b><small style="display:block;color:var(--muted)">{{ l.code }}</small></td>
+          <td style="min-width:220px"><select v-model="l.productId" :class="{ warnSel: !l.productId }" @change="onPick(l)">
+            <option value="">{{ imp.createMissing ? '➕ Créer la fiche' : '— à choisir —' }}</option>
+            <option v-for="s in l.suggestions" :key="s.productId" :value="s.productId">{{ s.name }} ({{ Math.round(s.score * 100) }} %)</option>
+            <option v-if="l.productId && !l.suggestions.some((s) => s.productId === l.productId)" :value="l.productId">{{ l.productName }}</option>
+          </select>
+            <button class="linkBtn" @click="searchProduct(l)">Chercher…</button>
+            <small v-if="l.productId && l.score === 1" style="color:var(--price)"> code reconnu</small>
+            <small v-if="l.productId && l.lastCost && l.price && Math.abs(l.price - l.lastCost) / l.lastCost > .1" style="display:block;color:var(--warn-ink)">dernier prix {{ m(l.lastCost) }}</small></td>
+          <td class="num"><input v-model.number="l.qty" type="number" min="0" style="width:70px;text-align:right"></td>
+          <td class="num"><input v-model.number="l.price" type="number" min="0" style="width:90px;text-align:right"></td>
+          <td><input v-model="l.lot" type="text" style="width:90px"></td>
+          <td><input v-model="l.expiry" type="date" style="width:140px"></td>
+        </tr></tbody></table></div></div>
+      <div class="rowFlex" style="gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center">
+        <label class="rowFlex" style="gap:6px;font-size:13px"><input v-model="imp.createMissing" type="checkbox" style="width:auto">Créer les fiches des produits non reconnus</label>
+        <button class="btn primary" @click="confirm"><AppIcon name="check" :size="15" />{{ imp.mode === 'count' ? 'Mettre le stock à jour' : 'Enregistrer l\'entrée en stock' }}</button>
+        <button v-if="pv.text" class="btn ghost sm" @click="showText = !showText">{{ showText ? 'Masquer' : 'Voir' }} le texte lu dans le PDF</button>
+      </div>
+      <pre v-if="showText" class="pdfText">{{ pv.text }}</pre>
+    </template>
+  </template>
+
+  <!-- ================= réglages IA ================= -->
+  <template v-if="tab === 'ai'">
+    <div class="card" style="max-width:720px"><div class="cardBody">
+      <b>IA Claude (facultatif)</b>
+      <p class="fHint">Sans IA, l'assistant de commande et la lecture des factures fonctionnent avec le moteur intégré, sans rien envoyer à l'extérieur. Avec une clé API Anthropic, l'Assistant IA répond à toutes les questions de l'équipe, et le serveur peut faire relire les factures PDF difficiles et les propositions de commande. Seuls les noms de produits, quantités et prix sont envoyés (aucune donnée de patient). Le serveur doit avoir accès à internet.</p>
+      <div class="sumChips"><div class="sumChip">État<b :style="{ color: aiCfg.enabled ? 'var(--price)' : 'var(--muted)' }">{{ aiCfg.enabled ? 'Activée' : aiCfg.configured ? 'Désactivée' : 'Non configurée' }}</b></div><div v-if="aiCfg.keyHint" class="sumChip">Clé<b>{{ aiCfg.keyHint }}</b></div><div class="sumChip">Modèle<b style="font-size:13px">{{ aiCfg.model }}</b></div></div>
+      <template v-if="session.isAdmin">
+        <div class="fGrid" style="margin-top:10px">
+          <div class="field full"><label>Clé API Anthropic (sk-ant-…)</label><input v-model="aiForm.apiKey" type="password" autocomplete="off" :placeholder="aiCfg.configured ? 'clé enregistrée : laisser vide pour la garder' : 'sk-ant-…'"></div>
+          <div class="field"><label>Modèle</label><input v-model="aiForm.model" type="text"></div>
+          <div class="field"><label>Utiliser l'IA</label><select v-model="aiForm.enabled"><option :value="true">Oui</option><option :value="false">Non</option></select></div>
+        </div>
+        <div class="rowFlex" style="gap:8px"><button class="btn primary" @click="saveAi">Enregistrer</button><button v-if="aiCfg.configured && !aiCfg.fromEnv" class="btn ghost" @click="saveAi(true)">Supprimer la clé</button></div>
+        <p class="fHint">La clé reste sur le serveur : elle n'est jamais renvoyée aux navigateurs.</p>
+      </template>
+    </div></div>
+  </template>
+
+  <!-- bon de commande -->
+  <AppModal v-if="ord" :title="'Bon de commande ' + ord.order.OrderID" icon="cart" size="xl" @close="ord = null">
+    <div class="sumChips">
+      <div class="sumChip">Fournisseur<b>{{ ord.order.SupplierName || '-' }}</b></div><div class="sumChip">Statut<b>{{ ord.order.Status }}</b></div>
+      <div class="sumChip">Montant<b>{{ m(ord.items.reduce((a, i) => a + i.Qty * i.UnitCost, 0)) }}</b></div><div class="sumChip">Créé<b style="font-size:13px">{{ fmtDate(ord.order.CreatedAt) }}</b></div>
+    </div>
+    <p v-if="ord.order.AiSummary" class="fHint" style="white-space:pre-wrap">IA : {{ ord.order.AiSummary }}</p>
+    <div class="tScroll"><table class="dt">
+      <thead><tr><th>Produit</th><th class="num">Commandé</th><th class="num">Reçu</th><th class="num">Coût</th><th class="num">Montant</th><th v-if="receiving" class="num">Livré</th><th v-if="receiving">Lot</th><th v-if="receiving">Péremption</th><th v-if="receiving" class="num">Prix facturé</th></tr></thead>
+      <tbody><tr v-for="it in ord.items" :key="it.ItemID">
+        <td><b>{{ it.ProductName }}</b><small style="display:block;color:var(--muted)">{{ it.Reason }}</small></td>
+        <td class="num"><input v-if="ord.order.Status === 'Brouillon'" v-model.number="it.Qty" type="number" min="0" style="width:70px;text-align:right"><template v-else>{{ it.Qty }}</template></td>
+        <td class="num">{{ it.ReceivedQty || 0 }}</td><td class="num">{{ m(it.UnitCost) }}</td><td class="num">{{ m(it.Qty * it.UnitCost) }}</td>
+        <template v-if="receiving"><td class="num"><input v-model.number="it.rq" type="number" min="0" style="width:70px;text-align:right"></td><td><input v-model="it.lot" type="text" style="width:90px"></td><td><input v-model="it.exp" type="date" style="width:140px"></td><td class="num"><input v-model.number="it.rp" type="number" min="0" style="width:90px;text-align:right"></td></template>
+      </tr></tbody></table></div>
+    <div v-if="receiving" class="fGrid" style="margin-top:10px"><div class="field"><label>N° de facture / BL</label><input v-model="recv.invoiceNo" type="text"></div><div class="field"><label>Date</label><input v-model="recv.date" type="date"></div></div>
+    <template #footer>
+      <button class="btn ghost" @click="printOrder"><AppIcon name="print" :size="15" />Imprimer</button>
+      <button class="btn secondary wabtn" @click="sendWhatsApp"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
+      <button v-if="ord.order.Status === 'Brouillon'" class="btn secondary" @click="saveDraft">Enregistrer</button>
+      <button v-if="ord.order.Status === 'Brouillon'" class="btn primary" @click="setStatus('Envoyée')">Marquer envoyée</button>
+      <button v-if="['Envoyée', 'Reçue partiellement'].includes(ord.order.Status) && !receiving" class="btn primary" @click="startReceive">Réceptionner</button>
+      <button v-if="receiving" class="btn primary" @click="doReceive"><AppIcon name="check" :size="15" />Valider la réception</button>
+      <button v-if="['Brouillon', 'Envoyée', 'Reçue partiellement'].includes(ord.order.Status)" class="btn ghost" @click="setStatus(ord.order.Status === 'Reçue partiellement' ? 'Reçue' : 'Annulée')">{{ ord.order.Status === 'Reçue partiellement' ? 'Clore' : 'Annuler' }}</button>
+    </template>
+  </AppModal>
+</template>
+
+<script setup>
+import { ref, reactive, computed, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
+import PageHead from '../components/PageHead.vue';
+import AppIcon from '../components/AppIcon.vue';
+import AppModal from '../components/AppModal.vue';
+import DataTable from '../components/DataTable.vue';
+import { useSession } from '../stores/session.js';
+import { useUi } from '../stores/ui.js';
+import { api } from '../api.js';
+import { money, num, fmtNum, fmtDate, todayStr } from '../utils/format.js';
+import { exportObjects, readFirstSheet } from '../utils/excel.js';
+import { printHtml } from '../utils/print.js';
+import { whatsappLink } from '../utils/support.js';
+
+const TABS = { prep: 'Préparer une commande', orders: 'Bons de commande', import: 'Importer (CSV, Excel, PDF)', ai: 'Réglages IA' };
+const PRIO = { Rupture: 'warn', Urgent: 'warn', 'Sous le seuil': '', 'À prévoir': 'ok' };
+const ORD_CLS = { Brouillon: '', Envoyée: 'warn', 'Reçue partiellement': 'warn', Reçue: 'ok', Annulée: '' };
+const COLS = { code: 'code / CIP', name: 'désignation', qty: 'quantité', price: 'prix unitaire', lot: 'lot', expiry: 'péremption' };
+const session = useSession();
+const ui = useUi();
+const m = (v) => money(v, session.settings);
+const tab = ref('prep');
+const suppliers = ref([]);
+const aiCfg = ref({ enabled: false, configured: false, model: '' });
+const aiForm = reactive({ apiKey: '', model: '', enabled: true });
+const pp = reactive({ supplierId: '', coverDays: 30, leadDays: 3, budget: '', serviceLevel: 95 });
+const sg = ref(null);
+const aiRes = ref(null);
+const orders = ref(null);
+const ord = ref(null);
+const receiving = ref(false);
+const recv = reactive({ invoiceNo: '', date: todayStr() });
+const fileEl = ref(null);
+const dragOver = ref(false);
+const pv = ref(null);
+const showText = ref(false);
+const imp = reactive({ mode: 'reception', useAi: false, fileName: '', kind: '', rows: null, base64: '', mapping: {}, supplierId: '', invoiceNo: '', date: todayStr(), orderId: '', createMissing: false });
+const ordCols = [{ key: 'OrderID', label: 'Bon' }, { key: 'CreatedAt', label: 'Créé le', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' }, { key: 'Lines', label: 'Lignes', num: true }, { key: 'Total', label: 'Montant', num: true, format: (v) => m(v) }, { key: 'Status', label: 'Statut' }, { key: 'CreatedBy', label: 'Par' }];
+
+const chosen = computed(() => (sg.value ? sg.value.lines.filter((l) => l.on && num(l.qty) > 0) : []));
+const chosenTotal = computed(() => chosen.value.reduce((a, l) => a + num(l.qty) * num(l.unitCost), 0));
+const groups = computed(() => [...new Set(chosen.value.map((l) => (pp.supplierId || l.supplierId || '')))]);
+const unmatched = computed(() => (pv.value ? pv.value.lines.filter((l) => !l.skip && !l.productId).length : 0));
+const nameOf = (id) => ((sg.value.lines.find((l) => l.productId === id) || {}).name || id);
+const qtyOf = (id) => ((sg.value.lines.find((l) => l.productId === id) || {}).qty ?? '-');
+
+function go(k) { tab.value = k; if (k === 'orders' || k === 'import') loadOrders(); }
+function reloadTab() { if (tab.value === 'prep' && sg.value) suggest(); else go(tab.value); }
+async function loadOrders() { const r = await api.get('/supply/orders').catch(() => null); if (r) orders.value = r.rows; }
+
+/* ---- proposition ---- */
+async function suggest() {
+  const q = new URLSearchParams(Object.entries(pp).filter(([, v]) => v !== '' && v !== null)).toString();
+  const r = await ui.run('Calcul de la proposition...', () => api.get('/supply/suggest?' + q));
+  if (r) { r.lines.forEach((l) => { l.on = l.inBudget; }); sg.value = r; aiRes.value = null; }
+}
+async function review() {
+  const r = await ui.run('L\'IA relit la proposition...', () => api.post('/supply/ai-review', { params: sg.value.params, lines: sg.value.lines.filter((l) => l.on) }));
+  if (r) aiRes.value = r;
+}
+function applyAdj(a) { const l = sg.value.lines.find((x) => x.productId === a.productId); if (l) { l.qty = a.qty; l.on = a.qty > 0; l.aiNote = a.reason; } }
+async function createOrders() {
+  const byS = {};
+  chosen.value.forEach((l) => { const k = pp.supplierId || l.supplierId || ''; (byS[k] = byS[k] || []).push(l); });
+  const r = await ui.run('Création...', async () => {
+    const ids = [];
+    for (const [sid, items] of Object.entries(byS)) ids.push((await api.post('/supply/orders', { supplierId: sid, params: sg.value.params, aiSummary: aiRes.value ? aiRes.value.summary : '', items: items.map((l) => ({ productId: l.productId, qty: l.qty, factor: l.factor, unitCost: l.unitCost, reason: l.reason + (l.aiNote ? ' · IA : ' + l.aiNote : ''), priority: l.priority })) })).orderId);
+    return ids;
+  });
+  if (r) { ui.toast(r.length + ' bon(s) de commande créé(s) : ' + r.join(', ')); sg.value = null; go('orders'); if (r.length === 1) openOrder(r[0]); }
+}
+function exportSuggest() { exportObjects('Proposition_commande', ['Produit', 'Fournisseur', 'Priorité', 'Stock', 'Ventes par jour', 'Jours de stock', 'Quantité', 'Coût', 'Montant', 'Pourquoi'], chosen.value.map((l) => ({ Produit: l.name, Fournisseur: l.supplierName, Priorité: l.priority, Stock: l.stock, 'Ventes par jour': l.avgDaily, 'Jours de stock': l.daysLeft, Quantité: l.qty, Coût: l.unitCost, Montant: l.qty * l.unitCost, Pourquoi: l.reason }))); }
+
+/* ---- bons de commande ---- */
+async function openOrder(id) { const r = await ui.run('Chargement...', () => api.get('/supply/orders/' + encodeURIComponent(id))); if (r) { ord.value = r; receiving.value = false; } }
+async function saveDraft() {
+  const o = ord.value;
+  const ok = await ui.run('Enregistrement...', async () => { await api.post('/supply/orders', { orderId: o.order.OrderID, supplierId: o.order.SupplierID, aiSummary: o.order.AiSummary, notes: o.order.Notes, items: o.items.map((i) => ({ productId: i.ProductID, qty: i.Qty, factor: i.Factor, unitCost: i.UnitCost, reason: i.Reason, priority: i.Priority })) }); return true; });
+  if (ok) { ui.toast('Brouillon enregistré.'); openOrder(o.order.OrderID); loadOrders(); }
+}
+async function setStatus(status) {
+  if (status === 'Annulée' && !(await ui.confirm('Annuler', 'Annuler ce bon de commande ?', 'Annuler la commande', true))) return;
+  if (ord.value.order.Status === 'Brouillon' && status === 'Envoyée') await saveDraft();
+  const ok = await ui.run('Enregistrement...', async () => { await api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/status', { status }); return true; });
+  if (ok) { openOrder(ord.value.order.OrderID); loadOrders(); }
+}
+function startReceive() { ord.value.items.forEach((i) => { i.rq = Math.max(0, i.Qty - (i.ReceivedQty || 0)); i.rp = i.UnitCost; i.lot = ''; i.exp = ''; }); recv.invoiceNo = ''; recv.date = todayStr(); receiving.value = true; }
+async function doReceive() {
+  const lines = ord.value.items.filter((i) => num(i.rq) > 0).map((i) => ({ productId: i.ProductID, qty: num(i.rq), price: num(i.rp), factor: i.Factor, lot: i.lot, expiry: i.exp }));
+  if (!lines.length) { ui.toast('Saisissez au moins une quantité livrée.', true); return; }
+  const r = await ui.run('Réception...', () => api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/receive', { invoiceNo: recv.invoiceNo, date: recv.date, lines }));
+  if (r) { ui.toast('Réception ' + r.purchaseId + ' enregistrée : stock mis à jour.'); openOrder(ord.value.order.OrderID); loadOrders(); }
+}
+function orderText() {
+  const o = ord.value;
+  return [`Bon de commande ${o.order.OrderID} — ${session.settings.BusinessName}`, `Date : ${fmtDate(o.order.CreatedAt)}`, '', ...o.items.map((i) => `• ${i.ProductName}${i.ProductCode ? ' (' + i.ProductCode + ')' : ''} : ${i.Qty}`), '', `${o.items.length} ligne(s). Merci de confirmer la disponibilité et le délai.`].join('\n');
+}
+function sendWhatsApp() { const s = ord.value.supplier || {}; window.open(whatsappLink(s.WhatsApp || s.Mobile || '', orderText()), '_blank', 'noopener'); }
+function printOrder() {
+  const o = ord.value, s = session.settings, esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(o.order.OrderID)}</title><style>@page{size:A4;margin:14mm}body{font-family:Arial;font-size:12px}h1{color:#1B475D;margin:0}table{width:100%;border-collapse:collapse;margin-top:14px}th,td{border:1px solid #bbb;padding:6px;text-align:left}th{background:#EAF0EF}.n{text-align:right}</style></head><body>
+    <h1>BON DE COMMANDE ${esc(o.order.OrderID)}</h1><p><b>${esc(s.BusinessName)}</b><br>${esc(s.Address || '')} ${esc(s.Phone || '')}</p>
+    <p>Fournisseur : <b>${esc(o.order.SupplierName || '-')}</b><br>Date : ${esc(fmtDate(o.order.CreatedAt))}</p>
+    <table><thead><tr><th>Code</th><th>Désignation</th><th class="n">Quantité</th><th class="n">Prix unitaire</th><th class="n">Montant</th></tr></thead><tbody>
+    ${o.items.map((i) => `<tr><td>${esc(i.Barcode || i.ProductCode || '')}</td><td>${esc(i.ProductName)}</td><td class="n">${i.Qty}</td><td class="n">${esc(m(i.UnitCost))}</td><td class="n">${esc(m(i.Qty * i.UnitCost))}</td></tr>`).join('')}
+    <tr><td colspan="4" class="n"><b>Total estimé</b></td><td class="n"><b>${esc(m(o.items.reduce((a, i) => a + i.Qty * i.UnitCost, 0)))}</b></td></tr></tbody></table>
+    <p style="margin-top:40px">Signature et cachet</p></body></html>`);
+}
+
+/* ---- import ---- */
+function onDrop(e) { dragOver.value = false; readFile(e.dataTransfer.files[0]); }
+/** CSV : séparateur deviné (; , tabulation), guillemets gérés. */
+function parseCsv(text) {
+  const first = text.split(/\r?\n/)[0] || '';
+  const sep = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; continue; }
+    if (c === '"') q = true; else if (c === sep) { row.push(cell); cell = ''; } else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; } else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const head = (rows.shift() || []).map((h, i) => h.trim() || 'Colonne ' + (i + 1));
+  return rows.filter((r) => r.some((x) => String(x).trim())).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] || '').trim()])));
+}
+async function readFile(file) {
+  if (!file) return;
+  fileEl.value.value = '';
+  if (file.size > 15 * 1024 * 1024) { ui.toast('Fichier trop lourd (15 Mo au plus).', true); return; }
+  imp.fileName = file.name; imp.mapping = {}; imp.base64 = ''; imp.rows = null;
+  const ext = file.name.toLowerCase().split('.').pop();
+  if (ext === 'pdf') {
+    imp.kind = 'pdf';
+    imp.base64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(file); });
+  } else {
+    imp.kind = 'csv';
+    if (ext === 'csv' || ext === 'txt') { const buf = await file.arrayBuffer(); let txt = new TextDecoder('utf-8').decode(buf); if (txt.includes('�')) txt = new TextDecoder('windows-1252').decode(buf); imp.rows = parseCsv(txt.replace(/^﻿/, '')); }
+    else imp.rows = await readFirstSheet(file);
+  }
+  preview();
+}
+async function preview() {
+  const body = imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi } : { kind: 'csv', rows: imp.rows, mapping: imp.mapping };
+  const r = await ui.run(imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
+  if (!r) return;
+  pv.value = r; showText.value = false;
+  if (r.mapping && Object.keys(r.mapping).length) imp.mapping = { ...r.mapping };
+  if (r.head.supplierId) imp.supplierId = r.head.supplierId;
+  if (r.head.invoiceNo) imp.invoiceNo = r.head.invoiceNo;
+  if (r.head.date) imp.date = r.head.date;
+  if (!suppliers.value.length) loadSuppliers();
+}
+function onPick(l) { const s = l.suggestions.find((x) => x.productId === l.productId); if (s) l.productName = s.name; }
+async function searchProduct(l) {
+  const q = await ui.prompt('Chercher un produit', 'Nom, DCI ou code', l.name);
+  if (!q) return;
+  const r = await api.post('/supply/match', { lines: [{ name: q, code: /^\d{7,14}$/.test(q.trim()) ? q.trim() : '', qty: 1 }] }).catch(() => null);
+  if (!r || !r.lines[0]) return;
+  const x = r.lines[0];
+  l.suggestions = [...(x.productId && !x.suggestions.some((s) => s.productId === x.productId) ? [{ productId: x.productId, name: x.productName, score: x.score }] : []), ...x.suggestions];
+  if (l.suggestions.length) { l.productId = l.suggestions[0].productId; l.productName = l.suggestions[0].name; } else ui.toast('Aucun produit trouvé.', true);
+}
+async function confirm() {
+  const lines = pv.value.lines.filter((l) => !l.skip);
+  if (imp.mode === 'reception' && !imp.supplierId) { ui.toast('Choisissez le fournisseur.', true); return; }
+  const missing = lines.filter((l) => !l.productId).length;
+  if (missing && !imp.createMissing) { ui.toast(missing + ' ligne(s) sans produit : choisissez la fiche, décochez la ligne ou cochez « Créer les fiches ».', true); return; }
+  const msg = imp.mode === 'count' ? `Le stock de <b>${lines.length}</b> produit(s) sera mis à la quantité du fichier (écarts tracés).` : `Entrée en stock de <b>${lines.length}</b> ligne(s) pour <b>${m(lines.reduce((a, l) => a + num(l.qty) * num(l.price), 0))}</b>.`;
+  if (!(await ui.confirm('Valider l\'import', msg, 'Valider'))) return;
+  const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, createMissing: imp.createMissing, fileName: imp.fileName, reference: imp.fileName, lines }));
+  if (r) { ui.toast(r.mode === 'count' ? `Stock mis à jour : ${r.changed} produit(s) modifié(s).` : `Entrée ${r.purchaseId} enregistrée${r.created ? ', ' + r.created + ' fiche(s) créée(s)' : ''}.`); pv.value = null; }
+}
+
+/* ---- IA ---- */
+async function loadAi() { const r = await api.get('/supply/ai-config').catch(() => null); if (r) { aiCfg.value = r; aiForm.model = r.model; aiForm.enabled = r.enabled || !r.configured; } }
+async function saveAi(clear) {
+  const r = await ui.run('Enregistrement...', () => api.post('/supply/ai-config', clear === true ? { clearKey: true } : { apiKey: aiForm.apiKey, model: aiForm.model, enabled: aiForm.enabled }));
+  if (r) { aiForm.apiKey = ''; aiCfg.value = r; ui.toast('Réglages IA enregistrés.'); }
+}
+async function loadSuppliers() { suppliers.value = ((await api.get('/modules/suppliers').catch(() => ({ rows: [] }))).rows || []).filter((s) => s.Status !== 'Inactive'); }
+const route = useRoute();
+onMounted(() => { loadSuppliers(); loadAi(); if (TABS[route.query.tab]) go(route.query.tab); });
+</script>
+
+<style scoped>
+.tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+.tabs button { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 10px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
+.tabs button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.aiHead { display: flex; gap: 12px; align-items: flex-start; }
+.aiHead small { display: block; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+.aiIc { width: 40px; height: 40px; border-radius: 12px; background: linear-gradient(135deg, #8EBD9D, #FAD564); color: #14262E; display: flex; align-items: center; justify-content: center; flex: none; }
+.aiCard { border-color: var(--brand); }
+.aiBtn :deep(.ic), .wabtn :deep(.ic) { color: #25D366; }
+.drop { border: 2px dashed var(--line2); border-radius: 14px; padding: 26px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+.drop:hover, .drop.over { border-color: var(--brand); background: var(--softer); }
+.drop small { color: var(--muted); max-width: 560px; }
+.warnSel { border-color: var(--warn-ink); }
+.linkBtn { border: none; background: none; color: var(--brand); cursor: pointer; font-size: 12px; padding: 2px 0; text-decoration: underline; }
+.pdfText { max-height: 300px; overflow: auto; background: var(--softer); padding: 10px; border-radius: 10px; font-size: 11.5px; white-space: pre-wrap; margin-top: 10px; }
+</style>

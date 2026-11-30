@@ -1,0 +1,177 @@
+// Fournisseurs et achats. Un « achat » du template = un bon de livraison (BL) validé côté Java (entrée en stock),
+// et sa facture fournisseur (finance) pour le suivi des paiements.
+import { route } from '../registry.js';
+import { java } from '../http.js';
+import { dt, day, alias } from '../mappers.js';
+import { knownProducts } from './pos.js';
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+/* ------------------------------------------------------------------ fournisseurs */
+export function supplierFromJava(s) {
+  return {
+    SupplierID: s.id, SupplierCode: s.code, SupplierName: s.name, ContactPerson: '', Mobile: s.phone || '', WhatsApp: s.phone || '',
+    Email: s.email || '', Address: s.address || '', PaymentTerms: s.paymentTermsDays ? s.paymentTermsDays + ' jours' : '',
+    PaymentTermsDays: s.paymentTermsDays, LeadTimeDays: s.leadTimeDays, CustomerAccount: s.customerAccount || '', ExtranetURL: s.extranetUrl || '',
+    MinOrderAmount: s.minOrderAmount, Status: s.active ? 'Active' : 'Inactive', Notes: s.notes || '', GlobalSupplierID: s.globalSupplierId || ''
+  };
+}
+function supplierToJava(rec, e = {}) {
+  const name = String(rec.SupplierName ?? e.name ?? '').trim();
+  const terms = parseInt(String(rec.PaymentTerms ?? '').replace(/\D/g, ''), 10);
+  return {
+    code: rec.SupplierCode || e.code || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 30) || 'FOURNISSEUR',
+    name, globalSupplierId: e.globalSupplierId || null, customerAccount: rec.CustomerAccount ?? e.customerAccount ?? null,
+    extranetUrl: rec.ExtranetURL ?? e.extranetUrl ?? null, phone: rec.Mobile || rec.WhatsApp || e.phone || null,
+    email: (rec.Email ?? e.email) || null, address: rec.Address ?? e.address ?? null, leadTimeDays: e.leadTimeDays ?? null,
+    paymentTermsDays: Number.isFinite(terms) ? terms : (e.paymentTermsDays ?? null), minOrderAmount: e.minOrderAmount ?? null,
+    active: rec.Status !== undefined ? rec.Status !== 'Inactive' : e.active !== false,
+    notes: [rec.ContactPerson ? 'Contact : ' + rec.ContactPerson : '', rec.Notes ?? e.notes ?? ''].filter(Boolean).join(' — ') || null
+  };
+}
+const list = (r) => (Array.isArray(r) ? r : (r && r.content) || []);
+export const allSuppliers = async () => list(await java.get('/purchasing/suppliers'));
+
+route('GET', '/modules/suppliers', async () => ({ rows: (await allSuppliers()).map(supplierFromJava) }));
+route('POST', '/modules/suppliers', async ({ body }) => {
+  const e = body.SupplierID ? await java.get('/purchasing/suppliers/' + body.SupplierID) : {};
+  const s = body.SupplierID ? await java.put('/purchasing/suppliers/' + body.SupplierID, supplierToJava(body, e)) : await java.post('/purchasing/suppliers', supplierToJava(body));
+  return { id: s.id, mode: body.SupplierID ? 'updated' : 'created' };
+});
+route('DELETE', '/modules/suppliers/:id', async ({ params }) => {
+  const e = await java.get('/purchasing/suppliers/' + params.id);
+  await java.put('/purchasing/suppliers/' + params.id, supplierToJava({ Status: 'Inactive' }, e));
+  return { message: 'Fournisseur désactivé (son historique est conservé).' };
+});
+
+/* ------------------------------------------------------------------ achats (BL) */
+const PAY = { Virement: 'TRANSFER', 'Chèque': 'CHEQUE', Wave: 'WAVE', 'Orange Money': 'ORANGE_MONEY', 'Free Money': 'FREE_MONEY', 'Espèces (coffre)': 'CASH', 'Espèces (tiroir de caisse)': 'CASH', 'Espèces': 'CASH' };
+const PAY_FR = { TRANSFER: 'Virement', CHEQUE: 'Chèque', WAVE: 'Wave', ORANGE_MONEY: 'Orange Money', FREE_MONEY: 'Free Money', CASH: 'Espèces' };
+const STATE = { UNPAID: 'Unpaid', PARTIAL: 'Partial', PAID: 'Paid', CANCELLED: 'Cancelled' };
+
+async function invoicesByDelivery() {
+  const invs = await java.all('/finance/supplier-invoices', {}, 100, 10).catch(() => []);
+  const map = {};
+  invs.forEach((i) => (i.deliveryIds || []).forEach((d) => { map[d] = i; }));
+  return { invs, map };
+}
+
+function purchaseRow(d, inv) {
+  const paid = inv ? inv.paidAmount : 0;
+  return {
+    PurchaseID: alias(d.number, d.id), PurchaseUUID: d.id, PurchaseNo: d.number, Date: day(d.deliveredOn) || dt(d.validatedAt).slice(0, 10), SupplierID: d.supplierId, SupplierName: d.supplierName,
+    InvoiceNo: (inv && inv.supplierInvoiceNumber) || d.supplierReference || '', Subtotal: d.totalHt, TaxAmount: d.totalVat, Total: d.totalTtc,
+    PaidAmount: paid, PaymentStatus: inv ? (STATE[inv.status] || inv.status) : 'Unpaid', InvoiceID: inv ? inv.id : '',
+    Status: d.status === 'VALIDATED' ? 'Received' : d.status === 'DRAFT' ? 'Draft' : 'Cancelled', Notes: d.notes || '', CreatedBy: d.validatedBy || '', CreatedAt: dt(d.validatedAt)
+  };
+}
+
+route('GET', '/modules/purchases', async () => {
+  const [dels, { map }] = await Promise.all([java.all('/purchasing/deliveries', { status: 'VALIDATED' }, 100, 10), invoicesByDelivery()]);
+  return { rows: dels.map((d) => purchaseRow(d, map[d.id])) };
+});
+
+/** Achat saisi à la main : BL créé avec ses lignes, validé (entrée en stock), puis facture et paiement éventuel. */
+route('POST', '/purchases', async ({ body }) => {
+  const items = body.items || [];
+  if (!items.length) throw new Error('Ajoutez au moins une ligne.');
+  const lines = items.map((it) => {
+    const p = knownProducts()[it.productId] || {};
+    const f = Number(it.conversionFactor) || 1;
+    return {
+      productId: it.productId, rawLabel: p.ProductName || null, quantity: Math.round(Number(it.qty) * f), freeQuantity: 0,
+      lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0
+    };
+  });
+  let d = await java.post('/purchasing/deliveries', { supplierId: body.supplierId, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(), notes: body.notes || null, lines });
+  d = await java.post('/purchasing/deliveries/' + d.id + '/validate', { allowMissingExpiry: false });
+  const paid = Math.round(Number(body.paidAmount) || 0);
+  if (body.invoiceNo || paid > 0) {
+    const inv = await java.post('/finance/supplier-invoices', {
+      supplierId: body.supplierId, supplierInvoiceNumber: body.invoiceNo || d.number, invoiceDate: body.date || today(),
+      totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false, notes: body.notes || null
+    });
+    if (paid > 0) await java.post('/finance/supplier-invoices/' + inv.id + '/payments', { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null });
+  }
+  return { purchaseId: d.number };
+});
+
+route('GET', '/purchases/:id', async ({ params }) => {
+  const [d, { map }] = await Promise.all([java.get('/purchasing/deliveries/' + params.id), invoicesByDelivery()]);
+  return {
+    purchase: purchaseRow(d, map[d.id]),
+    items: (d.lines || []).filter((l) => !l.ignored).map((l) => ({
+      PurchaseItemID: l.id, ProductID: l.productId, ProductName: l.productName || l.rawLabel, Qty: l.quantity, PurchaseUnit: '', ConversionFactor: 1,
+      StockQty: l.quantity + (l.freeQuantity || 0), Rate: l.unitPrice, TaxRate: Number(l.vatRate) || 0, LineTotal: l.quantity * l.unitPrice, BatchNo: l.lotNumber || '', ExpiryDate: day(l.expiryDate)
+    }))
+  };
+});
+
+async function invoiceFor(purchaseId) {
+  const { map } = await invoicesByDelivery();
+  if (map[purchaseId]) return map[purchaseId];
+  const d = await java.get('/purchasing/deliveries/' + purchaseId);
+  return java.post('/finance/supplier-invoices', { supplierId: d.supplierId, supplierInvoiceNumber: d.supplierReference || d.number, invoiceDate: day(d.deliveredOn) || today(), totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false });
+}
+
+route('POST', '/purchases/:id/pay', async ({ params, body }) => {
+  const inv = await invoiceFor(params.id);
+  await java.post('/finance/supplier-invoices/' + inv.id + '/payments', { paymentDate: body.date || today(), amount: Math.round(Number(body.amount)), method: PAY[body.mode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.reference || null });
+  return {};
+});
+
+/* -------------------------------------------------------------- factures fournisseurs */
+function invoiceRow(i) {
+  const due = day(i.dueDate);
+  const late = i.remaining > 0 && due && due < today();
+  return {
+    PurchaseID: alias(i.number, i.id), InvoiceID: i.id, InvoiceNo: i.supplierInvoiceNumber, Date: day(i.invoiceDate), SupplierID: i.supplierId, SupplierName: i.supplierName,
+    Total: i.totalTtc, TaxAmount: i.totalVat, PaidAmount: i.paidAmount, Rest: i.remaining, Due: due, PaymentStatus: STATE[i.status] || i.status,
+    State: i.status === 'PAID' ? 'Payée' : late ? 'En retard' : i.status === 'PARTIAL' ? 'Partiellement payée' : 'À payer',
+    DaysLate: late ? Math.round((Date.parse(today()) - Date.parse(due)) / 86400000) : 0, Origin: i.openingBalance ? 'Reprise' : 'Facture'
+  };
+}
+route('GET', '/purchases/invoices', async ({ query }) => {
+  const rows = (await java.all('/finance/supplier-invoices', {}, 100, 10)).filter((i) => i.status !== 'CANCELLED').map(invoiceRow);
+  const f = query.filter || 'due';
+  const shown = rows.filter((r) => f === 'all' || (f === 'paid' ? r.PaymentStatus === 'Paid' : f === 'late' ? r.State === 'En retard' : r.Rest > 0));
+  const open = rows.filter((r) => r.Rest > 0);
+  return { rows: shown, totals: { due: open.reduce((a, r) => a + r.Rest, 0), late: open.filter((r) => r.State === 'En retard').reduce((a, r) => a + r.Rest, 0), within: open.filter((r) => r.State !== 'En retard').reduce((a, r) => a + r.Rest, 0) } };
+});
+
+route('POST', '/purchases/invoices', async ({ body }) => {
+  const total = Math.round(Number(body.total) || 0);
+  const vat = Math.round(Number(body.vatAmount) || 0);
+  await java.post('/finance/supplier-invoices', { supplierId: body.supplierId, supplierInvoiceNumber: body.invoiceNo, invoiceDate: body.date || today(), dueDate: body.due || null, totalHt: total - vat, totalVat: vat, autoMatchDeliveries: true, notes: body.notes || null });
+  return {};
+});
+
+route('GET', '/purchases/:id/detail', async ({ params }) => {
+  let i;
+  try { i = await java.get('/finance/supplier-invoices/' + params.id); } catch (e) { i = await invoiceFor(params.id); }
+  return {
+    purchase: invoiceRow(i),
+    payments: (i.payments || []).map((p) => ({ PayID: p.id, Date: day(p.paymentDate), Amount: p.amount, Mode: PAY_FR[p.method] || p.method, Reference: p.reference || '', AccountName: '', Note: '', Cancelled: 'NO', CancelReason: '' }))
+  };
+});
+
+route('GET', '/suppliers/:id/ledger', async ({ params }) => {
+  const [s, invs, dels] = await Promise.all([
+    java.get('/purchasing/suppliers/' + params.id),
+    java.all('/finance/supplier-invoices', { supplierId: params.id }, 100, 5).catch(() => []),
+    java.all('/purchasing/deliveries', { supplierId: params.id, status: 'VALIDATED' }, 100, 5).catch(() => [])
+  ]);
+  const rows = [];
+  invs.forEach((i) => {
+    rows.push({ Date: day(i.invoiceDate), Kind: 'Facture', Ref: i.supplierInvoiceNumber, Debit: i.totalTtc, Credit: 0 });
+    (i.payments || []).forEach((p) => rows.push({ Date: day(p.paymentDate), Kind: 'Paiement ' + (PAY_FR[p.method] || p.method), Ref: p.reference || i.supplierInvoiceNumber, Debit: 0, Credit: p.amount }));
+  });
+  rows.sort((a, b) => a.Date.localeCompare(b.Date));
+  let bal = 0;
+  rows.forEach((r) => { bal += r.Debit - r.Credit; r.Balance = bal; });
+  const byDel = {};
+  invs.forEach((i) => (i.deliveryIds || []).forEach((d) => { byDel[d] = i; }));
+  const total = invs.reduce((a, i) => a + i.totalTtc, 0);
+  const paid = invs.reduce((a, i) => a + i.paidAmount, 0);
+  return { supplier: supplierFromJava(s), rows, balance: bal, totals: { total, paid, balance: total - paid }, purchases: dels.map((d) => purchaseRow(d, byDel[d.id])) };
+});

@@ -47,6 +47,12 @@ public class ProductMergeService {
             "sale_lines", "purchase_order_lines", "delivery_lines", "supplier_return_lines", "demand_items",
             "inventory_counts", "inventory_results");
 
+    /**
+     * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
+     * l'article délivré tel qu'il était ; la fiche fusionnée reste en base, désactivée).
+     */
+    public static final List<String> HISTORICAL_TABLES = List.of("rx_register_entries");
+
     static final int MAX_SOURCES = 20;
 
     public record MergeRequest(@NotEmpty @Size(max = MAX_SOURCES) List<UUID> sourceIds,

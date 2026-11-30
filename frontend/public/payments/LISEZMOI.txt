@@ -1,0 +1,11 @@
+Logos des modes de paiement (facultatif)
+=======================================
+La caisse affiche une icône simple pour chaque mode de paiement.
+Pour afficher le logo officiel que votre opérateur vous a fourni (kit marchand Wave, Orange Money, carte...),
+déposez ici une image PNG carrée nommée d'après le mode :
+
+  especes.png        wave.png          orange-money.png    free-money.png
+  carte-bancaire.png avoir-client.png  credit-client.png   virement.png
+
+Le nom = le mode en minuscules, sans accents, espaces remplacés par des tirets.
+Sans fichier, l'icône simple reste affichée.

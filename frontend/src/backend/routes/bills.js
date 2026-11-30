@@ -1,0 +1,59 @@
+// Factures : liste par période, détail, annulation, remboursement (retour d'articles -> avoir).
+import { route } from '../registry.js';
+import { java } from '../http.js';
+import { saleFromJava, payMethod } from '../mappers.js';
+import { knownProducts } from './pos.js';
+
+const startOf = (d) => new Date(d + 'T00:00:00').toISOString();
+const endOf = (d) => new Date(d + 'T23:59:59.999').toISOString();
+const STATUS = { Completed: 'COMPLETED', Void: 'VOIDED', Voided: 'VOIDED', 'Partial Refund': 'COMPLETED', Refunded: 'COMPLETED' };
+
+route('GET', '/modules/bills', async ({ query }) => {
+  const q = { kind: 'SALE' };
+  if (query.fromDate) q.from = startOf(query.fromDate);
+  if (query.toDate) q.to = endOf(query.toDate);
+  if (query.status && STATUS[query.status]) q.status = STATUS[query.status];
+  const pages = Math.ceil(Math.min(Number(query.limit) || 2000, 5000) / 100);
+  const sales = await java.all('/sales', q, 100, pages);
+  let rows = sales.filter((s) => s.status !== 'HELD' && s.status !== 'QUOTE').map((s) => ({ ...saleFromJava(s, knownProducts()).bill, SelfCashed: 'NO' }));
+  if (query.status) rows = rows.filter((r) => r.Status === query.status);
+  return { rows };
+});
+
+route('GET', '/bills/:id', async ({ params }) => saleFromJava(await java.get('/sales/' + params.id), knownProducts()));
+
+route('POST', '/bills/:id/void', async ({ params, body }) => {
+  await java.post('/sales/' + params.id + '/void', { reason: String(body.reason || '').trim() || 'Annulation', approvalToken: body.approvalToken || null });
+  return {};
+});
+
+/**
+ * Remboursement : le serveur v2 rembourse des articles (avoir), pas un montant libre. Sans montant, tout ce qui reste
+ * est retourné ; avec un montant, les lignes sont retournées dans l'ordre de la facture jusqu'à l'atteindre exactement.
+ */
+route('POST', '/bills/:id/refund', async ({ params, body }) => {
+  const s = await java.get('/sales/' + params.id);
+  const avail = (s.lines || []).map((l) => ({ l, left: l.quantity - (l.returnedQty || 0), unit: l.quantity ? l.lineTotal / l.quantity : 0 })).filter((x) => x.left > 0);
+  if (!avail.length) throw new Error('Tous les articles de cette facture ont déjà été remboursés.');
+  let lines;
+  const wanted = Number(body.amount);
+  if (!wanted) {
+    lines = avail.map((x) => ({ saleLineId: x.l.id, quantity: x.left }));
+  } else {
+    let rest = wanted;
+    lines = [];
+    for (const x of avail) {
+      if (rest <= 0) break;
+      const q = Math.min(x.left, Math.floor((rest + 0.5) / x.unit));
+      if (q > 0) { lines.push({ saleLineId: x.l.id, quantity: q }); rest -= q * x.unit; }
+    }
+    if (!lines.length || Math.abs(rest) > 1) {
+      const options = avail.map((x) => x.l.label + ' : ' + Math.round(x.unit).toLocaleString('fr-FR') + ' F l\'unité').join(' ; ');
+      throw new Error('Sur IGS Pharma v2, on rembourse des articles entiers : le montant doit correspondre à des articles de la facture (' + options + '). Laissez le montant vide pour tout rembourser.');
+    }
+  }
+  const cash = (s.payments || []).find((p) => p.method !== 'CREDIT' && p.method !== 'THIRD_PARTY');
+  const refundMethod = body.keepAsCredit ? 'CUSTOMER_CREDIT' : (cash ? cash.method : payMethod('Espèces'));
+  const cn = await java.post('/sales/' + params.id + '/returns', { lines, reason: String(body.reason || 'Produit retourné'), refundMethod, restock: body.restock !== false, approvalToken: body.approvalToken || null });
+  return { creditNote: { number: cn.number, total: cn.total } };
+});

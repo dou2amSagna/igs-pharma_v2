@@ -1,0 +1,64 @@
+import { createRouter, createWebHistory } from 'vue-router';
+import { useSession } from './stores/session.js';
+import { useUi } from './stores/ui.js';
+import { configureApi, configureOffline } from './api.js';
+import { useOffline } from './stores/offline.js';
+import AppLayout from './layouts/AppLayout.vue';
+import LoginView from './views/LoginView.vue';
+import { NAV, homeFor } from './nav.js';
+
+export { NAV, homeFor };
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
+    // console IGS (développeurs) : créer et suivre les pharmacies, migrations, assistance, supervision — comptes séparés
+    { path: '/console', name: 'console', component: () => import('./views/ConsoleView.vue'), meta: { public: true } },
+    // page ouverte sur le téléphone après avoir scanné le QR code de la caisse (sans connexion)
+    { path: '/scan', name: 'scan', component: () => import('./views/ScanView.vue'), meta: { public: true } },
+    // téléphone d'un compteur d'inventaire (QR code commun de l'équipe, sans compte)
+    { path: '/inventaire', name: 'inventaire', component: () => import('./views/InventoryPhoneView.vue'), meta: { public: true } },
+    {
+      path: '/',
+      component: AppLayout,
+      children: [
+        { path: '', redirect: () => homeFor(useSession()) },
+        ...NAV.filter((n) => n.path).map((n) => ({ path: n.path, component: n.component, meta: { module: n.module, option: n.option, title: n.label } }))
+      ]
+    },
+    { path: '/:pathMatch(.*)*', redirect: '/' }
+  ]
+});
+
+router.beforeEach((to) => {
+  const session = useSession();
+  if (to.meta.public) return session.loggedIn && to.name === 'login' ? homeFor(session) : true;
+  if (!session.loggedIn) return { name: 'login' };
+  // pendant une coupure, seules la caisse et l'aide fonctionnent ; le reste attend le retour du réseau
+  const off = useOffline();
+  if (!off.online && to.meta.module && !['pos', 'help'].includes(to.meta.module) && session.has('pos')) {
+    useUi().toast('« ' + (to.meta.title || 'Cette page') + ' » attend le retour du réseau.', true);
+    return '/pos';
+  }
+  if (to.meta.module && !session.sees({ module: to.meta.module, option: to.meta.option })) {
+    useUi().toast('Vous n\'avez pas accès à ce module.', true);
+    return homeFor(session);
+  }
+  return true;
+});
+
+configureApi({
+  getToken: () => useSession().token,
+  setToken: (t) => useSession().setToken(t),
+  unauthorized: () => { useSession().clear(); router.push('/login'); }
+});
+
+configureOffline({
+  active: () => useOffline().active,
+  available: () => useOffline().available,
+  handle: (method, url, body) => useOffline().handle(method, url, body),
+  down: () => { const o = useOffline(); if (o.online) o.goOffline(); }
+});
+
+export default router;

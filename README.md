@@ -106,6 +106,19 @@ Le scénario de la phase 1 vérifie le stock initial de la démo : lancez-le sur
 démonstration `2468` du titulaire pour les validations. Le scénario de la phase 3 est rejouable et s'appuie sur
 l'IPM de démonstration.
 
+## Front (Vue 3)
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:5173, /api redirigé vers l'API Java (VITE_BACKEND, défaut http://localhost:8094)
+npm run build      # frontend/dist
+```
+
+Connexion : identifiant pharmacie (ex. `PH-DEMO`), identifiant et mot de passe. Les écrans gardent le format
+d'appel de la maquette ; `src/backend/routes/*` les traduit vers l'API Java. Une fonction non encore disponible
+affiche « Cette fonction n'est pas encore disponible sur le serveur IGS Pharma v2 ».
+
 ## Organisation
 
 ```
@@ -120,7 +133,9 @@ igs-pharma_v2/
 │     reference/           référentiel global (catalogue, catégories, fournisseurs, listes, propositions)
 │     catalog/ stock/ inventory/ importexport/
 │     demo/                données de démonstration
-├─ deploy/postgres/        création des rôles PostgreSQL (propriétaire / applicatif)
+├─ frontend/               Vue 3 + Vite + Pinia (application de la pharmacie, PWA)
+│  └─ src/backend/         traduction des appels des écrans vers l'API Java (/api/v1)
+├─ deploy/                 images postgres (rôles) et SeaweedFS (clés S3)
 ├─ docs/                   architecture, déploiement Coolify, décisions (ADR)
 ├─ scripts/                tests de bout en bout
 ├─ docker-compose.yml      environnement complet (local et Coolify)

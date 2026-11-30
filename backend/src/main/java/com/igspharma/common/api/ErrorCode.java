@@ -70,6 +70,7 @@ public enum ErrorCode {
     APPROVAL_REQUIRED(HttpStatus.FORBIDDEN, "Validation d'un responsable requise"),
     APPROVAL_INVALID(HttpStatus.FORBIDDEN, "Validation du responsable invalide ou expirée"),
     PRESCRIPTION_REQUIRED(HttpStatus.BAD_REQUEST, "Vérification de l'ordonnance obligatoire"),
+    RX_REGISTER_INCOMPLETE(HttpStatus.BAD_REQUEST, "Ordonnancier : nom du patient et prescripteur obligatoires pour un stupéfiant"),
     CREDIT_LIMIT(HttpStatus.FORBIDDEN, "Plafond de crédit dépassé"),
     CUSTOMER_REQUIRED(HttpStatus.BAD_REQUEST, "Client obligatoire pour une vente à crédit"),
     SALE_STATE(HttpStatus.CONFLICT, "Opération impossible dans l'état actuel de la vente"),

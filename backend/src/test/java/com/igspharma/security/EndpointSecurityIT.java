@@ -1,5 +1,6 @@
 package com.igspharma.security;
 
+import com.igspharma.hr.web.MyHrController;
 import com.igspharma.iam.auth.AuthController;
 import com.igspharma.media.MediaController;
 import com.igspharma.notification.NotificationController;
@@ -59,10 +60,11 @@ class EndpointSecurityIT extends IntegrationTest {
 
     /** Espace personnel : tout utilisateur connecté, données filtrées sur lui-même ou par RLS. */
     static final Set<Class<?>> SELF_SERVICE = Set.of(AuthController.class, NotificationController.class,
-            MediaController.class);
+            MediaController.class, MyHrController.class);
 
     /** Données communes à tout utilisateur connecté de la pharmacie (listes, identité visuelle, coupures). */
     static final Set<String> COMMON_READS = Set.of("GET /api/v1/catalog/reference-values", "GET /api/v1/settings/branding",
+            "GET /api/v1/duties", "GET /api/v1/duties/upcoming",
             "GET /api/v1/settings/cash-denominations", "GET /api/v1/settings/pharmacy");
 
     private static final Pattern AUTHORITY = Pattern.compile("'((?:PERM|PLATFORM)_[A-Za-z_:]+)'");
