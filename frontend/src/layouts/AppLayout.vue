@@ -18,10 +18,10 @@
         <button v-if="session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
           <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
         </button>
-        <button v-if="session.has('pos')" class="tbBtn" title="Caisse (F2)" @click="$router.push('/pos')"><AppIcon name="pos" /></button>
+        <button v-if="session.has('pos')" class="tbBtn tbHideSm" title="Caisse (F2)" @click="$router.push('/pos')"><AppIcon name="pos" /></button>
         <button v-if="session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
-        <button class="tbBtn" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
-        <button class="tbBtn" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
+        <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
+        <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
         <button class="userChip" title="Se déconnecter" @click="signOut">
           <span class="avatar"><img v-if="session.user.avatar" :src="assetUrl(session.user.avatar)" alt=""><template v-else>{{ initial }}</template></span>
           <span class="uTxt"><span class="un">{{ session.user.name || session.user.username }}</span><br><span class="ur">{{ roleLabel(session.user.role) }}</span></span>

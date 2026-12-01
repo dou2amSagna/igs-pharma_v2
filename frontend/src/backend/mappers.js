@@ -17,8 +17,9 @@ export const day = (v) => (v ? String(v).slice(0, 10) : '');
 
 /* ------------------------------------------------------------------ produits */
 
-// Tableaux de l'officine (A = liste I, C = liste II, B = stupéfiants) <-> listes du template
-const SCHEDULE_TO_LIST = { A: 'I', C: 'II', B: 'Stupéfiant', ST: 'Stupéfiant', NONE: '' };
+// Tableaux de l'officine (A = liste I, C = liste II, B = stupéfiants) <-> listes du template.
+// ST = « sans tableau » (code 4 d'IGS v1) : vente libre, comme NONE.
+const SCHEDULE_TO_LIST = { A: 'I', C: 'II', B: 'Stupéfiant', ST: '', NONE: '' };
 const LIST_TO_SCHEDULE = { I: 'A', II: 'C', 'Stupéfiant': 'B', '': 'NONE' };
 const CODE_TYPES = { EAN: 'Barcode', CIP: 'ProductCode' };
 
@@ -114,7 +115,7 @@ export function productToJava(rec, existing = null, categoriesByName = {}) {
     laboratory: pick(rec.Brand, e.laboratory) || null,
     categoryId: cat ? cat.id : (rec.CategoryID || e.categoryId || null),
     shelfId: rec.ShelfID || e.shelfId || null,
-    drugSchedule: rec.DrugList !== undefined ? (LIST_TO_SCHEDULE[rec.DrugList] || 'NONE') : (e.drugSchedule || 'NONE'),
+    drugSchedule: rec.DrugList !== undefined ? (rec.DrugList === '' && e.drugSchedule === 'ST' ? 'ST' : (LIST_TO_SCHEDULE[rec.DrugList] || 'NONE')) : (e.drugSchedule || 'NONE'),
     rubric: pick(rec.SubCategory, e.rubric) || null,
     socialList: rec.Reimbursable !== undefined ? isYes(rec.Reimbursable) : e.socialList,
     rxRequired: rec.PrescriptionRequired !== undefined ? isYes(rec.PrescriptionRequired) : !!e.rxRequired,

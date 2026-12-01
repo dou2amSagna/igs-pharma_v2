@@ -247,7 +247,8 @@ const visible = computed(() => {
     // recherche mot par mot, dans n'importe quel ordre (« aclav 1g » trouve « ACLAV SACHET 1G/125MG »)
     const hay = ['ProductName', 'ProductCode', 'Barcode', 'Category', 'Brand', 'SubCategory', 'SizeVolume'].map((f) => String(p[f] || '').toLowerCase()).join(' ');
     return q.split(/\s+/).every((w) => hay.includes(w));
-  });
+  // articles en stock d'abord : le catalogue de base compte des milliers d'articles jamais reçus
+  }).sort((a, b) => (num(b.CurrentStock) > 0) - (num(a.CurrentStock) > 0));
 });
 const shownProducts = computed(() => visible.value.slice(0, limit.value));
 const taxLabel = computed(() => {

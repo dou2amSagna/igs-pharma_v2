@@ -22,6 +22,10 @@ ENV VITE_API_URL=$VITE_API_URL VITE_SUPPORT_NAME=$VITE_SUPPORT_NAME VITE_SUPPORT
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
+# correctifs de sécurité des paquets système (OpenSSL, brotli…) publiés après l'image de base
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080

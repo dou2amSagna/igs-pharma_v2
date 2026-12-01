@@ -39,6 +39,7 @@
       </header>
       <main class="cxMain">
         <CPharmacies v-if="tab === 'pharmacies'" :key="'ph' + nonce" :open="openCode" @changed="refreshBadges" />
+        <CProfiles v-else-if="tab === 'profils'" :me="dev" />
         <CStats v-else-if="tab === 'stats'" />
         <CFinances v-else-if="tab === 'finances'" />
         <CSupport v-else-if="tab === 'support'" @changed="refreshBadges" @open="openPharmacy" />
@@ -60,6 +61,7 @@ import AppIcon from '../components/AppIcon.vue';
 import { capi, consoleToken, onConsoleExpired } from '../utils/consoleApi.js';
 import CPharmacies from './console/CPharmacies.vue';
 import CStats from './console/CStats.vue';
+import CProfiles from './console/CProfiles.vue';
 import CFinances from './console/CFinances.vue';
 import CSupport from './console/CSupport.vue';
 import CSupervision from './console/CSupervision.vue';
@@ -71,14 +73,13 @@ import CJournal from './console/CJournal.vue';
 import CSettings from './console/CSettings.vue';
 
 const TABS = [
-  { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'finances', l: 'Finances', i: 'wallet' },
-  { k: 'support', l: 'Support', i: 'help' }, { k: 'supervision', l: 'Supervision', i: 'dash' }, { k: 'annonces', l: 'Annonces', i: 'mail' },
-  { k: 'conditions', l: 'Conditions', i: 'edit' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' }, { k: 'devs', l: 'Développeurs', i: 'users' },
-  { k: 'journal', l: 'Journal', i: 'list' }, { k: 'settings', l: 'Réglages', i: 'gear' }
+  { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'profils', l: 'Profils types', i: 'shield' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' },
+  { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
 ];
 const dev = ref(null), err = ref(''), busy = ref(false), needCode = ref(false), brand = ref('IGS Pharma');
 const lf = ref({ email: '', password: '', code: '' }), pw = ref({ old: '', n1: '', n2: '' });
-const tab = ref(sessionStorage.getItem('igs-console-tab') || 'pharmacies'), badges = ref({}), openCode = ref(''), nonce = ref(0);
+const savedTab = sessionStorage.getItem('igs-console-tab');
+const tab = ref(TABS.some((t) => t.k === savedTab) ? savedTab : 'pharmacies'), badges = ref({}), openCode = ref(''), nonce = ref(0);
 const badge = (k) => (k === 'supervision' ? badges.value.supervision : k === 'support' ? badges.value.support : 0) || 0;
 
 async function login() {

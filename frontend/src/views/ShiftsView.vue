@@ -255,7 +255,11 @@ async function showSummary(id) {
   }
   summary.value = { id, user: s.Username, rows: out, closed: s.Status === 'Closed' };
 }
-onMounted(load);
+onMounted(async () => {
+  await load();
+  // arrivée depuis la caisse (« Ouvrir ma caisse ») : formulaire d'ouverture direct
+  if (new URLSearchParams(location.search).get('open') === '1' && !pos.openShift && session.canWrite('shifts')) openShift();
+});
 </script>
 
 <style scoped>

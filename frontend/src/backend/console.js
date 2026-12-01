@@ -42,6 +42,18 @@ const c = {
   put: (p, b = {}) => raw('PUT', p, b),
   del: (p) => raw('DELETE', p)
 };
+/** Accès direct à l'API console Java (écrans Utilisateurs, Rôles, Imports / exports, Profils types). */
+export const cj = { ...c, form: (p, form) => raw('POST', p, undefined, { form }) };
+/** Téléchargement d'un fichier produit par la console (export, modèle). */
+export async function cdownload(path, fallbackName) {
+  const res = await raw('GET', path);
+  const blob = await res.blob();
+  const cd = res.headers.get('content-disposition') || '';
+  const name = (cd.match(/filename="?([^";]+)/) || [])[1] || fallbackName;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 const pages = async (p, q = {}) => { const out = []; for (let page = 0; page < 20; page++) { const r = await c.get(p, { ...q, page, size: 200 }); const xs = Array.isArray(r) ? r : r.content || []; out.push(...xs); if (Array.isArray(r) || page + 1 >= (r.totalPages || 0)) break; } return out; };
 
 /* ------------------------------------------------------------------ aiguillage */
@@ -146,8 +158,19 @@ route('POST', '/tenants', async ({ body }) => {
     subscription: { plan: body.IsDemo || body.Demo ? 'DEMO' : body.Plan || 'Standard', start: new Date().toISOString().slice(0, 10), end: end.toISOString().slice(0, 10), amount: Number(body.MonthlyFee) || 0, notes: null },
     owner: { username: o.username, ...split(o.name), email: o.email || null, phone: null }
   });
-  if (o.password && r.owner) o.password = r.owner.temporaryPassword || '(mot de passe provisoire envoyé par e-mail)';
-  return { code: r.tenant.code, ownerPassword: r.owner && r.owner.temporaryPassword };
+  // mots de passe provisoires générés par le serveur (à changer à la première connexion)
+  const accounts = [{ username: o.username, password: (r.owner && r.owner.temporaryPassword) || '(envoyé par e-mail)' }];
+  const others = (body.Owners || []).filter((x) => x.username && x !== o);
+  if (others.length) {
+    const roles = await c.get('/tenants/' + r.tenant.id + '/roles');
+    const owner = (roles.content || roles).find((x) => x.code === 'TITULAIRE');
+    for (const x of others) {
+      const u = await c.post('/tenants/' + r.tenant.id + '/users', { username: x.username, ...split(x.name), email: x.email || null, roleIds: [owner.id] });
+      accounts.push({ username: x.username, password: u.temporaryPassword || '(envoyé par e-mail)' });
+    }
+  }
+  await tenants();
+  return { code: r.tenant.code, accounts };
 });
 
 route('PUT', '/tenants/:code', async ({ params, body }) => {
@@ -207,8 +230,20 @@ route('POST', '/tenants/:code/payments', async ({ params, body }) => {
 /* ---------------------------------------------------------- journal et statistiques */
 route('GET', '/journal', async () => ({ rows: (await pages('/audit')).map((a) => ({ Date: dt(a.createdAt), Dev: a.actorName || '', Action: a.action, Target: [a.entityType, a.entityId].filter(Boolean).join(' '), Details: a.details ? JSON.stringify(a.details) : '' })) }));
 route('GET', '/stats', async () => {
-  const d = await c.get('/dashboard');
-  return { tenants: d.tenantsByStatus, totalUsers: d.totalUsers, activeSessions: d.activeSessions, expired: d.expiredSubscriptions, expiring: d.expiringSubscriptions, recent: d.recentActivity, conflicts: d.syncConflictsByTenant };
+  const [d, list] = await Promise.all([c.get('/dashboard'), tenants()]);
+  // 12 derniers mois (AAAA-MM), pharmacies créées par mois ; ventes et encaissements restent propres à chaque pharmacie
+  const months = [];
+  const now = new Date();
+  for (let i = 11; i >= 0; i--) { const x = new Date(now.getFullYear(), now.getMonth() - i, 1); months.push(x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0')); }
+  const real = list.filter((t) => t.subscriptionPlan !== 'DEMO');
+  const active = real.filter((t) => t.status === 'ACTIVE');
+  return {
+    months,
+    totals: { tenants: list.length, suspended: list.filter((t) => t.status === 'SUSPENDED').length, mrr: active.reduce((a, t) => a + (Number(t.subscriptionAmount) || 0), 0),
+      paying: active.filter((t) => Number(t.subscriptionAmount) > 0).length, trial: active.filter((t) => !(Number(t.subscriptionAmount) > 0)).length, users: d.totalUsers, products: 0 },
+    active: months.map(() => 0), created: months.map((m) => list.filter((t) => String(t.createdAt || '').slice(0, 7) === m).length),
+    paid: months.map(() => 0), questions: months.map(() => 0)
+  };
 });
 
 /* ------------------------------------------------------------- catalogue de référence */

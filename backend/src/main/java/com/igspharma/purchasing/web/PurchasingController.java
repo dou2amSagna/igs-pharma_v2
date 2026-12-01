@@ -50,6 +50,7 @@ public class PurchasingController {
     private final SupplierService suppliers;
     private final PurchaseOrderService orders;
     private final DeliveryService deliveries;
+    private final com.igspharma.purchasing.DeliveryImportService deliveryImport;
     private final SupplierReturnService returns;
     private final PurchasingDocumentService documents;
     private final com.igspharma.platform.ThresholdService thresholds;
@@ -176,6 +177,18 @@ public class PurchasingController {
                                                           @RequestParam(required = false) UUID orderId,
                                                           @RequestPart("file") MultipartFile file) {
         return deliveries.importFile(supplierId, orderId, file);
+    }
+
+    @Operation(summary = "Lire un BL ou une facture quelconque (tableur déjà lu ou PDF texte) et rapprocher les lignes du catalogue, sans rien enregistrer")
+    @PostMapping("/deliveries/import/preview")
+    public com.igspharma.purchasing.DeliveryImportService.Preview importPreview(@RequestBody com.igspharma.purchasing.DeliveryImportService.PreviewRequest req) {
+        return deliveryImport.preview(req);
+    }
+
+    @Operation(summary = "Rapprocher des libellés ou des codes du catalogue (suggestions)")
+    @PostMapping("/deliveries/import/match")
+    public List<com.igspharma.purchasing.DeliveryImportService.Line> importMatch(@RequestBody List<com.igspharma.purchasing.DeliveryImportService.MatchLine> lines) {
+        return deliveryImport.match(lines);
     }
 
     @GetMapping("/deliveries")

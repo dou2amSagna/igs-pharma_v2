@@ -62,7 +62,7 @@ a{color:var(--accent)}
 .field label{display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin-bottom:6px;letter-spacing:.2px}
 .inputWrap{position:relative}
 .inputWrap .lead{position:absolute;left:13px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none;display:flex}
-input[type=text],input[type=password],input[type=number],input[type=date],input[type=email],select,textarea{
+input:not([type]),input[type=text],input[type=tel],input[type=time],input[type=month],input[type=password],input[type=number],input[type=date],input[type=email],select,textarea{
   width:100%;padding:11px 13px;border:1.5px solid var(--line2);border-radius:var(--r-sm);background:var(--input);outline:none;transition:border .15s,box-shadow .15s}
 .inputWrap input{padding-left:40px;padding-right:40px}
 input:focus,select:focus,textarea:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--focus)}
@@ -92,7 +92,9 @@ input:focus,select:focus,textarea:focus{border-color:var(--brand);box-shadow:0 0
 .topbar{height:58px;background:var(--head-bg);color:var(--head-ink);display:flex;align-items:center;gap:8px;padding:0 14px;flex:none;box-shadow:var(--shadow-sm);position:relative;z-index:30}
 .tbBtn{background:rgba(255,255,255,.13);border:none;color:var(--head-ink);width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;transition:.15s}
 .tbBtn:hover{background:rgba(255,255,255,.24)}
-.tbBrand{display:flex;align-items:center;gap:10px;margin:0 6px;min-width:0}
+.tbBrand{display:flex;align-items:center;gap:10px;margin:0 6px;min-width:0;flex:0 1 auto}
+.tbBrand>div{min-width:0;overflow:hidden}
+.tbBrand img{flex:none}
 .tbBrand img{width:34px;height:34px;border-radius:9px;background:#fff;object-fit:contain;padding:3px}
 img.appTile{padding:0!important;background:none!important;border:0!important}
 .tbBrand .bizName{font-family:'Sora',sans-serif;font-weight:700;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -374,6 +376,7 @@ table.dt td.num,table.dt th.num{text-align:right}
   .tbBrand .bizSub{display:none}
   .userChip .uTxt{display:none}
   .shiftPill .spTxt{display:none}
+  .aiTbTxt{display:none}
   #mobileTabs{display:block}
   .posWrap{display:block;height:auto}
   .cartPanel{position:fixed;inset:58px 0 62px 0;z-index:34;border-radius:0;display:none}
@@ -384,6 +387,22 @@ table.dt td.num,table.dt th.num{text-align:right}
   .kpiGrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
   .fGrid{grid-template-columns:1fr}
   .modal{max-height:88vh}
+}
+
+/* barre du haut sur téléphone : le nom de la pharmacie prend la place restante et se coupe proprement,
+   les raccourcis secondaires (actualiser, thème, caisse : déjà dans la barre du bas) sont masqués */
+@media(max-width:600px){
+  .topbar{gap:4px;padding:0 8px}
+  .tbBrand{flex:1 1 auto;margin:0 2px;gap:7px}
+  .tbBrand img{width:30px;height:30px}
+  .tbBrand .bizName{font-size:14px}
+  .tbSpacer{display:none}
+  .tbIcons{gap:4px;flex:none}
+  .tbBtn{width:34px;height:34px;border-radius:10px}
+  .tbIcons .tbHideSm{display:none}
+  .shiftPill{padding:5px 8px}
+  .userChip{padding:3px;margin-left:2px}
+  .userChip>span:last-child{display:none}
 }
 
 /* ===== ajouts version Vue ===== */

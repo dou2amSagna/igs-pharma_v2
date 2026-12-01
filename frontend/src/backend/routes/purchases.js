@@ -175,3 +175,47 @@ route('GET', '/suppliers/:id/ledger', async ({ params }) => {
   const paid = invs.reduce((a, i) => a + i.paidAmount, 0);
   return { supplier: supplierFromJava(s), rows, balance: bal, totals: { total, paid, balance: total - paid }, purchases: dels.map((d) => purchaseRow(d, byDel[d.id])) };
 });
+
+/* ------------------------------------------------- import d'un BL / d'une facture (CSV, Excel, PDF) */
+// Lecture et rapprochement par le serveur (sans profil préalable), contrôle à l'écran, puis BL validé (entrée de stock)
+// ou mise du stock à la quantité comptée (mode « count »).
+const importLine = (l) => ({ code: l.code || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
+  productId: l.productId || '', productName: l.productName || '', score: l.score, factor: 1, lastCost: l.lastCost || 0,
+  suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })) });
+route('POST', '/supply/import/preview', async ({ body }) => {
+  const r = await java.post('/purchasing/deliveries/import/preview', body.kind === 'pdf'
+    ? { kind: 'pdf', base64: body.base64, supplierId: body.supplierId || null }
+    : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {} });
+  return { head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
+    columns: r.columns || [], mapping: r.mapping || {}, lines: r.lines.map(importLine), aiUsed: false, ai: false, text: r.text || '', stats: r.stats };
+});
+route('POST', '/supply/match', async ({ body }) => ({
+  lines: (await java.post('/purchasing/deliveries/import/match', (body.lines || []).map((l) => ({ code: l.code || '', name: l.name || '', qty: Number(l.qty) || 1 })))).map(importLine)
+}));
+route('POST', '/supply/import/confirm', async ({ body }) => {
+  const lines = (body.lines || []).filter((l) => !l.skip && Number(l.qty) >= 0);
+  if (!lines.length) throw new Error('Aucune ligne à enregistrer.');
+  const missing = lines.filter((l) => !l.productId);
+  if (missing.length) throw new Error(`Produit non reconnu : « ${missing[0].name} ». Choisissez la fiche (bouton loupe) ou décochez la ligne.`);
+  if (body.mode === 'count') {
+    let changed = 0;
+    for (const l of lines) {
+      const st = await java.get('/stock/products/' + l.productId);
+      const delta = Math.round(Number(l.qty)) - (st.boxes || 0);
+      if (!delta) continue;
+      await java.post('/stock/adjustments', { productId: l.productId, batchId: null, boxesDelta: delta, unitsDelta: 0, reason: 'CORRECTION',
+        comment: ('Import de stock ' + (body.fileName || '')).trim().slice(0, 500) });
+      changed++;
+    }
+    return { mode: 'count', changed, created: 0 };
+  }
+  if (!body.supplierId) throw new Error('Choisissez le fournisseur.');
+  let d = await java.post('/purchasing/deliveries', {
+    supplierId: body.supplierId, orderId: body.orderId || null, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(),
+    notes: ('Import ' + (body.fileName || '')).trim(),
+    lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: 0,
+      lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0), vatRate: Number(l.taxRate) || 0 }))
+  });
+  d = await java.post('/purchasing/deliveries/' + d.id + '/validate', { allowMissingExpiry: true });
+  return { mode: 'reception', purchaseId: d.number, created: 0 };
+});

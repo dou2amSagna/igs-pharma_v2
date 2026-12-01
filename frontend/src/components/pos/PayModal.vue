@@ -87,6 +87,7 @@ import { useSession } from '../../stores/session.js';
 import { useUi } from '../../stores/ui.js';
 import { useOffline } from '../../stores/offline.js';
 import { api } from '../../api.js';
+import { useRouter } from 'vue-router';
 import { money, num, r2, yes, CASH_MODE } from '../../utils/format.js';
 
 const AVOIR = 'Avoir client';
@@ -96,6 +97,7 @@ const pos = usePos();
 const session = useSession();
 const ui = useUi();
 const off = useOffline();
+const router = useRouter();
 const s = computed(() => session.settings);
 const m = (v) => money(v, s.value);
 const t = computed(() => pos.totals);
@@ -158,6 +160,13 @@ async function confirm() {
   if (acc.value && av > acc.value.balances.avoir + 0.001) { ui.toast('Avoir du client insuffisant : ' + m(acc.value.balances.avoir) + '.', true); return; }
   const cr = lines.value.filter((l) => l.mode === CREDIT).reduce((a, l) => a + num(l.amount), 0);
   if (cr > creditLeft.value + 0.001) { ui.toast('Plafond de crédit dépassé : ' + m(creditLeft.value) + ' possible(s).', true); return; }
+  // vente en ligne sans caisse ouverte : la vente serait refusée, on propose d'ouvrir la caisse
+  if (!pos.openShift && off.online) {
+    const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
+      buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir ma caisse', value: 'open', cls: 'primary' }] });
+    if (go === 'open') { emit('close'); router.push({ path: '/shifts', query: { open: '1' } }); }
+    return;
+  }
   busy.value = true;
   const r = await ui.run('Enregistrement de la facture...', () => api.post('/sales', pos.payload({
     payments: lines.value.filter((l) => Number(l.amount) > 0), sourceOrderId: pos.sourceOrderId,

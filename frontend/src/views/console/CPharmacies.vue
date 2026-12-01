@@ -35,14 +35,9 @@
         <a class="cxBtn" :href="'/login?pharmacie=' + td.tenant.Code" target="_blank" rel="noopener">Lien de connexion</a></div>
     </div>
 
-    <div v-if="tdTab === 'users'" class="cxCard"><div class="cxCardHead"><h2>Utilisateurs</h2><button class="cxBtn" :disabled="!td.support.allowed" @click="addOwner"><AppIcon name="plus" :size="14" />Ajouter un propriétaire</button></div>
-      <div class="cxScroll"><table class="cxTable"><thead><tr><th>Nom</th><th>Identifiant</th><th>Rôle</th><th>Dernière connexion</th><th>État</th><th></th></tr></thead>
-        <tbody><tr v-for="u in td.users" :key="u.UserID"><td><b>{{ u.Name }}</b><small>{{ u.Email }}</small></td><td class="cxMono">{{ u.Username }}</td>
-          <td>{{ u.Role === 'Pharmacist' && u.CanCash === 'YES' ? 'Pharmacien qui encaisse aussi' : roleLabel(u.Role) }}</td><td>{{ u.LastLogin ? fd(u.LastLogin) : 'jamais' }}</td>
-          <td><span class="cxPill" :class="u.Status === 'Active' ? 'ok' : ''">{{ u.Status === 'Active' ? 'Actif' : 'Désactivé' }}</span></td>
-          <td><div class="cxRowBtns"><button class="cxLink" :disabled="!td.support.allowed" @click="resetPw(u)">Nouveau mot de passe</button><button class="cxLink" :class="u.Status === 'Active' ? 'bad' : ''" :disabled="!td.support.allowed" @click="toggleUser(u)">{{ u.Status === 'Active' ? 'Désactiver' : 'Réactiver' }}</button></div></td></tr></tbody></table></div>
-      <p class="cxSub" style="margin-top:10px">Une pharmacie peut avoir plusieurs propriétaires. Les autres comptes (pharmaciens, caissiers…) sont créés par le propriétaire dans Administration → Équipe.</p>
-    </div>
+    <CUsers v-if="tdTab === 'users'" :tenant-id="td.tenant.TenantID" />
+    <CRoles v-if="tdTab === 'roles'" :tenant-id="td.tenant.TenantID" />
+    <CData v-if="tdTab === 'data'" :tenant-id="td.tenant.TenantID" :code="td.tenant.Code" />
 
     <div v-if="tdTab === 'sub'" class="cxCard"><div class="cxCardHead"><h2>Abonnement</h2><span class="cxPill" :class="subCls(td.tenant.Sub)">{{ td.tenant.Sub.label }}{{ td.tenant.Sub.until ? ' · ' + fdate(td.tenant.Sub.until) : '' }}</span></div>
       <div class="cxForm">
@@ -132,7 +127,7 @@
       <div class="field"><label>Ville</label><input v-model="nt.City"></div><div class="field"><label>E-mail</label><input v-model="nt.Email"></div>
       <div class="field"><label>NINEA</label><input v-model="nt.Ninea"></div><div class="field"><label>RC</label><input v-model="nt.Rc"></div>
       <div class="field full"><label>Propriétaire(s) *</label>
-        <div v-for="(o, i) in nt.Owners" :key="i" class="ownRow"><input v-model="o.name" placeholder="Nom complet"><input v-model="o.username" placeholder="identifiant" autocapitalize="none"><input v-model="o.email" placeholder="e-mail (facultatif)"><input v-model="o.password" placeholder="mot de passe"><button v-if="nt.Owners.length > 1" class="cxLink bad" @click="nt.Owners.splice(i, 1)">✕</button></div>
+        <div v-for="(o, i) in nt.Owners" :key="i" class="ownRow"><input v-model="o.name" placeholder="Nom complet"><input v-model="o.username" placeholder="identifiant" autocapitalize="none"><input v-model="o.email" placeholder="e-mail (facultatif)"><button v-if="nt.Owners.length > 1" class="cxLink bad" @click="nt.Owners.splice(i, 1)">✕</button></div>
         <button class="cxLink" @click="nt.Owners.push({ name: '', username: '', email: '', password: genPw() })">+ Autre propriétaire</button></div>
       <div class="field"><label>Formule</label><select v-model="nt.Plan"><option v-for="p in (page ? page.plans : ['Standard'])" :key="p">{{ p }}</option></select></div>
       <div class="field"><label>Prix mensuel (FCFA)</label><input v-model.number="nt.MonthlyFee" type="number" min="0"></div>
@@ -154,11 +149,14 @@ import { roleLabel } from '../../utils/format.js';
 import { money, num, fd, fdate, genPw, csv } from './fmt.js';
 import CPoints from './CPoints.vue';
 import CMigration from './CMigration.vue';
+import CUsers from './CUsers.vue';
+import CRoles from './CRoles.vue';
+import CData from './CData.vue';
 
 const props = defineProps({ open: { type: String, default: '' } });
 const emit = defineEmits(['changed']);
 const ui = useUi();
-const TD_TABS = [{ k: 'info', l: 'Informations' }, { k: 'users', l: 'Utilisateurs' }, { k: 'sub', l: 'Abonnement' }, { k: 'options', l: 'Options' }, { k: 'points', l: 'Sauvegardes' }, { k: 'migration', l: 'Migration' }];
+const TD_TABS = [{ k: 'info', l: 'Informations' }, { k: 'users', l: 'Utilisateurs' }, { k: 'roles', l: 'Rôles et profils' }, { k: 'data', l: 'Imports / exports' }, { k: 'sub', l: 'Abonnement' }, { k: 'migration', l: 'Migration IGS v1' }];
 const page = ref(null), q = ref(''), fState = ref(''), fPlan = ref(''), fDemo = ref('');
 const td = ref(null), tdTab = ref('info'), f = ref({}), pay = ref({}), nt = ref(null);
 const subCls = (s) => ({ ok: 'ok', soon: 'warn', late: 'bad', none: '' }[s && s.key] || '');
@@ -227,7 +225,7 @@ async function create() {
   const r = await ui.run('Création de la pharmacie…', () => capi.post('/tenants', body));
   if (!r) return;
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const owners = nt.value.Owners.filter((o) => o.username).map((o) => `${esc(o.username)} / ${esc(o.password)}`).join('<br>');
+  const owners = (r.accounts || []).map((o) => `${esc(o.username)} / <b>${esc(o.password)}</b> (provisoire, à changer à la première connexion)`).join('<br>');
   nt.value = null;
   await ui.ask({ title: 'Pharmacie créée', message: `Identifiant : <b>${esc(r.code)}</b><br>Lien de connexion : ${esc(location.origin)}/login?pharmacie=${esc(r.code)}<br>Comptes :<br>${owners}<br><br>Prochaine étape : l'onglet <b>Migration</b> pour reprendre les données de l'ancien logiciel.`, buttons: [{ label: 'Ouvrir la fiche', value: 1, cls: 'primary' }], icon: 'check' });
   load(); await open(r.code); tdTab.value = 'migration'; emit('changed');

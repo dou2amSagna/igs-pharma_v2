@@ -147,7 +147,9 @@ const statusOf = (p) => {
   if (num(p.MaxStock) > 0 && st > num(p.MaxStock)) return 'Surstock';
   return 'Normal';
 };
-const tracked0 = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ ...p, Status: statusOf(p) })));
+// articles reçus d'abord (rupture, stock bas, normal…), les « jamais reçus » du catalogue de base ensuite
+const tracked0 = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ ...p, Status: statusOf(p) }))
+  .sort((a, b) => (a.Status === 'Jamais reçu') - (b.Status === 'Jamais reçu')));
 const counts = computed(() => { const c = { Normal: 0, 'Stock bas': 0, Rupture: 0, Surstock: 0, 'Jamais reçu': 0 }; tracked0.value.forEach((p) => { c[p.Status]++; }); return c; });
 const zoneNames = computed(() => [...new Set(pos.products.map((p) => p.RackLocation).filter(Boolean))].sort());
 const stockRows = computed(() => tracked0.value.filter((p) => (!fStatus.value || p.Status === fStatus.value) && (!fZone.value || p.RackLocation === fZone.value)
