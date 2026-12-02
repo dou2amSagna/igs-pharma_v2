@@ -36,6 +36,15 @@ export const useSession = defineStore('session', {
       this.persist();
       this.loadLists();
     },
+    /** Changement de mot de passe (obligatoire après un mot de passe provisoire) : la session reçoit ensuite ses droits. */
+    async changePassword(oldPassword, newPassword) {
+      const r = await api.post('/password', { oldPassword, newPassword });
+      if (r.token) this.token = r.token;
+      if (r.user) this.user = r.user;
+      if (r.permissions) this.permissions = { ...r.permissions, disabled: this.permissions.disabled || [] };
+      this.persist();
+      this.loadLists(true);
+    },
     /** Nouveau jeton d'accès (renouvellement automatique par le cookie du serveur). */
     setToken(token) { if (!token || this.token === 'offline') return; this.token = token; this.persist(); },
     /** Paramètres de la pharmacie relus après une modification. */

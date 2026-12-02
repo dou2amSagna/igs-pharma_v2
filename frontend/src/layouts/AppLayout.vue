@@ -84,6 +84,7 @@
           <button class="x" title="Masquer pour aujourd'hui" @click="hideDuty"><AppIcon name="x" :size="14" /></button></div>
         <router-view :key="routeKey" />
         <HrNotified />
+        <ForcePassword />
       </main>
     </div>
 
@@ -146,6 +147,7 @@ import { assistantOpen } from '../utils/assistant.js';
 const setAi = (v) => { assistantOpen.value = v; };
 import { api } from '../api.js';
 import HrNotified from '../components/hr/HrNotified.vue';
+import ForcePassword from '../components/ForcePassword.vue';
 import { assetUrl, roleLabel } from '../utils/format.js';
 
 const session = useSession();

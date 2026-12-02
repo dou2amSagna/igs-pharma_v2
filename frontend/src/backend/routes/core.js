@@ -1,6 +1,6 @@
 // Connexion, session, paramètres de la pharmacie, listes et appels de fond du menu.
 import { route } from '../registry.js';
-import { java, registeredDeviceId, withToken } from '../http.js';
+import { java, registeredDeviceId, withToken, refreshToken } from '../http.js';
 import { permissionsFromMe, userFromMe } from '../permissions.js';
 import { settingsCache } from '../settings.js';
 
@@ -46,9 +46,12 @@ route('GET', '/auth/me', async () => {
   return { user: userFromMe(me), permissions: permissionsFromMe(me) };
 });
 
+// changement du mot de passe ; le jeton est ensuite renouvelé : tant que le mot de passe était provisoire, il ne portait aucun droit
 route('POST', '/password', async ({ body }) => {
   await java.post('/auth/change-password', { currentPassword: body.oldPassword ?? body.currentPassword, newPassword: body.newPassword });
-  return {};
+  const token = await refreshToken();
+  const me = await java.get('/auth/me');
+  return { token, user: userFromMe(me), permissions: permissionsFromMe(me) };
 });
 
 route('GET', '/health', async () => ({}));
