@@ -6,13 +6,10 @@
       <span class="cxPill" :class="td.tenant.Status === 'Suspended' ? 'bad' : 'ok'">{{ td.tenant.Status === 'Suspended' ? 'Suspendue' : 'Active' }}</span>
       <span v-if="td.tenant.IsDemo === 'YES'" class="cxPill demo">Démo</span></div>
     <p class="cxSub">Identifiant <b>{{ td.tenant.Code }}</b> · créée le {{ fdate(td.tenant.CreatedAt) }}</p>
-    <div class="cxAlert" :class="td.support.allowed ? 'ok' : ''"><AppIcon name="eye" :size="15" />
-      <span v-if="td.support.allowed">Accès support autorisé par le propriétaire {{ td.support.until === 'always' ? 'sans limite de durée' : 'jusqu\'au ' + fd(td.support.until) }}.</span>
-      <span v-else>Pas d'accès support : le propriétaire peut l'autoriser dans Réglages → Accès du support. Sans lui, pas de migration, de restauration ni de changement de mot de passe.</span></div>
     <div v-if="td.tenant.Refusal" class="cxAlert bad">{{ td.tenant.Refusal }}</div>
     <div class="cxKpis">
-      <div class="cxKpi"><small>Utilisateurs</small><b>{{ td.metrics.users ?? '—' }}</b></div>
-      <div class="cxKpi"><small>Médicaments</small><b>{{ num(td.metrics.products) }}</b></div>
+      <div class="cxKpi"><small>Utilisateurs</small><b>{{ td.metrics.users ?? '—' }}</b><span v-if="td.metrics.owners.length">Titulaire : {{ td.metrics.owners.map((o) => o.Name).join(', ') }}</span></div>
+      <div class="cxKpi"><small>Médicaments</small><b>{{ num(td.metrics.products) }}</b><span>{{ num(td.metrics.inStock) }} en stock</span></div>
       <div class="cxKpi"><small>Unités en stock</small><b>{{ num(td.metrics.units) }}</b></div>
       <div class="cxKpi"><small>Dernière vente</small><b>{{ td.metrics.lastSale ? fd(td.metrics.lastSale) : '—' }}</b></div>
     </div>
@@ -35,7 +32,7 @@
         <a class="cxBtn" :href="'/login?pharmacie=' + td.tenant.Code" target="_blank" rel="noopener">Lien de connexion</a></div>
     </div>
 
-    <CUsers v-if="tdTab === 'users'" :tenant-id="td.tenant.TenantID" />
+    <CUsers v-if="tdTab === 'users'" :tenant-id="td.tenant.TenantID" :code="td.tenant.Code" :name="td.tenant.Name" />
     <CRoles v-if="tdTab === 'roles'" :tenant-id="td.tenant.TenantID" />
     <CData v-if="tdTab === 'data'" :tenant-id="td.tenant.TenantID" :code="td.tenant.Code" />
 
@@ -44,10 +41,9 @@
         <div class="field"><label>Formule</label><select v-model="f.Plan"><option v-for="p in td.plans" :key="p">{{ p }}</option></select></div>
         <div class="field"><label>Prix mensuel (FCFA)</label><input v-model.number="f.MonthlyFee" type="number" min="0"></div>
         <div class="field"><label>Payé jusqu'au (vide : non suivi)</label><input v-model="f.ExpiresAt" type="date"></div>
-        <label class="cxChk" style="align-self:end;padding-bottom:9px"><input v-model="f.AutoSuspend" type="checkbox"> Suspendre automatiquement après le délai de grâce</label>
         <div class="field full"><label>Notes internes (invisibles pour la pharmacie)</label><textarea v-model="f.Notes" rows="3"></textarea></div>
       </div>
-      <div class="cxModalFoot" style="justify-content:flex-start"><button class="cxBtn primary" @click="save(['Plan', 'MonthlyFee', 'ExpiresAt', 'AutoSuspend', 'Notes'])">Enregistrer</button></div>
+      <div class="cxModalFoot" style="justify-content:flex-start"><button class="cxBtn primary" @click="save(['Plan', 'MonthlyFee', 'ExpiresAt', 'Notes'])">Enregistrer</button></div>
       <h2 style="margin-top:18px;font-size:15px">Encaisser un paiement</h2>
       <div class="cxForm">
         <div class="field"><label>Montant reçu (FCFA)</label><input v-model.number="pay.Amount" type="number" min="0"></div>
@@ -57,7 +53,7 @@
         <div class="field"><label>Date</label><input v-model="pay.PaidAt" type="date"></div>
         <div class="field" style="align-self:end"><button class="cxBtn primary" @click="addPay">Enregistrer le paiement</button></div>
       </div>
-      <p class="cxSub">La date « payé jusqu'au » avance d'autant de mois, depuis l'échéance actuelle si elle n'est pas passée. Une facture est créée (Finances → Encaissements).</p>
+      <p class="cxSub">La date « payé jusqu'au » avance d'autant de mois, depuis l'échéance actuelle si elle n'est pas passée. Le paiement est inscrit dans l'historique ci-dessous.</p>
       <table v-if="td.payments.length" class="cxTable"><thead><tr><th>Date</th><th>Facture</th><th class="r">Montant</th><th>Durée</th><th>Moyen</th><th>Payé jusqu'au</th></tr></thead>
         <tbody><tr v-for="p in td.payments" :key="p.PayID"><td>{{ fdate(p.PaidAt) }}</td><td class="cxMono">{{ p.InvoiceNo }}</td><td class="r">{{ money(p.Amount) }}</td><td>{{ p.Months }} mois</td><td>{{ p.Method }}</td><td>{{ fdate(p.NewExpiry) }}</td></tr></tbody></table>
     </div>
@@ -107,7 +103,7 @@
           <tbody><tr v-for="t in rows" :key="t.Code" class="click" @click="open(t.Code)">
             <td><b>{{ t.Name }}</b> <span v-if="t.IsDemo === 'YES'" class="cxPill demo">Démo</span><small>Identifiant : {{ t.Code }}</small></td>
             <td>{{ (t.M.owners || []).map((o) => o.Name || o.Username).join(', ') || '—' }}</td>
-            <td class="r">{{ t.M.users ?? '—' }}</td><td class="r">{{ t.M.products ?? '—' }}</td>
+            <td class="r">{{ t.M.users ?? '—' }}<small v-if="t.M.users && t.M.activeUsers !== t.M.users">{{ t.M.activeUsers }} actif(s)</small></td><td class="r">{{ t.M.products ?? '—' }}</td>
             <td>{{ t.M.lastSale ? fd(t.M.lastSale) : '—' }}</td><td>{{ t.Act.lastAct ? fd(t.Act.lastAct) : '—' }}</td>
             <td><span class="cxPill" :class="subCls(t.Sub)">{{ t.Sub.label }}</span><small v-if="t.Sub.until">jusqu'au {{ fdate(t.Sub.until) }}</small></td>
             <td><span class="cxPill" :class="t.Status === 'Suspended' ? 'bad' : 'ok'">{{ t.Status === 'Suspended' ? 'Suspendue' : 'Active' }}</span></td></tr>
@@ -127,8 +123,8 @@
       <div class="field"><label>Ville</label><input v-model="nt.City"></div><div class="field"><label>E-mail</label><input v-model="nt.Email"></div>
       <div class="field"><label>NINEA</label><input v-model="nt.Ninea"></div><div class="field"><label>RC</label><input v-model="nt.Rc"></div>
       <div class="field full"><label>Propriétaire(s) *</label>
-        <div v-for="(o, i) in nt.Owners" :key="i" class="ownRow"><input v-model="o.name" placeholder="Nom complet"><input v-model="o.username" placeholder="identifiant" autocapitalize="none"><input v-model="o.email" placeholder="e-mail (facultatif)"><button v-if="nt.Owners.length > 1" class="cxLink bad" @click="nt.Owners.splice(i, 1)">✕</button></div>
-        <button class="cxLink" @click="nt.Owners.push({ name: '', username: '', email: '', password: genPw() })">+ Autre propriétaire</button></div>
+        <div v-for="(o, i) in nt.Owners" :key="i" class="ownRow"><input v-model="o.name" placeholder="Nom complet"><input v-model="o.username" placeholder="identifiant" autocapitalize="none"><input v-model="o.email" placeholder="e-mail (facultatif)"><input v-model="o.phone" placeholder="WhatsApp (ex. 77 123 45 67)" inputmode="tel"><button v-if="nt.Owners.length > 1" class="cxLink bad" @click="nt.Owners.splice(i, 1)">✕</button></div>
+        <button class="cxLink" @click="nt.Owners.push({ name: '', username: '', email: '', phone: '' })">+ Autre propriétaire</button></div>
       <div class="field"><label>Formule</label><select v-model="nt.Plan"><option v-for="p in (page ? page.plans : ['Standard'])" :key="p">{{ p }}</option></select></div>
       <div class="field"><label>Prix mensuel (FCFA)</label><input v-model.number="nt.MonthlyFee" type="number" min="0"></div>
       <div class="field"><label>Période d'essai</label><select v-model.number="nt.TrialMonths"><option :value="0">Aucune (abonnement non suivi)</option><option :value="1">1 mois</option><option :value="2">2 mois</option><option :value="3">3 mois</option></select></div>
@@ -144,7 +140,7 @@
 import { ref, computed, onMounted } from 'vue';
 import AppIcon from '../../components/AppIcon.vue';
 import { useUi } from '../../stores/ui.js';
-import { capi } from '../../utils/consoleApi.js';
+import { capi, cj } from '../../utils/consoleApi.js';
 import { roleLabel } from '../../utils/format.js';
 import { money, num, fd, fdate, genPw, csv } from './fmt.js';
 import CPoints from './CPoints.vue';
@@ -218,7 +214,7 @@ async function addOwner() {
   if (r && await ui.run('…', () => capi.post(`/tenants/${td.value.tenant.Code}/accounts`, r))) { ui.toast(`Propriétaire ajouté : ${r.Username} / ${r.Password}`); reload(); }
 }
 async function addPay() { const r = await ui.run('…', () => capi.post(`/tenants/${td.value.tenant.Code}/payments`, pay.value)); if (r) { ui.toast(`Paiement enregistré (${r.invoice}) : payé jusqu'au ${fdate(r.expiresAt)}.`); reload(); } }
-function openNew() { nt.value = { Name: '', Code: '', Address: '', Phone: '', City: '', Email: '', Ninea: '', Rc: '', Owners: [{ name: '', username: '', email: '', password: genPw() }], Plan: 'Standard', MonthlyFee: 25000, TrialMonths: 1, Demo: false, IsDemo: false }; }
+function openNew() { nt.value = { Name: '', Code: '', Address: '', Phone: '', City: '', Email: '', Ninea: '', Rc: '', Owners: [{ name: '', username: '', email: '', phone: '' }], Plan: 'Standard', MonthlyFee: 25000, TrialMonths: 1, Demo: false, IsDemo: false }; }
 async function suggest() { if (nt.value.Code || !nt.value.Name) return; try { nt.value.Code = (await capi.get('/tenants/suggest-code', { name: nt.value.Name })).code; } catch (e) { /* facultatif */ } }
 async function create() {
   const body = { ...nt.value };
@@ -227,7 +223,21 @@ async function create() {
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const owners = (r.accounts || []).map((o) => `${esc(o.username)} / <b>${esc(o.password)}</b> (provisoire, à changer à la première connexion)`).join('<br>');
   nt.value = null;
-  await ui.ask({ title: 'Pharmacie créée', message: `Identifiant : <b>${esc(r.code)}</b><br>Lien de connexion : ${esc(location.origin)}/login?pharmacie=${esc(r.code)}<br>Comptes :<br>${owners}<br><br>Prochaine étape : l'onglet <b>Migration</b> pour reprendre les données de l'ancien logiciel.`, buttons: [{ label: 'Ouvrir la fiche', value: 1, cls: 'primary' }], icon: 'check' });
+  const appUrl = ((await cj.get('/tenants-overview/app-url').catch(() => ({}))).url || location.origin).replace(/\/$/, '');
+  const link = `${appUrl}/login?pharmacie=${encodeURIComponent(r.code)}`;
+  const accounts = (r.accounts || []).filter((a) => a.password && !a.password.startsWith('('));
+  for (;;) {
+    const v = await ui.ask({ title: 'Pharmacie créée', icon: 'check',
+      message: `Identifiant : <b>${esc(r.code)}</b><br>Lien de connexion : ${esc(link)}<br>Comptes :<br>${owners}<br><br>Prochaine étape : l'onglet <b>Migration</b> pour reprendre les données de l'ancien logiciel.`,
+      buttons: [...accounts.map((a, i) => ({ label: 'WhatsApp ' + a.username, value: 'wa' + i, cls: 'secondary' })), { label: 'Ouvrir la fiche', value: 'open', cls: 'primary' }] });
+    if (!String(v || '').startsWith('wa')) break;
+    const a = accounts[Number(String(v).slice(2))];
+    let d = String(a.phone || '').replace(/[^\d]/g, '').replace(/^00/, '');
+    if (d.length === 9 && /^[37]/.test(d)) d = '221' + d;
+    const text = [`Bonjour ${a.name || ''},`, `Votre pharmacie ${r.name || ''} est ouverte sur IGS Pharma.`, `Code pharmacie : ${r.code}`, `Identifiant : ${a.username}`,
+      `Mot de passe provisoire : ${a.password}`, 'Il vous sera demandé de le changer à la première connexion.', `Connexion : ${link}`].join('\n');
+    window.open('https://wa.me/' + d + '?text=' + encodeURIComponent(text), '_blank', 'noopener');
+  }
   load(); await open(r.code); tdTab.value = 'migration'; emit('changed');
 }
 function exportCsv() {

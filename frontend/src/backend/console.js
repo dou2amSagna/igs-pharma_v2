@@ -122,27 +122,55 @@ async function tenantIdOf(code) {
   if (!t) throw new Error('Pharmacie introuvable : ' + code);
   return t.id;
 }
-function tenantRow(t) {
+// abonnement : à jour, à renouveler (15 jours), en retard, non suivi
+function subOf(t) {
+  if (t.subscriptionPlan === 'DEMO') return { key: 'none', label: 'Démonstration', until: '' };
+  if (!t.subscriptionEnd) return { key: 'none', label: 'Non suivi', until: '' };
+  const days = Math.floor((new Date(t.subscriptionEnd) - new Date(new Date().toISOString().slice(0, 10))) / 86400000);
+  if (days < 0) return { key: 'late', label: 'En retard', until: t.subscriptionEnd };
+  if (days <= 15) return { key: 'soon', label: 'À renouveler', until: t.subscriptionEnd };
+  return { key: 'ok', label: 'À jour', until: t.subscriptionEnd };
+}
+// paiements enregistrés dans les notes de l'abonnement (une ligne « Paiement … » par encaissement)
+const PAY_RX = /^Paiement (\d+) F \(([^)]*)\) le (\d{2})\/(\d{2})\/(\d{4})(?: · (\d+) mois)?(?: · jusqu'au (\d{4}-\d{2}-\d{2}))?/;
+function paymentsOf(notes) {
+  return String(notes || '').split('\n').map((l, i) => {
+    const m = l.match(PAY_RX);
+    if (!m) return null;
+    const [method, ref] = m[2].split(/, réf\.? /);
+    return { PayID: i, PaidAt: m[5] + '-' + m[4] + '-' + m[3], InvoiceNo: ref || '', Amount: Number(m[1]), Months: m[6] || '', Method: method, NewExpiry: m[7] || '' };
+  }).filter(Boolean).reverse();
+}
+function tenantRow(t, u = {}) {
+  const owners = (u.owners || []).map((o) => ({ Name: o.name, Username: o.username, Email: o.email || '', Phone: o.phone || '' }));
+  const lastAct = [u.lastActivity, u.lastLogin, u.lastSale].filter(Boolean).sort().pop() || '';
   return {
     Code: t.code, TenantID: t.id, Name: t.name, Address: t.address || '', City: t.city || '', Phone: t.phone || '', Email: t.email || '', Ninea: t.ninea || '', Rc: t.rcNumber || '',
     Status: ST[t.status] || t.status, Refusal: t.statusReason || '', Plan: t.subscriptionPlan || '', MonthlyFee: t.subscriptionAmount || 0, ExpiresAt: day(t.subscriptionEnd),
-    Sub: t.subscriptionExpired ? 'Expiré' : t.subscriptionEnd ? 'Payé jusqu\'au ' + new Date(t.subscriptionEnd).toLocaleDateString('fr-FR') : '', IsDemo: t.subscriptionPlan === 'DEMO' ? 'YES' : 'NO',
-    AutoSuspend: 'NO', Notes: t.subscriptionNotes || '', Disabled: [], AiConfig: { enabled: false }, CreatedAt: dt(t.createdAt), Owners: '', Act: dt(t.updatedAt), M: 0
+    Sub: subOf(t), IsDemo: t.subscriptionPlan === 'DEMO' ? 'YES' : 'NO', AutoSuspend: 'NO', Notes: (t.subscriptionNotes || '').split('\n').filter((l) => !PAY_RX.test(l)).join('\n'),
+    Disabled: [], AiConfig: { enabled: false }, CreatedAt: t.createdAt,
+    M: { owners, users: u.users ?? null, activeUsers: u.activeUsers ?? null, products: u.products ?? null, inStock: u.productsInStock ?? null, units: u.units ?? null, lastSale: u.lastSale || '', sales30: u.sales30 || 0 },
+    Act: { lastAct, key: lastAct ? 'used' : 'never' }
   };
 }
+const PLANS = ['Standard', 'Premium', 'DEMO'];
 route('GET', '/tenants', async () => {
-  const rows = (await tenants()).map(tenantRow);
-  return { rows, plans: ['DEMO', 'Standard', 'Premium'], devs: [], totals: { n: rows.length, suspended: rows.filter((r) => r.Status === 'Suspended').length, demo: rows.filter((r) => r.IsDemo === 'YES').length, users: 0, withSales: 0 } };
+  const [list, usage, devs] = await Promise.all([tenants(), c.get('/tenants-overview').catch(() => []), c.get('/platform-users').catch(() => [])]);
+  const byId = Object.fromEntries(usage.map((u) => [u.tenantId, u]));
+  const rows = list.map((t) => tenantRow(t, byId[t.id]));
+  const real = rows.filter((r) => r.IsDemo !== 'YES');
+  return {
+    rows, plans: PLANS, devs: devs.filter((d) => d.active !== false).map((d) => d.fullName),
+    totals: { n: real.length, suspended: real.filter((r) => r.Status === 'Suspended').length, demo: rows.length - real.length,
+      users: rows.reduce((a, r) => a + (r.M.users || 0), 0), withSales: real.filter((r) => r.M.sales30 > 0).length }
+  };
 });
 route('GET', '/tenants/suggest-code', async ({ query }) => ({ code: 'PH-' + String(query.name || '').normalize('NFD').replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 10) }));
 
 async function tenantDetail(id) {
-  const [t, users] = await Promise.all([c.get('/tenants/' + id), c.get('/tenants/' + id + '/users', { size: 200 }).catch(() => ({ content: [] }))]);
-  const list = Array.isArray(users) ? users : users.content || [];
-  return {
-    tenant: tenantRow(t), plans: ['DEMO', 'Standard', 'Premium'], options: [], metrics: { users: list.length }, payments: [], support: { allowed: true },
-    users: list.map((u) => ({ UserID: u.id, Name: [u.firstName, u.lastName].filter(Boolean).join(' '), Username: u.username, Email: u.email || '', Role: (u.roles || []).map((r) => r.name).join(', '), Status: u.status === 'ACTIVE' ? 'Active' : 'Inactive', LastLogin: dt(u.lastLoginAt), CanCash: 'NO' }))
-  };
+  const [t, usage] = await Promise.all([c.get('/tenants/' + id), c.get('/tenants-overview', { tenantId: id }).catch(() => [])]);
+  const row = tenantRow(t, usage[0]);
+  return { tenant: row, plans: PLANS, options: [], metrics: row.M, payments: paymentsOf(t.subscriptionNotes), support: { allowed: true, until: 'always' }, users: [] };
 }
 route('GET', '/tenants/:code', async ({ params }) => tenantDetail(await tenantIdOf(params.code)));
 
@@ -156,21 +184,21 @@ route('POST', '/tenants', async ({ body }) => {
     info: { name: body.Name, address: body.Address || null, city: body.City || null, phone: body.Phone || null, email: body.Email || null, ninea: body.Ninea || null, rcNumber: body.Rc || null },
     defaultLanguage: 'fr', currencyCode: 'XOF', timezone: 'Africa/Dakar',
     subscription: { plan: body.IsDemo || body.Demo ? 'DEMO' : body.Plan || 'Standard', start: new Date().toISOString().slice(0, 10), end: end.toISOString().slice(0, 10), amount: Number(body.MonthlyFee) || 0, notes: null },
-    owner: { username: o.username, ...split(o.name), email: o.email || null, phone: null }
+    owner: { username: o.username, ...split(o.name), email: o.email || null, phone: o.phone || null }
   });
   // mots de passe provisoires générés par le serveur (à changer à la première connexion)
-  const accounts = [{ username: o.username, password: (r.owner && r.owner.temporaryPassword) || '(envoyé par e-mail)' }];
+  const accounts = [{ username: o.username, name: o.name, phone: o.phone || '', password: (r.owner && r.owner.temporaryPassword) || '(envoyé par e-mail)' }];
   const others = (body.Owners || []).filter((x) => x.username && x !== o);
   if (others.length) {
     const roles = await c.get('/tenants/' + r.tenant.id + '/roles');
     const owner = (roles.content || roles).find((x) => x.code === 'TITULAIRE');
     for (const x of others) {
-      const u = await c.post('/tenants/' + r.tenant.id + '/users', { username: x.username, ...split(x.name), email: x.email || null, roleIds: [owner.id] });
-      accounts.push({ username: x.username, password: u.temporaryPassword || '(envoyé par e-mail)' });
+      const u = await c.post('/tenants/' + r.tenant.id + '/users', { username: x.username, ...split(x.name), email: x.email || null, phone: x.phone || null, whatsapp: x.phone || null, roleIds: [owner.id] });
+      accounts.push({ username: x.username, name: x.name, phone: x.phone || '', password: u.temporaryPassword || '(envoyé par e-mail)' });
     }
   }
   await tenants();
-  return { code: r.tenant.code, accounts };
+  return { code: r.tenant.code, name: r.tenant.name, accounts };
 });
 
 route('PUT', '/tenants/:code', async ({ params, body }) => {
@@ -186,8 +214,13 @@ route('PUT', '/tenants/:code', async ({ params, body }) => {
       phone: body.Phone ?? t.phone, phone2: t.phone2, email: (body.Email ?? t.email) || null, website: t.website, latitude: t.latitude, longitude: t.longitude
     });
   }
-  if (['Plan', 'MonthlyFee', 'ExpiresAt', 'Notes'].some((k) => body[k] !== undefined)) {
-    await c.put('/tenants/' + id + '/subscription', { plan: body.Plan ?? t.subscriptionPlan, start: t.subscriptionStart, end: body.ExpiresAt || t.subscriptionEnd, amount: Number(body.MonthlyFee ?? t.subscriptionAmount) || 0, notes: body.Notes ?? t.subscriptionNotes });
+  if (['Plan', 'MonthlyFee', 'ExpiresAt', 'Notes', 'IsDemo'].some((k) => body[k] !== undefined)) {
+    let plan = body.Plan ?? t.subscriptionPlan;
+    if (body.IsDemo === 'YES') plan = 'DEMO';
+    else if (body.IsDemo === 'NO' && plan === 'DEMO') plan = 'Standard';
+    const pays = String(t.subscriptionNotes || '').split('\n').filter((l) => PAY_RX.test(l));
+    const notes = body.Notes !== undefined ? [body.Notes, ...pays].filter(Boolean).join('\n') : t.subscriptionNotes;
+    await c.put('/tenants/' + id + '/subscription', { plan, start: t.subscriptionStart, end: body.ExpiresAt === undefined ? t.subscriptionEnd : body.ExpiresAt || null, amount: Number(body.MonthlyFee ?? t.subscriptionAmount) || 0, notes });
   }
   if (body.NewCode) throw new Error('L\'identifiant d\'une pharmacie ne se change pas sur IGS Pharma v2.');
   await tenants();
@@ -222,7 +255,8 @@ route('POST', '/tenants/:code/payments', async ({ params, body }) => {
   const base = t.subscriptionEnd && t.subscriptionEnd > new Date().toISOString().slice(0, 10) ? new Date(t.subscriptionEnd) : new Date();
   base.setMonth(base.getMonth() + (Number(body.Months) || 1));
   const end = base.toISOString().slice(0, 10);
-  const note = `Paiement ${Number(body.Amount) || 0} F (${body.Method || 'Espèces'}) le ${new Date().toLocaleDateString('fr-FR')}`;
+  const paid = body.PaidAt ? new Date(body.PaidAt) : new Date();
+  const note = `Paiement ${Number(body.Amount) || 0} F (${body.Method || 'Espèces'}${body.Ref ? ', réf. ' + String(body.Ref).replace(/[()\n]/g, ' ') : ''}) le ${paid.toLocaleDateString('fr-FR')} · ${Number(body.Months) || 1} mois · jusqu'au ${end}`;
   await c.put('/tenants/' + id + '/subscription', { plan: t.subscriptionPlan, start: t.subscriptionStart, end, amount: t.subscriptionAmount, notes: [t.subscriptionNotes, note].filter(Boolean).join('\n') });
   return { invoice: note, expiresAt: end };
 });
@@ -230,7 +264,9 @@ route('POST', '/tenants/:code/payments', async ({ params, body }) => {
 /* ---------------------------------------------------------- journal et statistiques */
 route('GET', '/journal', async () => ({ rows: (await pages('/audit')).map((a) => ({ Date: dt(a.createdAt), Dev: a.actorName || '', Action: a.action, Target: [a.entityType, a.entityId].filter(Boolean).join(' '), Details: a.details ? JSON.stringify(a.details) : '' })) }));
 route('GET', '/stats', async () => {
-  const [d, list] = await Promise.all([c.get('/dashboard'), tenants()]);
+  const [d, list, usage] = await Promise.all([c.get('/dashboard'), tenants(), c.get('/tenants-overview').catch(() => [])]);
+  const demoIds = new Set(list.filter((t) => t.subscriptionPlan === 'DEMO').map((t) => t.id));
+  const realUsage = usage.filter((u) => !demoIds.has(u.tenantId));
   // 12 derniers mois (AAAA-MM), pharmacies créées par mois ; ventes et encaissements restent propres à chaque pharmacie
   const months = [];
   const now = new Date();
@@ -240,8 +276,8 @@ route('GET', '/stats', async () => {
   return {
     months,
     totals: { tenants: list.length, suspended: list.filter((t) => t.status === 'SUSPENDED').length, mrr: active.reduce((a, t) => a + (Number(t.subscriptionAmount) || 0), 0),
-      paying: active.filter((t) => Number(t.subscriptionAmount) > 0).length, trial: active.filter((t) => !(Number(t.subscriptionAmount) > 0)).length, users: d.totalUsers, products: 0 },
-    active: months.map(() => 0), created: months.map((m) => list.filter((t) => String(t.createdAt || '').slice(0, 7) === m).length),
+      paying: active.filter((t) => Number(t.subscriptionAmount) > 0).length, trial: active.filter((t) => !(Number(t.subscriptionAmount) > 0)).length, users: d.totalUsers, products: usage.reduce((a, u) => a + (u.products || 0), 0) },
+    active: months.map((m, i) => (i === months.length - 1 ? realUsage.filter((u) => u.sales30 > 0).length : 0)), created: months.map((m) => list.filter((t) => String(t.createdAt || '').slice(0, 7) === m).length),
     paid: months.map(() => 0), questions: months.map(() => 0)
   };
 });

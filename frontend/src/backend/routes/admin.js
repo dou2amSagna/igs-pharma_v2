@@ -14,11 +14,22 @@ async function showTemporary(username, r) {
     if (r && r.emailSent) await useUi().ask({ title: 'Compte ' + username, icon: 'check', message: 'Un e-mail avec un mot de passe provisoire a été envoyé à l\'utilisateur.', buttons: [{ label: 'OK', value: true, cls: 'primary' }] });
     return;
   }
-  await useUi().ask({
+  const u = r.user || {};
+  let phone = String(u.whatsapp || u.phone || '').replace(/[^\d]/g, '').replace(/^00/, '');
+  if (phone.length === 9 && /^[37]/.test(phone)) phone = '221' + phone;
+  const until = r.temporaryPasswordExpiresAt ? ' (valable jusqu\'au ' + new Date(r.temporaryPasswordExpiresAt).toLocaleString('fr-FR') + ')' : '';
+  const choice = await useUi().ask({
     title: 'Mot de passe provisoire', icon: 'lock',
-    message: `Identifiant : <b>${esc(username)}</b><br>Mot de passe provisoire : <b style="font-size:18px;letter-spacing:1px">${esc(r.temporaryPassword)}</b><br><br>Communiquez-le à l'utilisateur : il devra le changer à sa première connexion${r.temporaryPasswordExpiresAt ? ' (valable jusqu\'au ' + new Date(r.temporaryPasswordExpiresAt).toLocaleString('fr-FR') + ')' : ''}.`,
-    buttons: [{ label: 'C\'est noté', value: true, cls: 'primary' }]
+    message: `Identifiant : <b>${esc(username)}</b><br>Mot de passe provisoire : <b style="font-size:18px;letter-spacing:1px">${esc(r.temporaryPassword)}</b><br><br>`
+      + (r.emailSent ? `Un e-mail a aussi été mis en file d'envoi vers ${esc(u.email || '')}. S'il n'arrive pas, envoyez-le par WhatsApp.` : 'Communiquez-le à l\'utilisateur, par exemple par WhatsApp.')
+      + ` Il devra le changer à sa première connexion${until}.`,
+    buttons: [{ label: 'Envoyer par WhatsApp', value: 'wa', cls: 'secondary' }, { label: 'C\'est noté', value: true, cls: 'primary' }]
   });
+  if (choice === 'wa') {
+    const text = [`Bonjour ${u.firstName || ''},`, 'Votre compte IGS Pharma :', `Identifiant : ${username}`, `Mot de passe provisoire : ${r.temporaryPassword}`,
+      'Il vous sera demandé de le changer à la première connexion.', `Connexion : ${location.origin}/login`].join('\n');
+    window.open('https://wa.me/' + phone + '?text=' + encodeURIComponent(text), '_blank', 'noopener');
+  }
 }
 
 /* ------------------------------------------------------------------ utilisateurs */

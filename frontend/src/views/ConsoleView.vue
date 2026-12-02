@@ -41,6 +41,7 @@
         <CPharmacies v-if="tab === 'pharmacies'" :key="'ph' + nonce" :open="openCode" @changed="refreshBadges" />
         <CProfiles v-else-if="tab === 'profils'" :me="dev" />
         <CStats v-else-if="tab === 'stats'" />
+        <CMail v-else-if="tab === 'mail'" />
         <CFinances v-else-if="tab === 'finances'" />
         <CSupport v-else-if="tab === 'support'" @changed="refreshBadges" @open="openPharmacy" />
         <CSupervision v-else-if="tab === 'supervision'" @changed="refreshBadges" @open="openPharmacy" />
@@ -62,6 +63,7 @@ import { capi, consoleToken, onConsoleExpired } from '../utils/consoleApi.js';
 import CPharmacies from './console/CPharmacies.vue';
 import CStats from './console/CStats.vue';
 import CProfiles from './console/CProfiles.vue';
+import CMail from './console/CMail.vue';
 import CFinances from './console/CFinances.vue';
 import CSupport from './console/CSupport.vue';
 import CSupervision from './console/CSupervision.vue';
@@ -74,7 +76,7 @@ import CSettings from './console/CSettings.vue';
 
 const TABS = [
   { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'profils', l: 'Profils types', i: 'shield' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' },
-  { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
+  { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'mail', l: 'Messagerie', i: 'mail' }, { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
 ];
 const dev = ref(null), err = ref(''), busy = ref(false), needCode = ref(false), brand = ref('IGS Pharma');
 const lf = ref({ email: '', password: '', code: '' }), pw = ref({ old: '', n1: '', n2: '' });

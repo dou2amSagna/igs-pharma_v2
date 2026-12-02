@@ -72,7 +72,7 @@ import { useUi } from '../../stores/ui.js';
 import { cj } from '../../utils/consoleApi.js';
 import { fd } from './fmt.js';
 
-const props = defineProps({ tenantId: { type: String, required: true } });
+const props = defineProps({ tenantId: { type: String, required: true }, code: { type: String, default: '' }, name: { type: String, default: '' } });
 const ui = useUi();
 const base = computed(() => '/tenants/' + props.tenantId);
 const rows = ref(null), roles = ref([]), perms = ref([]), q = ref(''), ed = ref(null), ov = ref(null);
@@ -105,14 +105,44 @@ async function save() {
   });
   if (!r) return;
   ed.value = null;
-  if (r.temporaryPassword) await ui.ask({ title: 'Compte créé', icon: 'check', message: `Identifiant : <b>${r.user.username}</b><br>Mot de passe provisoire : <b>${r.temporaryPassword}</b><br>${r.emailSent ? 'Il a aussi été envoyé par e-mail.' : 'Transmettez-le à la personne : il devra être changé à la première connexion.'}`, buttons: [{ label: 'Fermer', value: true, cls: 'primary' }] });
+  if (r.temporaryPassword) await credentials('Compte créé', { ...r.user, whatsapp: info.whatsapp, phone: info.phone }, r);
   else ui.toast('Utilisateur enregistré.');
   load();
+}
+
+// ------------------------------------------------ transmission des identifiants (e-mail, WhatsApp, copie)
+let appUrl = '';
+const escH = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+/** Numéro international pour wa.me : un numéro sénégalais à 9 chiffres reçoit le préfixe 221. */
+function waNumber(n) {
+  let d = String(n || '').replace(/[^\d]/g, '').replace(/^00/, '');
+  if (d.length === 9 && /^[37]/.test(d)) d = '221' + d;
+  return d;
+}
+async function credentials(title, user, r) {
+  if (!appUrl) appUrl = (await cj.get('/tenants-overview/app-url').catch(() => ({}))).url || location.origin;
+  const link = appUrl.replace(/\/$/, '') + '/login' + (props.code ? '?pharmacie=' + encodeURIComponent(props.code) : '');
+  const text = [`Bonjour ${user.firstName || ''},`, `Votre compte IGS Pharma${props.name ? ' (' + props.name + ')' : ''} :`,
+    props.code ? `Code pharmacie : ${props.code}` : '', `Identifiant : ${user.username}`, `Mot de passe provisoire : ${r.temporaryPassword}`,
+    'Il vous sera demandé de le changer à la première connexion.', `Connexion : ${link}`].filter(Boolean).join('\n');
+  const phone = waNumber(user.whatsapp || user.phone);
+  const mail = r.emailSent
+    ? `Un e-mail a été mis en file d'envoi vers ${escH(user.email)}. S'il n'arrive pas, envoyez les identifiants par WhatsApp.`
+    : 'Aucun e-mail renseigné : transmettez les identifiants par WhatsApp ou de vive voix.';
+  for (;;) {
+    const choice = await ui.ask({ title, icon: 'lock',
+      message: `Identifiant : <b>${escH(user.username)}</b><br>Mot de passe provisoire : <b style="font-size:17px;letter-spacing:1px">${escH(r.temporaryPassword)}</b><br>${mail}`
+        + (phone ? `<br><small>WhatsApp : +${escH(phone)}</small>` : '<br><small>Aucun numéro sur la fiche : WhatsApp vous demandera le destinataire.</small>'),
+      buttons: [{ label: 'Copier le message', value: 'copy', cls: 'secondary' }, { label: 'Envoyer par WhatsApp', value: 'wa', cls: 'primary' }, { label: 'Fermer', value: 'close', cls: 'secondary' }] });
+    if (choice === 'wa') { window.open('https://wa.me/' + phone + '?text=' + encodeURIComponent(text), '_blank', 'noopener'); return; }
+    if (choice !== 'copy') return;
+    try { await navigator.clipboard.writeText(text); ui.toast('Message copié.'); } catch (e) { ui.toast('Copie impossible dans ce navigateur.', true); }
+  }
 }
 async function resetPw(u) {
   if (!(await ui.confirm('Nouveau mot de passe', `Générer un mot de passe provisoire pour ${u.firstName} ${u.lastName} ? L'ancien ne fonctionnera plus.`, 'Générer'))) return;
   const r = await ui.run('…', () => cj.post(base.value + '/users/' + u.id + '/reset-password', {}));
-  if (r) await ui.ask({ title: 'Mot de passe provisoire', icon: 'lock', message: `Identifiant : <b>${u.username}</b><br>Mot de passe provisoire : <b>${r.temporaryPassword}</b><br>${r.emailSent ? 'Envoyé aussi par e-mail.' : ''}`, buttons: [{ label: 'Fermer', value: true, cls: 'primary' }] });
+  if (r) await credentials('Mot de passe provisoire', u, r);
   load();
 }
 async function toggle(u) {
