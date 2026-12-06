@@ -29,6 +29,8 @@ class PilltrackMigrationIT extends IntegrationTest {
     @Autowired TenantRepository tenants;
     @Autowired TenantAdminService tenantAdmin;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.igspharma.pos.SaleService sales;
+    @Autowired com.igspharma.catalog.CatalogService catalog;
 
     private Tenant tenant;
 
@@ -72,6 +74,7 @@ class PilltrackMigrationIT extends IntegrationTest {
                 "TESTOL 500MG CP B/20";"4";"";"Autre";"1";"TESTOL4";"3400000000017";"Rayon";"1000";"1500";"0";"2";"10";"";"";"";"";"3";"0";"Normal";"30/04/2030";"Oui"
                 "PARATEST CP B/1000";"84";"";"Autre";"1";"PARAT84";"";"Rayon";"7090";"9000";"2";"1";"";"Liste I";"comprimé";"100";"90";"1";"50";"Stock bas";"30/06/2029";"Oui"
                 "JAMAISVU SIROP";"9";"";"Autre";"1";"JAMAIS9";"";"";"500";"800";"1";"1";"";"";"";"";"";"0";"0";"Jamais reçu";"";"Oui"
+                "SERINGTEST CH";"5";"";"Autre";"1";"SERINGT";"";"";"5000";"100";"0";"1";"";"";"";"";"";"2";"0";"Normal";"";"Oui"
                 """);
         f.put("rayons.csv", """
                 "Rayon";"Type";"Ordre";"Médicaments"
@@ -86,6 +89,7 @@ class PilltrackMigrationIT extends IntegrationTest {
                 "Médicament";"Dosage";"Code";"Catégorie";"Rayon";"Lot";"Péremption";"Boîtes";"Vrac (unités)";"Coût unitaire";"Valeur (achat)";"Prix public";"Reçu le";"État"
                 "TESTOL 500MG CP B/20";"4";"TESTOL4-4";"1";"Rayon";"";"30/04/2030";"3";"0";"1000";"3000";"1500";"18/11/2026";""
                 "PARATEST CP B/1000";"84";"PARAT84-84";"1";"Rayon";"";"30/06/2029";"1";"50";"7090";"10635";"9000";"17/11/2026";""
+                "SERINGTEST CH";"5";"SERINGT";"1";"";"";"31/12/2030";"2";"0";"5000";"10000";"100";"18/11/2026";""
                 """);
         f.put("dispensations.csv", """
                 "Numéro";"Date";"Client";"Préparée par";"Encaissée par";"Paiement";"Opérateur";"Articles";"Total TTC";"TVA";"Coût d’achat";"Remise";"Motif de la remise";"À crédit";"Payé avec l’avoir";"Organisme";"Part de l’organisme";"Avoirs";"Annulée";"Importée de l’ancien logiciel"
@@ -155,13 +159,15 @@ class PilltrackMigrationIT extends IntegrationTest {
         var dry = in(() -> migration.run(zip, new PilltrackMigrationService.Options(false, false, false, "WAVE")));
         assertThat(dry.applied()).isFalse();
         assertThat(dry.exportedAt()).isEqualTo("05/12/2026 23:20:47");
-        assertThat(dry.result()).as(String.valueOf(dry.anomalies())).containsEntry("articlesCrees", 2L).containsEntry("articlesJamaisRecusNonRepris", 1L)
-                .containsEntry("lotsOuverture", 2L).containsEntry("ventes", 3L).containsEntry("ventesAnnulees", 1L)
+        assertThat(dry.result()).as(String.valueOf(dry.anomalies())).containsEntry("articlesCrees", 3L).containsEntry("articlesJamaisRecusNonRepris", 1L)
+                .containsEntry("articlesAConfigurerAvantVente", 1L)
+                .containsEntry("lotsOuverture", 3L).containsEntry("ventes", 3L).containsEntry("ventesAnnulees", 1L)
                 .containsEntry("avoirs", 1L).containsEntry("avoirsDeVentesAnnulees", 1L).containsEntry("sessionsDeCaisse", 1L)
                 .containsEntry("facturesFournisseurs", 2L).containsEntry("resteAPayerFournisseurs", 119195L)
                 .containsEntry("depensesAchatsEcartees", 1L).containsEntry("depenses", 1L).containsEntry("dettesClients", 2500L);
         assertThat(dry.anomalies()).anyMatch(a -> a.contains("Coût corrigé (boîte → unité)") && a.contains("709000 → 7090"))
-                .anyMatch(a -> a.contains("Taux de TVA PillTrack non standard"))
+                .anyMatch(a -> a.contains("Taux de TVA PillTrack de 2 % conservé tel quel"))
+                .anyMatch(a -> a.contains("Conditionnement à configurer avant la vente : « SERINGTEST CH »"))
                 .anyMatch(a -> a.contains("Dosage PillTrack exporté sous forme de code numérique"));
         assertThat(dry.checks()).allSatisfy(c -> assertThat(c.imported()).as(c.label()).isEqualTo(c.expected()));
         assertThat(dry.usersToCreate()).singleElement().satisfies(u -> assertThat(u).containsEntry("profilIgs", "TITULAIRE"));
@@ -182,6 +188,30 @@ class PilltrackMigrationIT extends IntegrationTest {
         assertThat(count("select count(*) from expenses where legacy_ref like 'pilltrack:%'")).isEqualTo(1);
         assertThat(count("select count(*) from legacy_records where source = 'pilltrack' and kind = 'journal'")).isEqualTo(2);
         assertThat(count("select count(*) from prescribers where legacy_ref like 'pilltrack:%'")).isEqualTo(1);
+        assertThat(count("select count(*) from products where internal_code = 'PARAT84' and vat_rate = 2")).as("TVA PillTrack conservée").isEqualTo(1);
+        assertThat(count("select reorder_max from products where internal_code = 'PARAT84'")).as("maximum = 5 × minimum").isEqualTo(5);
+
+        // article au conditionnement douteux : stock repris en boîtes, vente refusée jusqu'à l'enregistrement de la fiche
+        assertThat(count("select count(*) from products where internal_code = 'SERINGT' and unit_setup_required")).isEqualTo(1);
+        assertThat(count("select sum(b.sealed_boxes) from batches b join products p on p.id = b.product_id where p.internal_code = 'SERINGT'"))
+                .isEqualTo(2);
+        java.util.UUID seringue = in(() -> jdbc.queryForObject("select id from products where internal_code = 'SERINGT'", java.util.UUID.class));
+        var line = new com.igspharma.pos.SaleDtos.LineRequest(seringue, null, com.igspharma.catalog.domain.CatalogEnums.SaleMode.BOX, 1,
+                null, null, null);
+        var sale = new com.igspharma.pos.SaleDtos.SaleRequest(null, null, null, java.util.List.of(line), null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> in(() -> sales.preview(sale)))
+                .isInstanceOfSatisfying(com.igspharma.common.api.ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(com.igspharma.common.api.ErrorCode.PRODUCT_UNIT_SETUP_REQUIRED));
+        in(() -> {
+            var p = catalog.get(seringue);
+            return catalog.update(seringue, new com.igspharma.catalog.CatalogDtos.ProductRequest(p.name(), p.internalCode(), p.dci(),
+                    p.dosage(), p.form(), p.packaging(), p.laboratory(), p.categoryId(), p.shelfId(), p.drugSchedule(), p.rubric(),
+                    p.socialList(), p.rxRequired(), p.vatRate(), p.purchasePriceBox(), 10000L, true, 100, "seringue", 100L,
+                    p.reorderMin(), p.reorderMax(), true, null, null, p.globalProductId(), null), true);
+        });
+        assertThat(count("select count(*) from products where internal_code = 'SERINGT' and unit_setup_required")).as("fiche revue").isZero();
+        assertThat(in(() -> sales.preview(sale)).total()).isEqualTo(10000);
 
         // 3) rejouée avec l'export de la bascule : une vente en plus, rien en double, stock aligné
         Map<String, String> later = files(3000);

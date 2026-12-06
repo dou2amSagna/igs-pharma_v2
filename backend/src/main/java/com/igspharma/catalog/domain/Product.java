@@ -84,6 +84,10 @@ public class Product extends TenantAuditedEntity {
     private String productFamily;
     /** Identifiant d'origine (reprise IGS v1 : « v1:<articleID> »). */
     private String legacyRef;
+    /** Conditionnement à vérifier (reprise) : invendable tant que la fiche n'a pas été revue et enregistrée. */
+    @Column(nullable = false)
+    private boolean unitSetupRequired;
+    private String unitSetupNote;
 
     /** Coût d'une unité de détail (pour valoriser les unités ouvertes). */
     public long unitCost() {

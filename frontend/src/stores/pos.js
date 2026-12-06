@@ -81,6 +81,7 @@ export const usePos = defineStore('pos', {
       const step = 1 / pk.perBox;
       const free = (p.ProductType === 'Service' || p.ProductType === 'Prestation') && num(p.SellingPrice) === 0;
       if (!free && num(p.SellingPrice) <= 0) { ui.toast(`${p.ProductName} : prix à fixer. Le propriétaire doit fixer son prix avant la vente.`, true); return; }
+      if (yes(p.UnitSetupRequired)) { ui.toast(`${p.ProductName} : nombre d'unités par boîte à configurer sur la fiche article (Produits), puis enregistrer, avant de le vendre.`, true); return; }
       const d = daysUntil(p.ExpiryDate);
       if (d !== null && d < 0) { ui.toast(`${p.ProductName} est PÉRIMÉ (${p.ExpiryDate}) : vente impossible.`, true); return; }
       const key = lineKey(p.ProductID, u);

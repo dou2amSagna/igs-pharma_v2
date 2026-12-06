@@ -10,7 +10,7 @@
   <div v-if="!rows" class="skel" style="height:380px"></div>
   <DataTable v-else :rows="rows" :columns="cols" export-name="Produits" :per="10" sort="ProductName" :initial-dir="1">
     <template #cell-ImageURL="{ row }"><div class="prodImg" style="width:42px;height:42px;margin:0;border-radius:9px"><ProductImage :url="row.ImageURL" :category="row.Category" :icon-size="20" /></div></template>
-    <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span><br><small style="color:var(--muted)">{{ row.SubCategory }} {{ row.SizeVolume }}</small></template>
+    <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span><span v-if="row.UnitSetupRequired === 'YES'" class="pill warn setupPill" :title="row.UnitSetupNote + ' — ouvrez la fiche, réglez les unités par boîte puis enregistrez.'"><span aria-hidden="true">⚠</span> Unités par boîte à configurer</span><br><small style="color:var(--muted)">{{ row.SubCategory }} {{ row.SizeVolume }}</small></template>
     <template #cell-SellingPrice="{ value }"><b style="color:var(--price)">{{ money(value, session.settings) }}</b></template>
     <template #cell-TaxRate="{ value }">{{ value === null || value === '' ? 'défaut' : value + ' %' }}</template>
     <template #cell-CurrentStock="{ row }">

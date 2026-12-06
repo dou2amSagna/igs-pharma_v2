@@ -58,6 +58,7 @@ public enum ErrorCode {
     INVENTORY_STATE(HttpStatus.CONFLICT, "Opération impossible dans l'état actuel de l'inventaire"),
     IMPORT_NOT_FOUND(HttpStatus.NOT_FOUND, "Import introuvable"),
     PRODUCT_INACTIVE(HttpStatus.CONFLICT, "Article inactif"),
+    PRODUCT_UNIT_SETUP_REQUIRED(HttpStatus.CONFLICT, "Unités par boîte à configurer sur la fiche avant de vendre cet article"),
 
     // Caisse
     CASH_SESSION_REQUIRED(HttpStatus.CONFLICT, "Aucune session de caisse ouverte"),

@@ -37,6 +37,7 @@
             <span v-else-if="yes(p.PrescriptionRequired)" class="rxTag">Rx</span>
             <span v-if="yes(p.StockTracking)" class="prodStock" :class="{ low: num(p.CurrentStock) <= num(p.ReorderLevel) }" :title="describeStock(p, p.CurrentStock)">{{ stockShort(p) }}</span>
             <span v-if="expiry(p)" class="expTag" :class="expiry(p).cls">{{ expiry(p).txt }}</span>
+            <span v-if="yes(p.UnitSetupRequired)" class="setupTag" title="Unités par boîte à configurer sur la fiche avant de vendre cet article"><span aria-hidden="true">⚠</span> À configurer</span>
             <div class="prodImg"><ProductImage :url="p.ImageURL" :category="p.Category" /></div>
             <div class="prodName">{{ p.ProductName }}</div>
             <div v-if="toFix(p)" class="prodPrice" style="color:var(--danger)">Prix à fixer</div>
