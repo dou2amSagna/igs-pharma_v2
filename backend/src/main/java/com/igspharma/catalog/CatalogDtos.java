@@ -78,7 +78,21 @@ public final class CatalogDtos {
             Boolean trackStock,
             Map<String, Object> attributes,
             List<@Valid BarcodeDto> barcodes,
-            @Schema(description = "Fiche du catalogue de référence liée") UUID globalProductId) {
+            @Schema(description = "Fiche du catalogue de référence liée") UUID globalProductId,
+            @Size(max = 30) @Schema(description = "Famille (liste PRODUCT_FAMILY) ; vide = inchangée") String productFamily) {
+
+        /** Sans famille (inchangée). */
+        public ProductRequest(String name, String internalCode, String dci, String dosage, String form, String packaging,
+                              String laboratory, UUID categoryId, UUID shelfId, DrugSchedule drugSchedule, String rubric,
+                              Boolean socialList, Boolean rxRequired, BigDecimal vatRate, Long purchasePriceBox,
+                              Long salePriceBox, Boolean retailEnabled, Integer unitsPerBox, String retailUnitLabel,
+                              Long retailPrice, Integer reorderMin, Integer reorderMax, Boolean trackStock,
+                              Map<String, Object> attributes, List<BarcodeDto> barcodes, UUID globalProductId) {
+            this(name, internalCode, dci, dosage, form, packaging, laboratory, categoryId, shelfId, drugSchedule, rubric,
+                    socialList, rxRequired, vatRate, purchasePriceBox, salePriceBox, retailEnabled, unitsPerBox,
+                    retailUnitLabel, retailPrice, reorderMin, reorderMax, trackStock, attributes, barcodes,
+                    globalProductId, null);
+        }
     }
 
     public record StockSummary(int boxes, int units, int totalUnits, int batchCount, long valueAtCost) {
@@ -92,7 +106,7 @@ public final class CatalogDtos {
                                   int reorderMax, boolean trackStock, ProductStatus status,
                                   Map<String, Object> attributes, List<BarcodeDto> barcodes, UUID globalProductId,
                                   int completeness, List<String> missingFields, UUID imageMediaId,
-                                  StockSummary stock, Instant updatedAt) {
+                                  StockSummary stock, Instant updatedAt, UUID mergedIntoId, String productFamily) {
     }
 
     public record PriceHistoryResponse(long purchasePriceBox, long salePriceBox, Long retailPrice, Instant changedAt,

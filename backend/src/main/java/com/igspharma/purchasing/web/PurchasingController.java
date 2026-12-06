@@ -50,8 +50,10 @@ public class PurchasingController {
     private final SupplierService suppliers;
     private final PurchaseOrderService orders;
     private final DeliveryService deliveries;
+    private final com.igspharma.purchasing.DeliveryImportService deliveryImport;
     private final SupplierReturnService returns;
     private final PurchasingDocumentService documents;
+    private final com.igspharma.platform.ThresholdService thresholds;
 
     // ---------------------------------------------------------- fournisseurs
 
@@ -87,10 +89,12 @@ public class PurchasingController {
 
     @Operation(summary = "Articles à commander (seuils, ventes récentes, stock, quantités déjà en commande)")
     @GetMapping("/suggestions")
-    public List<PurchasingDtos.Suggestion> suggestions(@RequestParam(defaultValue = "15") int coverDays,
-                                                       @RequestParam(defaultValue = "30") int historyDays,
+    public List<PurchasingDtos.Suggestion> suggestions(@RequestParam(required = false) Integer coverDays,
+                                                       @RequestParam(required = false) Integer historyDays,
                                                        @RequestParam(required = false) UUID supplierId) {
-        return orders.suggestions(Math.max(1, coverDays), Math.max(7, historyDays), supplierId);
+        com.igspharma.platform.ThresholdService.Thresholds t = thresholds.get();
+        return orders.suggestions(Math.max(1, coverDays != null ? coverDays : t.orderCoverDays()),
+                Math.max(7, historyDays != null ? historyDays : t.orderHistoryDays()), supplierId);
     }
 
     @Operation(summary = "Créer un BC à partir des suggestions")
@@ -173,6 +177,18 @@ public class PurchasingController {
                                                           @RequestParam(required = false) UUID orderId,
                                                           @RequestPart("file") MultipartFile file) {
         return deliveries.importFile(supplierId, orderId, file);
+    }
+
+    @Operation(summary = "Lire un BL ou une facture quelconque (tableur déjà lu ou PDF texte) et rapprocher les lignes du catalogue, sans rien enregistrer")
+    @PostMapping("/deliveries/import/preview")
+    public com.igspharma.purchasing.DeliveryImportService.Preview importPreview(@RequestBody com.igspharma.purchasing.DeliveryImportService.PreviewRequest req) {
+        return deliveryImport.preview(req);
+    }
+
+    @Operation(summary = "Rapprocher des libellés ou des codes du catalogue (suggestions)")
+    @PostMapping("/deliveries/import/match")
+    public List<com.igspharma.purchasing.DeliveryImportService.Line> importMatch(@RequestBody List<com.igspharma.purchasing.DeliveryImportService.MatchLine> lines) {
+        return deliveryImport.match(lines);
     }
 
     @GetMapping("/deliveries")

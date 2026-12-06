@@ -1,0 +1,434 @@
+<template>
+  <!-- ===== liste des inventaires ===== -->
+  <template v-if="!cur">
+    <PageHead title="Inventaires" sub="Comptage lot par lot, à plusieurs et à l'aveugle, pendant que la pharmacie reste ouverte.">
+      <button v-if="session.canWrite('inventories')" class="btn primary" @click="openNew"><AppIcon name="plus" :size="15" />Créer un inventaire</button>
+    </PageHead>
+    <div class="sumChips">
+      <div class="sumChip">Seuil d'alerte des écarts<b>{{ threshold }} unité(s)</b></div>
+      <button v-if="session.isAdmin" class="btn ghost sm" @click="setThreshold">Modifier le seuil</button>
+    </div>
+    <DataTable :rows="list || []" :columns="listCols" empty-icon="layers">
+      <template #cell-InvID="{ row }"><a href="#" @click.prevent="open(row.InvID)"><b>{{ row.InvID }}</b></a></template>
+      <template #cell-Mode="{ row }">{{ KIND[row.Kind || 'stock'] }}{{ row.Mode === 'check' ? ' (contrôle)' : '' }}</template>
+      <template #cell-Scope="{ row }">{{ SCOPE[row.Scope] }}{{ row.Scope === 'zones' ? ' : ' + JSON.parse(row.ZonesJSON || '[]').join(', ') : '' }}</template>
+      <template #cell-Status="{ value }"><span class="pill" :class="value === 'Validated' ? 'ok' : value === 'Cancelled' ? 'bad' : 'warn'">{{ IST[value] }}</span></template>
+      <template #actions="{ row }"><button class="rowBtn" title="Ouvrir" @click="open(row.InvID)"><AppIcon name="eye" :size="14" /></button></template>
+    </DataTable>
+    <div class="card" style="margin-top:14px"><div class="cardBody fHint" style="line-height:1.7">
+      <b>Bonnes pratiques.</b> Un ou plusieurs rayons par personne, les lettres pour partager un grand rayon. Scanner une boîte puis taper la quantité du lot.
+      Compter les produits qui se vendent beaucoup à l'ouverture ou à la fermeture. Un même lot en rayon et en réserve : deux comptages qui s'additionnent.
+      Un inventaire partiel ne touche qu'aux lots comptés : on peut faire un rayon par jour.
+    </div></div>
+  </template>
+
+  <!-- ===== un inventaire ===== -->
+  <template v-else>
+    <PageHead :title="cur.inventory.Title" :sub="cur.inventory.InvID + ' · ' + cur.inventory.KindLabel + ' · ' + (cur.inventory.Mode === 'check' ? 'contrôle de rayon (sans quantités)' : 'comptage des quantités') + (cur.inventory.Kind === 'dispensation' ? ' · délivrés du ' + fmtDate(cur.inventory.PeriodFrom) + ' au ' + fmtDate(cur.inventory.PeriodTo) : ' · ' + SCOPE[cur.inventory.Scope])">
+      <button class="btn ghost" @click="close"><AppIcon name="x" :size="15" />Liste</button>
+      <button class="btn secondary" @click="exportXlsx"><AppIcon name="download" :size="15" />Excel</button>
+      <template v-if="canW">
+        <button v-if="st === 'Draft'" class="btn primary" @click="act('start', 'Démarrer le comptage', 'Le stock de chaque lot est noté maintenant (« Début ») ; les rayons comptés sont verrouillés jusqu\'à la fin.')"><AppIcon name="play" :size="15" />Démarrer le comptage</button>
+        <template v-if="st === 'Counting'">
+          <button class="btn teal" @click="showQr"><AppIcon name="pos" :size="15" />Compter par téléphone (QR code)</button>
+          <button class="btn secondary" @click="countHere"><AppIcon name="pos" :size="15" />Compter avec ce téléphone</button>
+          <button class="btn secondary" @click="declare"><AppIcon name="plus" :size="15" />Déclarer un lot</button>
+          <button class="btn secondary" @click="unknownForm"><AppIcon name="alert" :size="15" />Produit inconnu</button>
+          <button class="btn primary" @click="finish"><AppIcon name="check" :size="15" />Terminer le comptage</button>
+        </template>
+      </template>
+      <template v-if="cur.owner">
+        <button v-if="st === 'ToValidate'" class="btn secondary" @click="act('reopen', 'Rouvrir le comptage', 'L\'équipe pourra de nouveau compter.')"><AppIcon name="refresh" :size="15" />Rouvrir</button>
+        <button v-if="st === 'ToValidate'" class="btn primary" @click="validateOpen = true"><AppIcon name="check" :size="15" />Valider et corriger le stock</button>
+        <button v-if="['Draft', 'Counting', 'ToValidate'].includes(st)" class="btn danger" @click="act('cancel', 'Annuler l\'inventaire', 'Il est fermé sans toucher au stock ; les téléphones sont déconnectés.', true)"><AppIcon name="x" :size="15" />Annuler</button>
+      </template>
+    </PageHead>
+
+    <div class="sumChips">
+      <div class="sumChip">État<b>{{ IST[st] }}</b></div>
+      <div class="sumChip">Lots<b>{{ cur.summary.lots }}</b></div>
+      <div class="sumChip">Comptés<b>{{ cur.summary.counted }} / {{ cur.summary.lots }}</b></div>
+      <div v-if="cur.inventory.Mode === 'check'" class="sumChip">Lots attendus trouvés<b>{{ cur.summary.found }} / {{ cur.summary.expectedFound }}</b></div>
+      <template v-if="cur.owner && cur.inventory.Mode === 'count'">
+        <div class="sumChip">Écarts au-delà du seuil<b :style="{ color: cur.summary.overThreshold ? 'var(--danger)' : '' }">{{ cur.summary.overThreshold }}</b></div>
+        <div class="sumChip">Ventes à classer<b :style="{ color: cur.summary.pendingDecisions ? 'var(--warnc)' : '' }">{{ cur.summary.pendingDecisions }}</b></div>
+        <div class="sumChip">Écart de valeur<b :style="{ color: cur.summary.gapValue < 0 ? 'var(--danger)' : 'var(--price)' }">{{ m(cur.summary.gapValue) }}</b></div>
+      </template>
+      <div v-if="cur.inventory.qrActive" class="sumChip">QR code<b style="color:var(--price)">actif</b></div>
+    </div>
+
+    <!-- compteurs -->
+    <div v-if="cur.counters.length" class="card mb14">
+      <div class="cardHead"><h3><AppIcon name="users" :size="16" /> Compteurs</h3></div>
+      <div class="cardBody counters">
+        <div v-for="c in cur.counters" :key="c.CounterID" class="counter" :class="{ off: c.Disconnected === 'YES' }">
+          <div><b>{{ c.Name }}</b> <small>{{ c.Via === 'pc' ? '(ordinateur)' : '(téléphone)' }}</small></div>
+          <div class="fHint" style="margin:2px 0">{{ c.entries }} comptage(s) · vu à {{ (c.LastSeen || '').slice(11, 16) }}<span v-if="c.current"> · compte : {{ c.current }}</span></div>
+          <div v-if="c.zones.length || c.RangeFrom" class="fHint" style="margin:0">Part : {{ c.zones.join(', ') }} {{ c.RangeFrom || c.RangeTo ? '(' + (c.RangeFrom || 'A') + ' à ' + (c.RangeTo || 'Z') + ')' : '' }} · {{ c.partCounted }} / {{ c.partTotal }} lot(s) compté(s)</div>
+          <div v-if="c.Finished === 'YES'" class="pill ok" style="margin-top:4px">✓ A terminé</div>
+          <div v-if="c.Disconnected !== 'YES' && canW && st === 'Counting'" class="rowFlex" style="margin-top:6px;gap:5px">
+            <button class="btn ghost sm" @click="part(c)">Rayons</button>
+            <button v-if="c.Via === 'phone'" class="btn ghost sm" @click="disconnect(c)">Déconnecter</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- produits inconnus -->
+    <div v-if="cur.unknowns.some((u) => u.Status === 'Pending')" class="card mb14" style="border-color:var(--warnc)">
+      <div class="cardHead"><h3><AppIcon name="alert" :size="16" /> Produits inconnus du logiciel</h3></div>
+      <div class="cardBody">
+        <div v-for="u in cur.unknowns.filter((x) => x.Status === 'Pending')" :key="u.UnkID" class="tRow" style="flex-wrap:wrap;gap:6px">
+          <span class="tl"><b>{{ u.Name || '(sans nom)' }}</b> · code {{ u.Barcode || '-' }} · lot {{ u.LotNo || '-' }} {{ u.ExpiryDate }} · {{ fmtNum(u.Qty) }} boîte(s) · {{ u.Zone }} · signalé par {{ u.CounterName }}</span>
+          <span v-if="cur.owner" class="rowFlex" style="gap:5px"><button class="btn secondary sm" @click="resolve(u, 'link')">Associer à une fiche</button><button class="btn primary sm" @click="resolve(u, 'create')">Créer la fiche</button><button class="btn ghost sm" @click="resolve(u, 'dismiss')">Écarter</button></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- lots -->
+    <div class="rowFlex" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
+      <input v-model="q" type="text" placeholder="Médicament, lot, rayon..." style="max-width:260px">
+      <button v-for="(l, k) in FILTERS" :key="k" class="btn sm" :class="filter === k ? 'primary' : 'ghost'" @click="filter = k">{{ l }}</button>
+    </div>
+    <div class="tScroll"><table class="dt">
+      <thead><tr><th></th><th>Médicament</th><th>Lot</th><th>Péremption</th><th>Rayon</th>
+        <template v-if="cur.owner && cur.inventory.Mode === 'count'"><th class="num">Début</th><th class="num">Avant</th><th class="num">Pendant</th><th class="num">Après</th><th class="num">Attendu</th></template>
+        <th class="num">{{ cur.inventory.Mode === 'check' ? 'Constat' : 'Compté' }}</th><th v-if="cur.owner && cur.inventory.Mode === 'count'" class="num">Écart</th><th>Par</th><th></th></tr></thead>
+      <tbody>
+        <template v-for="it in shown" :key="it.ItemID">
+          <tr :class="{ gapRow: cur.owner && it.gap !== null && Math.abs(it.gap) > cur.summary.threshold }">
+            <td><button class="rowBtn" @click="toggle(it.ItemID)">{{ openRows[it.ItemID] ? '▾' : '▸' }}</button></td>
+            <td><b>{{ it.ProductName }}</b><span v-if="it.Declared === 'YES'" class="pill warn" style="margin-left:4px">Déclaré</span><span v-if="it.otherZone" class="pill" style="margin-left:4px">Trouvé en {{ it.otherZone }}</span></td>
+            <td>{{ it.LotNo || '-' }}</td><td>{{ it.ExpiryDate ? fmtDate(it.ExpiryDate) : '-' }}</td><td>{{ it.Zone || '-' }}</td>
+            <template v-if="cur.owner && cur.inventory.Mode === 'count'"><td class="num">{{ fmtNum(it.StartQty) }}</td><td class="num">{{ fmtNum(it.before) }}</td><td class="num">{{ it.pendingSales.length ? '⚠ ' : '' }}{{ fmtNum(it.during) }}</td><td class="num">{{ fmtNum(it.after) }}</td><td class="num">{{ fmtNum(it.expected) }}</td></template>
+            <td class="num"><b v-if="cur.inventory.Mode === 'check'">{{ it.constat || '-' }}</b><b v-else>{{ it.counted === null ? '-' : fmtNum(it.counted) }}</b></td>
+            <td v-if="cur.owner && cur.inventory.Mode === 'count'" class="num"><b v-if="it.gap !== null" :style="{ color: it.gap < 0 ? 'var(--danger)' : it.gap > 0 ? 'var(--price)' : '' }">{{ it.gap > 0 ? '+' : '' }}{{ fmtNum(it.gap) }}</b></td>
+            <td style="font-size:12px">{{ it.countedBy.join(', ') }}</td>
+            <td style="white-space:nowrap"><button v-if="canCount" class="btn ghost sm" @click="count(it)">{{ it.counted === null ? 'Compter' : '+ Ajouter' }}</button></td>
+          </tr>
+          <tr v-if="openRows[it.ItemID]" class="detail"><td></td><td :colspan="cur.owner ? 13 : 7">
+            <div v-if="!it.entries.length" class="fHint">Pas encore compté.</div>
+            <div v-for="e in it.entries" :key="e.EntryID" class="tRow">
+              <span class="tl">{{ fmtNum(e.Qty) }} · {{ e.Zone }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
+              <span v-if="canCount" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="change(e, 'correct')">Corriger</button><button class="btn ghost sm" @click="change(e, 'recount')">Recompter</button></span>
+            </div>
+            <div v-for="ps in (it.pendingSales || [])" :key="ps.ledgerId" class="tRow" style="color:var(--warn-ink)">
+              <span class="tl">⚠ {{ fmtNum(ps.qty) }} vendu(s) à {{ ps.at.slice(11, 16) }} ({{ ps.ref }}) pendant le comptage</span>
+              <span v-if="cur.owner" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="decide(ps, 'before')">Avant</button><button class="btn ghost sm" @click="decide(ps, 'after')">Après</button></span>
+            </div>
+          </td></tr>
+        </template>
+        <tr v-if="!shown.length"><td colspan="14"><div class="empty">Aucun lot.</div></td></tr>
+      </tbody>
+    </table></div>
+  </template>
+
+  <!-- nouvel inventaire -->
+  <AppModal v-if="nw" title="Créer un inventaire" icon="layers" @close="nw = null">
+    <label class="fLab">Type d'inventaire</label>
+    <div class="kinds">
+      <button v-for="(d, k) in KIND_INFO" :key="k" type="button" class="kind" :class="{ on: nw.kind === k }" @click="nw.kind = k">
+        <AppIcon :name="d.icon" :size="20" /><b>{{ KIND[k] }}</b><small>{{ d.txt }}</small>
+      </button>
+    </div>
+    <div class="fGrid">
+      <template v-if="nw.kind === 'stock'">
+        <div class="field"><label>Méthode</label><select v-model="nw.mode"><option value="count">Comptage des quantités</option><option value="check">Contrôle de rayon (sans quantités)</option></select></div>
+        <div class="field"><label>Périmètre</label><select v-model="nw.scope"><option value="global">Global (tous les médicaments actifs)</option><option value="zones">Partiel (par rayon)</option></select></div>
+      </template>
+      <template v-if="nw.kind === 'dispensation'">
+        <div class="field"><label>Délivrés du</label><input v-model="nw.periodFrom" type="date"></div>
+        <div class="field"><label>au</label><input v-model="nw.periodTo" type="date"></div>
+      </template>
+      <div v-if="nw.kind === 'opening'" class="field full"><label>Périmètre</label><select v-model="nw.scope"><option value="global">Tout le catalogue (même jamais reçu)</option><option value="zones">Par rayon</option></select></div>
+      <div class="field full"><label>Nom</label><input v-model="nw.title" type="text" :placeholder="KIND[nw.kind] + ' du ' + fmtDate(new Date().toISOString().slice(0, 10))"></div>
+    </div>
+    <p class="fHint">{{ KIND_INFO[nw.kind].more }}</p>
+    <template v-if="nw.scope === 'zones' && nw.kind !== 'dispensation'">
+      <input v-model="zq" type="text" placeholder="Rechercher un rayon..." style="margin:6px 0">
+      <div class="zoneList">
+        <div v-for="g in zoneGroups" :key="g.prefix">
+          <label class="zg"><input type="checkbox" :checked="g.zones.every((z) => nw.zones.includes(z))" @change="toggleGroup(g, $event.target.checked)"> <b>{{ g.prefix }}</b> <small>({{ g.zones.length }})</small></label>
+          <label v-for="z in g.zones" :key="z" class="zi"><input v-model="nw.zones" type="checkbox" :value="z"> {{ z }}</label>
+        </div>
+      </div>
+      <label class="switch" style="margin-top:8px"><input v-model="nw.includeNoZone" type="checkbox"><span class="tr"></span>Inclure les médicaments « sans rayon »</label>
+      <p class="fHint">{{ nw.zones.length }} rayon(s) choisi(s) · {{ zoneProducts }} médicament(s)</p>
+    </template>
+    <template #footer><button class="btn primary" @click="create"><AppIcon name="check" :size="15" />Créer le brouillon</button></template>
+  </AppModal>
+
+  <!-- QR code commun de l'équipe -->
+  <AppModal v-if="qr" title="Compter avec mon téléphone" icon="pos" @close="closeQr">
+    <div class="qrBox">
+      <img :src="qr.img" alt="QR code de l'inventaire">
+      <ol>
+        <li>Ouvrez l'appareil photo du téléphone (ou une application de lecture de QR code).</li>
+        <li>Visez ce QR code et ouvrez le lien proposé.</li>
+        <li>Tapez votre prénom et votre nom, puis « Commencer à compter ».</li>
+      </ol>
+      <a class="qrUrl" :href="qr.url" target="_blank" rel="noopener">{{ qr.url.split('?')[0] }}</a>
+      <div v-if="!phones.length" class="waiting"><span class="spin"></span>En attente du téléphone…</div>
+      <div v-else class="phonesOk"><b>{{ phones.length }} téléphone(s) relié(s)</b><span v-for="p in phones" :key="p.CounterID" class="pill ok">{{ p.Name }}{{ p.Finished === 'YES' ? ' ✓' : '' }}</span></div>
+      <p class="fHint">Même QR code pour toute l'équipe, valable 12 heures, au nom de {{ session.user.name || session.user.username }}. Le téléphone doit être sur le même Wi-Fi que la pharmacie.</p>
+    </div>
+    <template #footer>
+      <button class="btn secondary" :disabled="!phones.length" @click="disconnectPhones"><AppIcon name="x" :size="15" />Déconnecter les téléphones</button>
+      <button class="btn primary" @click="closeQr">Fermer</button>
+    </template>
+  </AppModal>
+
+  <!-- validation -->
+  <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
+    <p class="dlgText">Seuls les lots comptés sont corrigés, et seulement de leur écart : les ventes faites depuis le comptage sont conservées. Les lots déclarés qui n'existaient pas sont créés. La validation est définitive.</p>
+    <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés (inchangés)<b>{{ cur.summary.toCount }}</b></div>
+      <div v-if="cur.inventory.Mode === 'count'" class="sumChip">Écarts au-delà du seuil<b>{{ cur.summary.overThreshold }}</b></div><div class="sumChip">Ventes sans décision (comptées « avant »)<b>{{ cur.summary.pendingDecisions }}</b></div></div>
+    <div v-if="cur.summary.rackChanges.length" class="card" style="margin:10px 0"><div class="cardBody">
+      <b>Trouvés dans un autre rayon que celui de leur fiche</b>
+      <label v-for="rc in cur.summary.rackChanges" :key="rc.productId" class="switch" style="display:flex;margin-top:6px"><input v-model="rackSel" type="checkbox" :value="rc.productId"><span class="tr"></span>{{ rc.name }} : {{ rc.from || 'sans rayon' }} → {{ rc.to }}</label>
+    </div></div>
+    <label v-if="cur.summary.overThreshold" class="switch"><input v-model="confirmGaps" type="checkbox"><span class="tr"></span>J'ai vérifié les produits dont l'écart dépasse le seuil</label>
+    <template #footer><button class="btn primary" @click="validate"><AppIcon name="check" :size="15" />Valider</button></template>
+  </AppModal>
+</template>
+
+<script setup>
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import PageHead from '../components/PageHead.vue';
+import AppIcon from '../components/AppIcon.vue';
+import AppModal from '../components/AppModal.vue';
+import DataTable from '../components/DataTable.vue';
+import { useSession } from '../stores/session.js';
+import { usePos } from '../stores/pos.js';
+import { useUi } from '../stores/ui.js';
+import { useScanner } from '../stores/scanner.js';
+import { api } from '../api.js';
+import { money, num, fmtNum, fmtDate } from '../utils/format.js';
+import { exportObjects } from '../utils/excel.js';
+
+const KIND = { stock: 'Inventaire de stock', dispensation: 'Inventaire de dispensation', opening: 'Inventaire de démarrage' };
+const KIND_INFO = {
+  stock: { icon: 'box', txt: 'Compter le stock, tout ou par rayon', more: 'Comptage lot par lot à l\'aveugle : seul l\'écart de chaque lot compté est appliqué à la validation.' },
+  dispensation: { icon: 'kot', txt: 'Seulement les médicaments délivrés', more: 'Ne propose que les médicaments vendus sur la période (aujourd\'hui par défaut) : idéal pour contrôler chaque soir ce qui a été dispensé.' },
+  opening: { icon: 'play', txt: 'Stock de départ de la pharmacie', more: 'Tout le catalogue, même les fiches jamais reçues : le stock compté devient le stock de départ. Pas de limite de téléphones ni de seuil d\'écart à confirmer.' }
+};
+const SCOPE = { global: 'Global', zones: 'Partiel (rayons)', today: 'Ventes du jour' };
+const IST = { Draft: 'Brouillon', Counting: 'En cours', ToValidate: 'À valider', Validated: 'Validé', Cancelled: 'Annulé' };
+const session = useSession();
+const pos = usePos();
+const ui = useUi();
+const scanner = useScanner();
+const m = (v) => money(v, session.settings);
+const list = ref(null);
+const threshold = ref(5);
+const cur = ref(null);
+const nw = ref(null);
+const zones = ref([]);
+const zq = ref('');
+const qr = ref(null);
+const q = ref('');
+const filter = ref('all');
+const openRows = ref({});
+const validateOpen = ref(false);
+const confirmGaps = ref(false);
+const rackSel = ref([]);
+let timer = null;
+const canW = computed(() => session.canWrite('inventories'));
+const st = computed(() => (cur.value ? cur.value.inventory.Status : ''));
+const canCount = computed(() => canW.value && ['Counting', 'ToValidate'].includes(st.value) && (st.value === 'Counting' || cur.value.owner));
+const FILTERS = computed(() => (cur.value && cur.value.inventory.Mode === 'check' ? { all: 'Tous', todo: 'À compter', done: 'Vus', check: 'À vérifier' } : { all: 'Tous', todo: 'À compter', done: 'Comptés', gaps: 'Écarts' }));
+const listCols = [{ key: 'InvID', label: 'N°' }, { key: 'Title', label: 'Nom' }, { key: 'Mode', label: 'Type' }, { key: 'Scope', label: 'Périmètre' }, { key: 'CreatedAt', label: 'Créé', format: fmtDate }, { key: 'Counted', label: 'Comptés', num: true }, { key: 'Items', label: 'Lots', num: true }, { key: 'Counters', label: 'Compteurs', num: true }, { key: 'Status', label: 'État' }];
+const shown = computed(() => {
+  if (!cur.value) return [];
+  const t = q.value.toLowerCase();
+  return cur.value.items.filter((it) => (!t || [it.ProductName, it.LotNo, it.Zone].join(' ').toLowerCase().includes(t))
+    && (filter.value === 'all' || (filter.value === 'todo' && it.counted === null) || (filter.value === 'done' && it.counted !== null)
+      || (filter.value === 'gaps' && it.gap !== null && it.gap !== undefined && Math.abs(it.gap) > 0)
+      || (filter.value === 'check' && it.constat && it.constat !== 'Trouvé')));
+});
+const zoneGroups = computed(() => {
+  const g = {};
+  zones.value.filter((z) => !zq.value || z.toLowerCase().includes(zq.value.toLowerCase())).forEach((z) => { const p = z.split(/[-\s]/)[0]; (g[p] = g[p] || []).push(z); });
+  return Object.entries(g).map(([prefix, zs]) => ({ prefix, zones: zs }));
+});
+const zoneProducts = computed(() => (nw.value ? pos.products.filter((p) => p.StockTracking === 'YES' && (p.RackLocation ? nw.value.zones.includes(p.RackLocation) : nw.value.includeNoZone)).length : 0));
+
+async function loadList() { const r = await ui.run('Chargement...', () => api.get('/inventories')); if (r) { list.value = r.rows; threshold.value = r.threshold; } }
+async function open(id, quiet) {
+  const r = quiet ? await api.get('/inventories/' + encodeURIComponent(id)).catch(() => null) : await ui.run('Chargement...', () => api.get('/inventories/' + encodeURIComponent(id)));
+  if (r) cur.value = r;
+}
+function close() { cur.value = null; loadList(); }
+watch(st, (v) => { clearInterval(timer); if (v === 'Counting') timer = setInterval(() => cur.value && open(cur.value.inventory.InvID, true), 5000); });
+onBeforeUnmount(() => clearInterval(timer));
+
+async function openNew() {
+  await ui.run('Chargement...', async () => { await pos.ensureCatalog(); zones.value = (await api.get('/zones')).rows.map((z) => z.Name); });
+  const today = new Date().toISOString().slice(0, 10);
+  nw.value = { kind: 'stock', mode: 'count', scope: 'global', title: '', zones: [], includeNoZone: false, periodFrom: today, periodTo: today };
+}
+function toggleGroup(g, on) { nw.value.zones = on ? [...new Set([...nw.value.zones, ...g.zones])] : nw.value.zones.filter((z) => !g.zones.includes(z)); }
+async function create() {
+  const r = await ui.run('Création...', () => api.post('/inventories', nw.value));
+  if (!r) return;
+  nw.value = null;
+  // créer puis démarrer tout de suite : le QR code peut être affiché aussitôt
+  if (await ui.confirm('Inventaire ' + r.invId, `${r.preview} médicament(s) dans ce périmètre. Démarrer le comptage maintenant ? Le stock de chaque lot est noté au démarrage.`, 'Démarrer')) {
+    await ui.run('Démarrage...', () => api.post(`/inventories/${encodeURIComponent(r.invId)}/start`, {}));
+    await open(r.invId);
+    showQr();
+  } else open(r.invId);
+}
+async function act(what, title, msg, danger) {
+  if (!(await ui.confirm(title, msg, title, danger))) return;
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/${what}`, {}); return true; });
+  if (ok) open(cur.value.inventory.InvID);
+}
+async function finish() {
+  const s = cur.value.summary;
+  const pending = cur.value.counters.filter((c) => c.Via === 'phone' && c.Disconnected !== 'YES' && c.Finished !== 'YES').map((c) => c.Name);
+  const msg = `${s.toCount} lot(s) non compté(s) resteront inchangés.` + (pending.length ? `<br><b>${pending.join(', ')}</b> n'a pas encore indiqué avoir terminé : des comptages peuvent encore être sur son téléphone.` : '');
+  act('finish', 'Terminer le comptage', msg);
+}
+async function showQr() {
+  const r = await ui.run('QR code...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/qr`, {}));
+  if (!r) return;
+  const url = scanner.phoneUrl(r.lanUrls) + '/inventaire?t=' + r.token;
+  const QR = await import('qrcode');
+  qr.value = { url, img: await QR.toDataURL(url, { margin: 1, width: 280, color: { dark: '#1B475D', light: '#FFFFFF' } }) };
+  open(cur.value.inventory.InvID, true);
+}
+const phones = ref([]);
+let phTimer = null;
+async function pollPhones() { if (!cur.value) return; try { phones.value = (await api.get(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/phones`)).rows; } catch (e) { /* réseau */ } }
+watch(qr, (v) => { clearInterval(phTimer); if (v) { pollPhones(); phTimer = setInterval(pollPhones, 3000); } });
+onBeforeUnmount(() => clearInterval(phTimer));
+function closeQr() { qr.value = null; if (cur.value) open(cur.value.inventory.InvID, true); }
+async function disconnectPhones() {
+  if (!(await ui.confirm('Déconnecter', 'Déconnecter tous les téléphones et désactiver le QR code ? Les comptages déjà reçus sont conservés.', 'Déconnecter', true))) return;
+  await ui.run('...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/phones/disconnect`, {}));
+  qr.value = null; open(cur.value.inventory.InvID, true);
+}
+/** Ce téléphone (membre connecté) compte directement, sans scanner de QR code. */
+async function countHere() {
+  const id = cur.value.inventory.InvID;
+  const r = await ui.run('Préparation...', () => api.post(`/inventories/${encodeURIComponent(id)}/join-self`, {}));
+  if (!r) return;
+  try { localStorage.setItem('pharmapos-inv-self-' + id, JSON.stringify({ counterToken: r.counterToken, name: r.name })); } catch (e) { /* stockage indisponible */ }
+  location.href = '/inventaire?self=' + encodeURIComponent(id);
+}
+async function disableQr() { await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/qr`)); qr.value = null; open(cur.value.inventory.InvID, true); }
+async function count(it) {
+  const f = await ui.form({ title: it.ProductName, icon: 'layers', okLabel: 'Valider', message: `Lot ${it.LotNo || '-'} · ${it.ExpiryDate || 'sans date'}. ${cur.value.inventory.Mode === 'check' ? '1 = présent, 0 = vérifié absent.' : 'Nombre de boîtes (0 = vérifié, absent). Ce comptage s\'ajoute à ceux des autres zones.'}`,
+    fields: [{ key: 'qty', label: cur.value.inventory.Mode === 'check' ? 'Présent ?' : 'Boîtes', type: 'number', value: cur.value.inventory.Mode === 'check' ? 1 : '' }, { key: 'zone', label: 'Zone', type: 'text', value: it.Zone, options: zones.value }] });
+  if (!f || f.qty === '') return;
+  const ok = await ui.run('Enregistrement...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/entries`, { itemId: it.ItemID, qty: num(f.qty), zone: f.zone }); return true; });
+  if (ok) open(cur.value.inventory.InvID, true);
+}
+async function change(e, mode) {
+  const v = await ui.prompt(mode === 'recount' ? 'Recompter' : 'Corriger', mode === 'recount' ? 'Nouveau comptage maintenant :' : 'Erreur de saisie (l\'heure d\'origine est gardée) :', e.Qty, { type: 'number' });
+  if (v === null) return;
+  const ok = await ui.run('...', async () => { await api.put(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/entries/${e.EntryID}`, { qty: num(v), mode }); return true; });
+  if (ok) open(cur.value.inventory.InvID, true);
+}
+async function decide(ps, decision) {
+  await ui.run('...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/decision`, { ledgerId: ps.ledgerId, decision }));
+  open(cur.value.inventory.InvID, true);
+}
+async function declare() {
+  await pos.ensureCatalog();
+  const names = pos.products.filter((p) => p.StockTracking === 'YES').map((p) => p.ProductName);
+  const f = await ui.form({ title: 'Déclarer un lot trouvé', icon: 'plus', okLabel: 'Ajouter', message: 'Une boîte dont le lot n\'est pas dans la liste : il rejoint l\'inventaire ; inconnu du stock, il sera créé à la validation.',
+    fields: [{ key: 'name', label: 'Médicament', type: 'text', value: '', options: names }, { key: 'lotNo', label: 'N° de lot (facultatif)', type: 'text', value: '' }, { key: 'exp', label: 'Péremption', type: 'date', value: '' }] });
+  if (!f) return;
+  const p = pos.products.find((x) => x.ProductName === f.name);
+  if (!p) { ui.toast('Choisissez un médicament de la liste.', true); return; }
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/lots`, { productId: p.ProductID, lotNo: f.lotNo, expiryDate: f.exp }); return true; });
+  if (ok) open(cur.value.inventory.InvID, true);
+}
+async function unknownForm() {
+  const f = await ui.form({ title: 'Signaler un produit inconnu', icon: 'alert', okLabel: 'Signaler', fields: [{ key: 'name', label: 'Nom lu sur la boîte', type: 'text', value: '' }, { key: 'barcode', label: 'Code-barres', type: 'text', value: '' }, { key: 'lotNo', label: 'Lot', type: 'text', value: '' }, { key: 'expiryDate', label: 'Péremption', type: 'date', value: '' }, { key: 'qty', label: 'Boîtes', type: 'number', value: 1 }, { key: 'zone', label: 'Zone', type: 'text', value: '', options: zones.value }] });
+  if (!f) return;
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/unknowns`, f); return true; });
+  if (ok) open(cur.value.inventory.InvID, true);
+}
+async function resolve(u, action) {
+  let body = { action };
+  if (action === 'link') {
+    await pos.ensureCatalog();
+    const f = await ui.form({ title: 'Associer ' + (u.Name || u.Barcode), icon: 'check', okLabel: 'Associer', message: 'Le code lu devient un code de cette fiche et le comptage rejoint l\'inventaire.', fields: [{ key: 'name', label: 'Fiche existante', type: 'text', value: '', options: pos.products.map((p) => p.ProductName) }] });
+    if (!f) return;
+    const p = pos.products.find((x) => x.ProductName === f.name);
+    if (!p) { ui.toast('Choisissez une fiche de la liste.', true); return; }
+    body.productId = p.ProductID;
+  }
+  if (action === 'create') {
+    const price = await ui.prompt('Créer la fiche', 'Prix de vente (0 = « prix à fixer »)', 0, { type: 'number' });
+    if (price === null) return;
+    body.price = num(price);
+  }
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/unknowns/${u.UnkID}`, body); return true; });
+  if (ok) { pos.invalidate(); open(cur.value.inventory.InvID, true); }
+}
+async function part(c) {
+  const all = zones.value.length ? zones.value : (await api.get('/zones')).rows.map((z) => z.Name);
+  zones.value = all;
+  const f = await ui.form({ title: 'Part de ' + c.Name, icon: 'layers', okLabel: 'Enregistrer', message: 'Rayons séparés par des virgules ; les lettres partagent un grand rayon par ordre alphabétique. Sans rayon ni lettres, le compteur choisit lui-même où il compte.<br><small>Rayons : ' + all.join(', ') + '</small>',
+    fields: [{ key: 'zones', label: 'Rayons', type: 'text', value: c.zones.join(', ') }, { key: 'from', label: 'Produits de', type: 'text', value: c.RangeFrom, placeholder: 'A' }, { key: 'to', label: 'à', type: 'text', value: c.RangeTo, placeholder: 'D' }] });
+  if (!f) return;
+  const zs = f.zones.split(',').map((x) => x.trim()).filter(Boolean);
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/counters/${c.CounterID}/part`, { zones: zs, rangeFrom: f.from, rangeTo: f.to }); return true; });
+  if (ok) open(cur.value.inventory.InvID, true);
+}
+async function disconnect(c) {
+  if (!(await ui.confirm('Déconnecter', `Retirer le téléphone de <b>${c.Name}</b> ? Ses comptages déjà reçus sont conservés.`, 'Déconnecter', true))) return;
+  await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/counters/${c.CounterID}`));
+  open(cur.value.inventory.InvID, true);
+}
+async function validate() {
+  const changes = cur.value.summary.rackChanges.filter((rc) => rackSel.value.includes(rc.productId));
+  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes }));
+  if (r) { validateOpen.value = false; ui.toast(`Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate(); open(cur.value.inventory.InvID); }
+}
+watch(validateOpen, (v) => { if (v && cur.value) { rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; } });
+function toggle(id) { openRows.value = { ...openRows.value, [id]: !openRows.value[id] }; }
+async function setThreshold() {
+  const v = await ui.prompt('Seuil d\'alerte', 'Nombre d\'unités au-delà duquel l\'écart d\'un produit doit être confirmé avant la validation', threshold.value, { type: 'number' });
+  if (v === null) return;
+  const ok = await ui.run('...', async () => { await api.put('/settings', { InventoryAlertThreshold: String(num(v) || 5) }); return true; });
+  if (ok) loadList();
+}
+function exportXlsx() {
+  const owner = cur.value.owner;
+  const rows = cur.value.items.map((it) => ({ Médicament: it.ProductName, Lot: it.LotNo, Péremption: it.ExpiryDate, Rayon: it.Zone,
+    ...(owner ? { Début: it.StartQty, Avant: it.before, Pendant: it.during, Après: it.after, Attendu: it.expected } : {}),
+    Compté: it.counted, ...(owner ? { Écart: it.gap } : {}), Constat: it.constat, Comptages: it.entries.map((e) => `${e.Qty} ${e.Zone} ${e.CounterName} ${e.CountedAt}`).join(' | ') }));
+  exportObjects('Inventaire_' + cur.value.inventory.InvID, Object.keys(rows[0] || { Médicament: '' }), rows);
+}
+onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.rows.map((z) => z.Name); }).catch(() => {}); });
+</script>
+
+<style scoped>
+.fLab { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.kind { display: grid; gap: 4px; justify-items: start; text-align: left; border: 1.5px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 12px; padding: 10px; }
+.kind small { color: var(--muted); font-size: 11.5px; }
+.kind.on { border-color: var(--brand); background: var(--softer); box-shadow: 0 0 0 2px var(--brand) inset; }
+@media (max-width: 560px) { .kinds { grid-template-columns: 1fr; } }
+.qrBox { display: grid; justify-items: center; gap: 10px; text-align: left; }
+.qrBox img { width: 220px; height: 220px; border-radius: 12px; border: 1px solid var(--line); padding: 6px; background: #fff; }
+.qrBox ol { margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.6; justify-self: stretch; }
+.qrUrl { font-size: 12.5px; color: var(--muted); word-break: break-all; }
+.waiting { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+.spin { width: 14px; height: 14px; border: 2px solid var(--line2); border-top-color: var(--brand); border-radius: 50%; animation: sp 0.8s linear infinite; }
+@keyframes sp { to { transform: rotate(360deg); } }
+.phonesOk { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: center; }
+.counters { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.counter { border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; background: var(--softer); }
+.counter.off { opacity: .5; }
+.gapRow td { background: rgba(176, 87, 60, .07); }
+.detail td { background: var(--softer); }
+.zoneList { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
+.zg { display: block; font-size: 13px; }
+.zi { display: inline-flex; gap: 4px; margin: 2px 10px 2px 18px; font-size: 12.5px; }
+</style>

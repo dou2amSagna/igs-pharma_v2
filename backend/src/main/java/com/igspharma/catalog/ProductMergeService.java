@@ -1,0 +1,186 @@
+package com.igspharma.catalog;
+
+import com.igspharma.audit.AuditService;
+import com.igspharma.catalog.CatalogDtos.ProductResponse;
+import com.igspharma.catalog.domain.CatalogEnums.ProductStatus;
+import com.igspharma.catalog.domain.Product;
+import com.igspharma.catalog.domain.ProductRepository;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
+import com.igspharma.common.api.GlobalExceptionHandler;
+import jakarta.persistence.EntityManager;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * Fusion d'articles en double (bouton « Fusionner » d'IGS v1). Tout ce qui référence les doublons
+ * est rattaché à l'article conservé : lots (donc le stock), mouvements, ventes, achats, retours,
+ * inventaires, codes-barres, historique de prix. Les doublons sont désactivés et pointent vers
+ * l'article conservé ; l'opération est tracée dans le journal d'audit.
+ */
+@Service
+@RequiredArgsConstructor
+public class ProductMergeService {
+
+    /**
+     * Tables qui référencent products(id) par product_id. Toute nouvelle clé étrangère vers products
+     * doit être ajoutée ici (vérifié par ProductMergeIT).
+     */
+    public static final List<String> REFERENCING_TABLES = List.of(
+            "batches", "stock_movements", "product_barcodes", "price_history", "catalog_contributions",
+            "sale_lines", "purchase_order_lines", "delivery_lines", "supplier_return_lines", "demand_items",
+            "inventory_counts", "inventory_results");
+
+    /**
+     * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
+     * l'article délivré tel qu'il était ; la fiche fusionnée reste en base, désactivée).
+     */
+    public static final List<String> HISTORICAL_TABLES = List.of("rx_register_entries");
+
+    static final int MAX_SOURCES = 20;
+
+    public record MergeRequest(@NotEmpty @Size(max = MAX_SOURCES) List<UUID> sourceIds,
+                               @Size(max = 500) String reason) {
+    }
+
+    public record MergeResponse(ProductResponse target, List<UUID> mergedIds, Map<String, Integer> moved) {
+    }
+
+    private final ProductRepository products;
+    private final CatalogService catalog;
+    private final JdbcTemplate jdbc;
+    private final EntityManager em;
+    private final AuditService audit;
+
+    @Transactional
+    public MergeResponse merge(UUID targetId, MergeRequest req) {
+        Set<UUID> sourceIds = new LinkedHashSet<>(req.sourceIds());
+        if (sourceIds.contains(targetId)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "L'article conservé ne peut pas être fusionné avec lui-même");
+        }
+        // Verrou des fiches concernées (ordre stable) : pas de fusion croisée simultanée
+        List<UUID> all = new ArrayList<>(sourceIds);
+        all.add(targetId);
+        all.sort(null);
+        jdbc.queryForList("select id from products where id = any(?::uuid[]) order by id for update", UUID.class,
+                uuidArray(all));
+
+        Product target = catalog.load(targetId);
+        if (target.getMergedIntoId() != null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "L'article conservé a lui-même été fusionné");
+        }
+        List<Product> sources = new ArrayList<>();
+        for (UUID id : sourceIds) {
+            Product s = catalog.load(id);
+            if (s.getMergedIntoId() != null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "« " + s.getName() + " » a déjà été fusionné");
+            }
+            checkCompatible(target, s);
+            sources.add(s);
+        }
+        Long openInventories = jdbc.queryForObject(
+                "select count(*) from inventory_campaigns where status = 'IN_PROGRESS'", Long.class);
+        if (openInventories != null && openInventories > 0) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, "Fusion impossible pendant un inventaire en cours");
+        }
+
+        // Rattachement de toutes les références (SQL direct : volumes potentiellement importants)
+        em.flush();
+        String ids = uuidArray(sourceIds);
+        Map<String, Integer> moved = new LinkedHashMap<>();
+        for (String table : REFERENCING_TABLES) {
+            int n = jdbc.update("update " + table + " set product_id = ? where product_id = any(?::uuid[])", targetId, ids);
+            if (n > 0) {
+                moved.put(table, n);
+            }
+        }
+        em.clear();
+
+        // Fiche conservée : complétée avec les informations absentes, prises sur les doublons
+        target = catalog.load(targetId);
+        Map<String, Object> attributes = new HashMap<>();
+        for (Product s : sources) {
+            fill(target::getGlobalProductId, target::setGlobalProductId, s.getGlobalProductId());
+            fill(target::getDci, target::setDci, s.getDci());
+            fill(target::getDosage, target::setDosage, s.getDosage());
+            fill(target::getForm, target::setForm, s.getForm());
+            fill(target::getPackaging, target::setPackaging, s.getPackaging());
+            fill(target::getLaboratory, target::setLaboratory, s.getLaboratory());
+            fill(target::getCategoryId, target::setCategoryId, s.getCategoryId());
+            fill(target::getShelfId, target::setShelfId, s.getShelfId());
+            fill(target::getImageMediaId, target::setImageMediaId, s.getImageMediaId());
+            s.getAttributes().forEach(attributes::putIfAbsent);
+        }
+        attributes.putAll(target.getAttributes());
+        target.setAttributes(attributes);
+        catalog.updateCompleteness(target);
+
+        Instant now = Instant.now();
+        List<String> names = new ArrayList<>();
+        for (UUID id : sourceIds) {
+            Product s = catalog.load(id);
+            s.setStatus(ProductStatus.INACTIVE);
+            s.setMergedIntoId(targetId);
+            s.setMergedAt(now);
+            products.save(s);
+            names.add(s.getName());
+        }
+
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("sources", sourceIds.stream().map(UUID::toString).toList());
+        details.put("sourceNames", names);
+        details.put("moved", moved);
+        details.put("reason", req.reason() == null ? "" : req.reason());
+        audit.record("PRODUCT_MERGED", "Product", targetId, details);
+        em.flush();
+        return new MergeResponse(catalog.get(targetId), List.copyOf(sourceIds), moved);
+    }
+
+    /**
+     * Les unités ouvertes (détail CH) d'un lot n'ont de sens qu'avec le même nombre d'unités par
+     * boîte : sinon le stock converti serait faux.
+     */
+    private void checkCompatible(Product target, Product source) {
+        if (source.effectiveUnitsPerBox() == target.effectiveUnitsPerBox()) {
+            return;
+        }
+        Long looseUnits = jdbc.queryForObject("select coalesce(sum(loose_units), 0) from batches where product_id = ?",
+                Long.class, source.getId());
+        if (looseUnits != null && looseUnits > 0) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED,
+                    "« " + source.getName() + " » a des unités au détail ouvertes et un conditionnement différent ("
+                            + source.effectiveUnitsPerBox() + " au lieu de " + target.effectiveUnitsPerBox() + ")",
+                    GlobalExceptionHandler.details("productId", source.getId(), "looseUnits", looseUnits));
+        }
+    }
+
+    private static <T> void fill(Supplier<T> current, Consumer<T> setter, T candidate) {
+        if (current.get() == null && candidate != null) {
+            setter.accept(candidate);
+        }
+    }
+
+    private static String uuidArray(Iterable<UUID> ids) {
+        StringBuilder b = new StringBuilder("{");
+        for (UUID id : ids) {
+            b.append(b.length() > 1 ? "," : "").append(id);
+        }
+        return b.append("}").toString();
+    }
+}

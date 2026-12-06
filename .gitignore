@@ -16,7 +16,7 @@ backend/data/
 .env.*
 !.env.example
 
-# Front (plus tard)
+# Front
 node_modules/
 dist/
 

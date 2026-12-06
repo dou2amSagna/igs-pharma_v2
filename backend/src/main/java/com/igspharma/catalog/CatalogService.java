@@ -61,6 +61,8 @@ public class CatalogService {
     private final CatalogContributionRepository contributions;
     private final MediaService media;
     private final AuditService audit;
+    private final com.igspharma.customfield.CustomFieldService customFields;
+    private final com.igspharma.reference.ProductFamilies families;
 
     // -------------------------------------------------------------- catégories
 
@@ -112,8 +114,16 @@ public class CatalogService {
     @Transactional(readOnly = true)
     public PageResponse<ProductResponse> search(String q, UUID categoryId, UUID shelfId, ProductStatus status,
                                                 Pageable pageable) {
-        Page<Product> page = products.search(q == null || q.isBlank() ? null : q.trim(), categoryId, shelfId, status,
-                pageable);
+        return search(q, categoryId, shelfId, status, Map.of(), pageable);
+    }
+
+    /** @param customFilters filtres exacts sur les champs personnalisés (code -> valeur) */
+    @Transactional(readOnly = true)
+    public PageResponse<ProductResponse> search(String q, UUID categoryId, UUID shelfId, ProductStatus status,
+                                                Map<String, String> customFilters, Pageable pageable) {
+        String query = q == null || q.isBlank() ? null : q.trim();
+        Page<Product> page = products.search(query, categoryId, shelfId, status, customFields.filter(customFilters),
+                query == null ? null : customFields.searchableKeys(), pageable);
         return PageResponse.of(page.map(toResponses(page.getContent())::get));
     }
 
@@ -135,6 +145,7 @@ public class CatalogService {
     public ProductResponse create(ProductRequest req) {
         Product p = new Product();
         apply(p, req, true);
+        requireCustomFields(p);
         products.save(p);
         replaceBarcodes(p, req.barcodes());
         recordPrice(p);
@@ -157,6 +168,7 @@ public class CatalogService {
         long oldSale = p.getSalePriceBox();
         Long oldRetail = p.getRetailPrice();
         apply(p, req, false);
+        requireCustomFields(p);
         boolean priceChanged = oldPurchase != p.getPurchasePriceBox() || oldSale != p.getSalePriceBox()
                 || !Objects.equals(oldRetail, p.getRetailPrice());
         if (priceChanged && !allowPriceChange) {
@@ -181,6 +193,9 @@ public class CatalogService {
     @Transactional
     public ProductResponse setStatus(UUID id, ProductStatus status) {
         Product p = load(id);
+        if (p.getMergedIntoId() != null && status == ProductStatus.ACTIVE) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Article fusionné : utiliser l'article conservé");
+        }
         p.setStatus(status);
         products.save(p);
         audit.record("PRODUCT_STATUS_CHANGED", "Product", p.getId(), Map.of("status", status.name()));
@@ -213,6 +228,11 @@ public class CatalogService {
     }
 
     // ------------------------------------------------------------ utilitaires
+
+    /** Saisie par l'utilisateur : les champs personnalisés obligatoires doivent être renseignés. */
+    private void requireCustomFields(Product p) {
+        p.setAttributes(new HashMap<>(customFields.normalize(null, p.getAttributes(), true)));
+    }
 
     public Product load(UUID id) {
         return products.findById(id).orElseThrow(() -> new ApiException(ErrorCode.PRODUCT_NOT_FOUND));
@@ -274,8 +294,11 @@ public class CatalogService {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Stock maximum inférieur au stock minimum");
         }
         p.setTrackStock(r.trackStock() == null || r.trackStock());
+        if (r.productFamily() != null) {
+            p.setProductFamily(families.normalize(r.productFamily()));
+        }
         if (r.attributes() != null) {
-            p.setAttributes(new HashMap<>(r.attributes()));
+            p.setAttributes(new HashMap<>(customFields.normalize(r.attributes(), p.getAttributes(), false)));
         }
         if (r.globalProductId() != null) {
             products.findByGlobalProductId(r.globalProductId()).filter(o -> !o.getId().equals(p.getId()))
@@ -369,6 +392,13 @@ public class CatalogService {
     }
 
     /** Conversion groupée (évite les requêtes N+1 sur les codes-barres et le stock). */
+    /** Réponses complètes (codes-barres, stock, complétude) pour une liste d'articles, dans l'ordre. */
+    @Transactional(readOnly = true)
+    public List<ProductResponse> responses(List<Product> list) {
+        Map<Product, ProductResponse> map = toResponses(list);
+        return list.stream().map(map::get).toList();
+    }
+
     private Map<Product, ProductResponse> toResponses(List<Product> list) {
         List<UUID> ids = list.stream().map(Product::getId).toList();
         Map<UUID, List<ProductBarcode>> codesBy = ids.isEmpty() ? Map.of()
@@ -387,7 +417,7 @@ public class CatalogService {
                     p.getStatus(), p.getAttributes(),
                     codes.stream().map(c -> new BarcodeDto(c.getCodeType(), c.getCode())).toList(),
                     p.getGlobalProductId(), comp.score(), comp.missing(), p.getImageMediaId(),
-                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt()));
+                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId(), p.getProductFamily()));
         }
         return out;
     }

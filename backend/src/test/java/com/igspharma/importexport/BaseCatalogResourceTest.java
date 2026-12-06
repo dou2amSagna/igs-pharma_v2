@@ -40,12 +40,57 @@ class BaseCatalogResourceTest {
 
     @Test
     void everyRowUsesABaseShelfAndAKnownSchedule() {
+        int classified = 0;
         for (Map<String, String> row : rows) {
             RowReader r = new RowReader(row);
-            assertThat(r.text("categorie")).matches("R([1-9]|1[0-9]|2[0-2])");
+            // Articles repris d'une pharmacie : rayon de base seulement si le libellé de sa rubrique correspond
+            String shelf = r.text("categorie");
+            if (shelf != null) {
+                assertThat(shelf).matches("R([1-9]|1[0-9]|2[0-2])");
+                classified++;
+            }
             ImportProcessor.parseSchedule(r.text("tableau"));
             assertThat(r.text("tva")).isIn("oui", "non");
         }
+        assertThat(classified).isGreaterThan(rows.size() * 3 / 4);
+    }
+
+    @Test
+    void barcodesAndWholesalerCodesAreUniqueAndFamiliesKnown() {
+        Set<String> families = Set.of("MEDICAMENT", "PARAPHARMACIE", "PANSEMENT", "ACCESSOIRE", "ORTHOPEDIE", "DENTAIRE",
+                "VETERINAIRE", "NUTRITION", "EDULCORANT");
+        Map<String, Set<String>> seen = new java.util.HashMap<>();
+        int scan = 0;
+        int wholesaler = 0;
+        for (Map<String, String> row : rows) {
+            RowReader r = new RowReader(row);
+            String family = r.text("famille_produit");
+            if (family != null) {
+                assertThat(families).contains(family);
+            }
+            for (String col : List.of("ean", "cip", "code_fournisseur_sodipharm", "code_fournisseur_ubipharm",
+                    "code_fournisseur_laborex", "code_fournisseur_duopharm")) {
+                for (String code : r.list(col)) {
+                    assertThat(seen.computeIfAbsent(col, k -> new HashSet<>()).add(code))
+                            .as("code %s en double dans %s", code, col).isTrue();
+                    if (col.startsWith("code_fournisseur_")) {
+                        wholesaler++;
+                    } else {
+                        scan++;
+                        assertThat(code).matches("[0-9]{7,14}");
+                    }
+                }
+            }
+        }
+        assertThat(scan).as("codes-barres / CIP").isGreaterThan(5000);
+        assertThat(wholesaler).as("codes grossistes").isGreaterThan(5000);
+        // Un même CIP peut être le code de deux grossistes
+        Map<String, String> aldactone = rows.stream()
+                .filter(m -> "ALDACTONE CPR 50MG B/20".equals(new RowReader(m).text("designation"))).findFirst().orElseThrow();
+        RowReader a = new RowReader(aldactone);
+        assertThat(a.list("code_fournisseur_sodipharm")).contains("3272503");
+        assertThat(a.list("code_fournisseur_ubipharm")).contains("3272503");
+        assertThat(a.text("famille_produit")).isEqualTo("MEDICAMENT");
     }
 
     @Test

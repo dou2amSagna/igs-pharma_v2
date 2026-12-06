@@ -1,0 +1,102 @@
+// Sessions de caisse : ouverture comptée par coupure, apports / retraits, clôture à l'aveugle, résumé, validation.
+import { route } from '../registry.js';
+import { java } from '../http.js';
+import { shiftFromJava, shiftUuid, PAY_FROM_JAVA, dt } from '../mappers.js';
+import { currentShift } from './pos.js';
+
+let denoms = null;
+async function denominations() {
+  if (!denoms) denoms = await java.get('/settings/cash-denominations');
+  return denoms;
+}
+/** Grille du template { 10000: 3, 500: 2 } -> lignes Java [{ denominationId, quantity }]. */
+async function counts(d = {}) {
+  const list = await denominations();
+  const out = [];
+  Object.entries(d || {}).forEach(([value, qty]) => {
+    const q = Math.round(Number(qty) || 0);
+    if (q <= 0) return;
+    const den = list.find((x) => Number(x.value) === Number(value));
+    if (!den) throw new Error('Coupure de ' + value + ' inconnue du serveur.');
+    out.push({ denominationId: den.id, quantity: q });
+  });
+  return out;
+}
+
+const GAP = (s) => (s.JavaStatus === 'VALIDATED' ? 'Vérifiée' : s.JavaStatus === 'CLOSED' && Number(s.Difference) !== 0 ? 'Écart à vérifier' : s.JavaStatus === 'CLOSED' ? 'À valider' : '');
+const row = (s) => { const x = shiftFromJava(s); return { ...x, ActualCash: x.ClosingCash === '' ? null : x.ClosingCash, ExpectedCash: x.ExpectedCash === '' ? null : x.ExpectedCash, TotalSales: Number((s.summary || {}).revenue ?? x.TotalSales) || null, GapState: GAP(x) }; };
+
+// historique des sessions : titulaire (cash:validate) ; un caissier ne voit que sa session en cours (clôture à l'aveugle)
+async function sessions() {
+  try { return (await java.all('/cash-sessions', {}, 100, 3)).map(row); } catch (e) {
+    if (e.status !== 403) throw e;
+    const cur = await currentShift();
+    return cur ? [row(cur)].map(({ ExpectedCash, Difference, TotalSales, ...r }) => r) : [];
+  }
+}
+route('GET', '/shifts/list', async () => ({ rows: await sessions() }));
+route('GET', '/modules/shifts', async () => ({ rows: await sessions() }));
+route('GET', '/shifts/current', async () => ({ shift: shiftFromJava(await currentShift()) }));
+
+// option « espèces gardées dans le tiroir » : non gérée par le serveur v2 (les espèces partent au coffre à la clôture)
+route('GET', '/shifts/drawers', async () => ({ rows: [], total: 0, takebacks: [] }));
+route('GET', '/shifts/my-drawer', async () => ({ drawer: null }));
+
+route('POST', '/shifts/open', async ({ body }) => {
+  const s = await java.post('/cash-sessions/open', { team: body.team || null, counts: await counts(body.denominations) });
+  return { shift: shiftFromJava(s), openingGap: 0 };
+});
+
+const MOVE = { 'Retrait coffre': ['CASH_OUT', 'Retrait vers le coffre'], 'Dépense': ['CASH_OUT', 'Dépense'], Apport: ['CASH_IN', 'Apport'] };
+route('POST', '/shifts/cash-movement', async ({ body }) => {
+  const cur = await currentShift();
+  if (!cur) throw new Error('Aucune caisse ouverte.');
+  const [type, label] = MOVE[body.type] || ['CASH_OUT', body.type];
+  await java.post('/cash-sessions/' + cur.id + '/movements', { type, amount: Math.round(Number(body.amount)), reason: [label, body.reason, body.notes].filter(Boolean).join(' : ').slice(0, 300) });
+  return {};
+});
+
+async function summaryOf(id) {
+  const r = await java.get('/cash-sessions/' + id + '/report');
+  const s = r.session;
+  const live = { ...(s.summary || {}), ...(r.live || {}) };
+  const byMethod = live.byPaymentMethod || {};
+  const blind = live.expectedCash === undefined && s.expectedCash === null;
+  const electronic = {};
+  Object.entries(byMethod).forEach(([k, v]) => { if (k !== 'CASH') electronic[PAY_FROM_JAVA[k] || k] = Number(v) || 0; });
+  const shift = { ...shiftFromJava(s), ActualCash: s.countedCash, KeepInDrawer: 'NO' };
+  return {
+    shift,
+    summary: {
+      blind, billCount: live.salesCount || 0, totalSales: live.revenue || 0, expectedCash: s.expectedCash ?? live.expectedCash,
+      byMode: Object.entries(byMethod).map(([k, v]) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(v) || 0 })),
+      refunds: live.refunds || 0, cashOther: live.creditCollected || 0, cashIn: live.cashIn || 0, cashOut: live.cashOut || 0, cashExpenses: 0,
+      electronic, grossMargin: live.grossMargin, discounts: live.discounts, voidedCount: live.voidedCount, voidedTotal: live.voidedTotal
+    },
+    movements: (r.movements || []).map((mv) => ({ Type: mv.type === 'CASH_IN' ? 'Apport' : 'Retrait', Reason: mv.reason, Amount: mv.amount, DateTime: dt(mv.createdAt) })),
+    counts: r.counts || [],
+    readings: r.readings || []
+  };
+}
+route('GET', '/shifts/:id/summary', async ({ params }) => summaryOf(shiftUuid(params.id)));
+
+route('POST', '/shifts/:id/close', async ({ params, body }) => {
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/close', { counts: await counts(body.denominations), readings: [], notes: body.notes || null, differenceReason: body.differenceReason || null });
+  const x = shiftFromJava(s);
+  return { blind: s.cashDifference === null || s.cashDifference === undefined, counted: s.countedCash, difference: s.cashDifference, shift: x };
+});
+
+// corrections du titulaire : le comptage (ou le fond) d'origine reste dans le résumé de la session
+route('POST', '/shifts/:id/correct-count', async ({ params, body }) => {
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/correct-count', { amount: Math.round(Number(body.actualCash) || 0), reason: body.reason || '' });
+  return { difference: s.cashDifference, shift: shiftFromJava(s) };
+});
+route('POST', '/shifts/:id/correct-opening', async ({ params, body }) => {
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/correct-opening', { amount: Math.round(Number(body.openingCash) || 0), reason: body.reason || '' });
+  return { shift: shiftFromJava(s) };
+});
+
+route('POST', '/shifts/:id/verify', async ({ params, body }) => {
+  await java.post('/cash-sessions/' + shiftUuid(params.id) + '/validate', { notes: body.notes || null });
+  return {};
+});

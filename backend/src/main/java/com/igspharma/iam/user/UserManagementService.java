@@ -89,7 +89,8 @@ public class UserManagementService {
         boolean emailSent = sendCredentials(tenant, u, temp, "USER_CREATED");
         audit.record("USER_CREATED", "User", u.getId(), Map.of("username", u.getUsername(),
                 "roles", u.getRoles().stream().map(Role::getCode).toList()));
-        return new CreatedUserResponse(UserResponse.of(u), emailSent ? null : temp, expires, emailSent);
+        // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre par WhatsApp si l'e-mail n'arrive pas
+        return new CreatedUserResponse(UserResponse.of(u), temp, expires, emailSent);
     }
 
     /** Création du compte titulaire lors de la création d'une pharmacie (console). */
@@ -145,7 +146,8 @@ public class UserManagementService {
         refreshTokens.revokeSubject(RefreshToken.Realm.TENANT, u.getId(), "PASSWORD_RESET");
         boolean emailSent = sendCredentials(currentTenant(), u, temp, "PASSWORD_RESET");
         audit.record("USER_PASSWORD_RESET", "User", u.getId(), Map.of("username", u.getUsername()));
-        return new CreatedUserResponse(UserResponse.of(u), emailSent ? null : temp, expires, emailSent);
+        // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre par WhatsApp si l'e-mail n'arrive pas
+        return new CreatedUserResponse(UserResponse.of(u), temp, expires, emailSent);
     }
 
     @Transactional

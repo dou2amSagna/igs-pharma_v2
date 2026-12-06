@@ -18,6 +18,9 @@
     <description>IGS Pharma v2 - API backend (Spring Boot, multi-tenant)</description>
 
     <properties>
+        <!-- correctifs de sécurité (CVE critiques de Tomcat et Netty) en attendant la version suivante de Spring Boot 3.5 -->
+        <tomcat.version>10.1.59</tomcat.version>
+        <netty.version>4.1.137.Final</netty.version>
         <java.version>21</java.version>
         <springdoc.version>2.8.17</springdoc.version>
         <logstash-encoder.version>8.1</logstash-encoder.version>
@@ -27,6 +30,11 @@
         <bouncycastle.version>1.87</bouncycastle.version>
         <openhtmltopdf.version>1.2.0</openhtmltopdf.version>
         <zxing.version>3.5.4</zxing.version>
+        <archunit.version>1.4.1</archunit.version>
+        <jacoco.version>0.8.13</jacoco.version>
+        <!-- Seuils de couverture (mvn verify échoue en dessous) : mesurés à 71,8 % / 54,9 % le 29/11/2026 (phase 4), à relever au fil des tests -->
+        <coverage.line.min>0.69</coverage.line.min>
+        <coverage.branch.min>0.52</coverage.branch.min>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
@@ -181,6 +189,12 @@
             <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit-junit5</artifactId>
+            <version>${archunit.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -215,6 +229,59 @@
                         <include>**/*IT.java</include>
                     </includes>
                 </configuration>
+            </plugin>
+            <!-- Couverture de code : rapport target/site/jacoco + seuils bloquants au verify -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <configuration>
+                    <excludes>
+                        <exclude>com/igspharma/demo/**</exclude>
+                        <exclude>com/igspharma/IgsPharmaApplication*</exclude>
+                    </excludes>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>check</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <rule>
+                                    <element>BUNDLE</element>
+                                    <limits>
+                                        <limit>
+                                            <counter>LINE</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>${coverage.line.min}</minimum>
+                                        </limit>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>${coverage.branch.min}</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

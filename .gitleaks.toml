@@ -1,0 +1,21 @@
+# Recherche de secrets commités (CI, job « security »). Règles par défaut de gitleaks ; seules les
+# valeurs de développement publiques du dépôt sont tolérées. En production, ces valeurs sont refusées
+# au démarrage (ProductionSafetyCheck).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Valeurs de développement documentées (docker-compose, .env.example, profil dev, tests)"
+paths = [
+    '''deploy/seaweedfs/s3\.json''',
+    '''\.env\.example''',
+    '''backend/src/test/.*''',
+]
+regexes = [
+    '''dev-only-secret-change-me''',
+    '''change-me''',
+    '''igs-secret-key-change-me''',
+    '''minioadmin''',
+    '''Admin@12345''',
+    '''demo1234''',
+]

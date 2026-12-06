@@ -33,7 +33,8 @@ public class ReferenceCatalogSeeder implements ApplicationRunner {
 
     static final String RESOURCE = "reference/igs-v1/catalogue-base.csv";
     static final String MARKER_LIST = "SEED";
-    static final String MARKER_CODE = "IGS_V1_CATALOG";
+    /** Version du catalogue livré : la changer recharge le catalogue (mise à jour sans doublon). */
+    static final String MARKER_CODE = "IGS_V1_CATALOG_V2";
     private static final int CHUNK = 500;
 
     private final ImportProcessor processor;

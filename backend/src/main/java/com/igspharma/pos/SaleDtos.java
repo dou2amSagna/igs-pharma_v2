@@ -43,7 +43,16 @@ public final class SaleDtos {
     }
 
     @Schema(description = "Contrôle d'ordonnance (médicaments soumis à prescription)")
-    public record PrescriptionRequest(boolean verified, @Size(max = 60) String number, @Size(max = 160) String prescriber) {
+    public record PrescriptionRequest(boolean verified, @Size(max = 60) String number, @Size(max = 160) String prescriber,
+                                      @Schema(description = "Ordonnancier : patient (médicaments sur liste)") @Size(max = 160) String patientName,
+                                      @Size(max = 300) String patientAddress,
+                                      @Schema(description = "Prescripteur de l'annuaire (sinon le nom saisi)") java.util.UUID prescriberId,
+                                      @Size(max = 100) String prescriberSpecialty,
+                                      @Schema(description = "Date de l'ordonnance") java.time.LocalDate rxDate) {
+
+        public PrescriptionRequest(boolean verified, String number, String prescriber) {
+            this(verified, number, prescriber, null, null, null, null, null);
+        }
     }
 
     @Schema(description = "Vente. approvals : jetons de validation d'un responsable par droit "
@@ -75,7 +84,8 @@ public final class SaleDtos {
                                int returnedQty, List<SaleLine.Allocation> allocations) {
     }
 
-    public record PaymentResponse(PaymentMethod method, long amount, String reference) {
+    public record PaymentResponse(PaymentMethod method, long amount, String reference,
+                                  @Schema(description = "Frais retenus par l'opérateur (Wave, Orange Money…)") long feeAmount) {
     }
 
     public record SaleResponse(UUID id, String number, SaleKind kind, SaleStatus status, String orderType,

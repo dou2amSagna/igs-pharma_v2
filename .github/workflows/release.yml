@@ -1,4 +1,4 @@
-# Publication d'une version : tag vX.Y.Z -> image versionnée + déploiement en production (Coolify).
+# Publication d'une version : tag vX.Y.Z -> images versionnées (API et front) + déploiement en production (Coolify).
 name: Release
 
 on:
@@ -16,9 +16,9 @@ jobs:
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK_PROD }}
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -26,7 +26,7 @@ jobs:
 
       - name: Tests complets avant publication
         working-directory: backend
-        run: ./mvnw -B verify
+        run: chmod +x mvnw && ./mvnw -B verify
 
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -51,10 +51,35 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+
+      - name: Compilation du front
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - id: metaweb
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/igs-pharma-web
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          push: true
+          tags: ${{ steps.metaweb.outputs.tags }}
+          labels: ${{ steps.metaweb.outputs.labels }}
+
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
 
       - name: Déploiement production (Coolify)
         if: env.COOLIFY_WEBHOOK != ''
-        run: curl -fsS -X GET "$COOLIFY_WEBHOOK" -H "Authorization: Bearer $COOLIFY_TOKEN"
+        run: |
+          curl -fsS -X GET "$COOLIFY_WEBHOOK" -H "Authorization: Bearer $COOLIFY_TOKEN"

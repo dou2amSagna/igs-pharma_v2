@@ -7,6 +7,7 @@ import com.igspharma.catalog.domain.CatalogEnums.SaleMode;
 import com.igspharma.catalog.domain.Product;
 import com.igspharma.catalog.domain.ProductRepository;
 import com.igspharma.common.api.ApiException;
+import com.igspharma.common.persistence.IdempotencyLocks;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.api.GlobalExceptionHandler;
 import com.igspharma.common.api.PageResponse;
@@ -38,6 +39,7 @@ import com.igspharma.pos.domain.SalePayment;
 import com.igspharma.pos.domain.SalePaymentRepository;
 import com.igspharma.pos.domain.SaleRepository;
 import com.igspharma.pos.domain.ThirdPartyPayer;
+import com.igspharma.regulatory.RxRegisterService;
 import com.igspharma.stock.StockService;
 import com.igspharma.stock.domain.Batch;
 import com.igspharma.stock.domain.BatchRepository;
@@ -89,6 +91,9 @@ public class SaleService {
     private final DocumentNumberService numbers;
     private final ReceiptSigner signer;
     private final AuditService audit;
+    private final IdempotencyLocks idempotency;
+    private final PaymentMethodService paymentMethods;
+    private final RxRegisterService rxRegister;
 
     // ================================================================ calcul
 
@@ -230,6 +235,7 @@ public class SaleService {
     @Transactional
     public SaleResponse complete(SaleRequest req, SellerContext seller) {
         if (req.clientUuid() != null) {
+            idempotency.lock("sale", req.clientUuid()); // renvois simultanés : le second attend le premier
             Optional<Sale> existing = sales.findByClientUuid(req.clientUuid());
             if (existing.isPresent()) {
                 return get(existing.get().getId()); // renvoi idempotent (synchronisation hors ligne)
@@ -270,12 +276,20 @@ public class SaleService {
             String approver = approvals.check(seller, PERM_RX, tokens.get(PERM_RX));
             rxCheckedBy = approver == null ? seller.name() : approverName(approver);
         }
+        if (kind == SaleKind.SALE) {
+            rxRegister.check(d.lines(), d.products(), req.prescription(), req.customerName());
+        }
         // Paiements
         List<SaleDtos.PaymentRequest> pays = req.payments() == null ? List.of() : req.payments();
+        Map<PaymentMethod, PaymentMethodService.MethodSetting> methods = paymentMethods.current();
         long sum = 0;
         long cash = 0;
         long credit = 0;
         for (SaleDtos.PaymentRequest p : pays) {
+            PaymentMethodService.MethodSetting setting = methods.get(p.method());
+            if (setting != null && !setting.active()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Moyen de paiement désactivé : " + p.method());
+            }
             if (p.method() == PaymentMethod.THIRD_PARTY) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "La part tiers payant est calculée automatiquement");
             }
@@ -298,7 +312,9 @@ public class SaleService {
             long newBalance = accounts.balance(AccountType.CUSTOMER, d.customer().getId()) + credit;
             Long roleMax = maxCredit(seller.userId());
             boolean overLimit = newBalance > d.customer().getCreditLimit() || (roleMax != null && credit > roleMax);
-            if (!seller.has(PERM_CREDIT) || overLimit) {
+            // paiement par l'avoir du client (acompte, avoir gardé) : sans validation tant qu'il ne crée pas de dette
+            boolean onlyAvoir = newBalance <= 0;
+            if (!onlyAvoir && (!seller.has(PERM_CREDIT) || overLimit)) {
                 if (tokens.get(PERM_CREDIT) == null) {
                     throw new ApiException(ErrorCode.CREDIT_LIMIT, ErrorCode.CREDIT_LIMIT.defaultMessage(),
                             GlobalExceptionHandler.details("balanceAfter", newBalance, "limit", d.customer().getCreditLimit()));
@@ -361,11 +377,12 @@ public class SaleService {
 
         List<SalePayment> saved = new ArrayList<>();
         for (SaleDtos.PaymentRequest p : pays) {
-            saved.add(savePayment(s, p.method(), p.amount(), p.reference()));
+            saved.add(savePayment(s, p.method(), p.amount(), p.reference(),
+                    PaymentMethodService.fee(methods.get(p.method()), p.amount())));
         }
         if (d.payerAmount() > 0) {
             saved.add(savePayment(s, PaymentMethod.THIRD_PARTY, d.payerAmount(), d.member() == null ? null
-                    : d.member().getMemberNumber()));
+                    : d.member().getMemberNumber(), 0));
             accounts.movement(AccountType.PAYER, d.payer().getId(), AccountMovementType.CHARGE, d.payerAmount(),
                     PaymentMethod.THIRD_PARTY.name(), d.member() == null ? null : d.member().getMemberNumber(),
                     s.getId(), session.getId(), "Vente " + s.getNumber());
@@ -376,6 +393,9 @@ public class SaleService {
         }
         sales.save(s);
         closeSource(req);
+        // Ordonnancier : médicaments sur liste (tableaux A, B, C) inscrits avec la délivrance
+        String rxRegisterNumber = kind == SaleKind.SALE
+                ? rxRegister.record(s, d.lines(), d.products(), req.prescription(), seller.name()) : null;
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("number", s.getNumber());
         details.put("total", s.getTotal());
@@ -386,6 +406,9 @@ public class SaleService {
         }
         if (d.rxRequired()) {
             details.put("prescription", String.valueOf(s.getPrescriptionNumber()));
+        }
+        if (rxRegisterNumber != null) {
+            details.put("rxRegister", rxRegisterNumber);
         }
         audit.record(kind == SaleKind.VISA ? "SALE_VISA_COMPLETED" : "SALE_COMPLETED", "Sale", s.getId(), details);
         return toResponse(s, d.lines(), saved);
@@ -509,6 +532,7 @@ public class SaleService {
         s.setVoidedBy(approver == null ? seller.name() : seller.name() + " (validé par " + approverName(approver) + ")");
         s.setVoidedAt(Instant.now());
         sales.save(s);
+        rxRegister.markVoided(s.getId(), req.reason());
         audit.record("SALE_VOIDED", "Sale", s.getId(), Map.of("number", s.getNumber(), "total", s.getTotal(),
                 "reason", req.reason(), "approvedBy", String.valueOf(approver)));
         return get(id);
@@ -712,8 +736,9 @@ public class SaleService {
         return s;
     }
 
-    private SalePayment savePayment(Sale s, PaymentMethod method, long amount, String reference) {
+    private SalePayment savePayment(Sale s, PaymentMethod method, long amount, String reference, long fee) {
         SalePayment p = new SalePayment();
+        p.setFeeAmount(fee);
         p.setId(UUID.randomUUID());
         p.setSaleId(s.getId());
         p.setMethod(method);
@@ -772,7 +797,7 @@ public class SaleService {
                 ls.stream().map(l -> new SaleDtos.LineResponse(l.getId(), l.getLineNo(), l.getProductId(), l.getLabel(),
                         SaleMode.valueOf(l.getMode()), l.getQuantity(), l.getUnitPrice(), l.getDiscountAmount(),
                         l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations())).toList(),
-                ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference())).toList(),
+                ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
                 s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null);
     }
 

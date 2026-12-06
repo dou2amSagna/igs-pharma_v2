@@ -1,0 +1,187 @@
+<template>
+  <AppModal title="Encaissement" icon="wallet" sticky @close="$emit('close')">
+    <template v-if="pos.insurerId">
+      <div class="card" style="margin-bottom:12px;border-color:var(--infoc)"><div class="cardBody">
+        <div style="font-weight:700;margin-bottom:8px;display:flex;gap:7px;align-items:center"><AppIcon name="shield" :size="16" />Tiers payant : {{ pos.insurer ? pos.insurer.Name : '' }} ({{ pos.coverageRate }} %)</div>
+        <div class="tRow"><span class="tl">Total de la facture</span><b>{{ m(t.total) }}</b></div>
+        <div class="tRow"><span class="tl">Part assureur (créance)</span><b style="color:var(--infoc)">{{ m(t.insurerShare) }}</b></div>
+        <div class="fGrid" style="margin-top:8px">
+          <div class="field"><label>Matricule / n° d'adhérent *</label><input v-model="pos.memberNo" type="text"></div>
+          <div class="field"><label>N° bon de prise en charge{{ pos.insurer && pos.insurer.RequireRef === 'YES' ? ' *' : '' }}</label><input v-model="pos.coverageRef" type="text"></div>
+        </div>
+      </div></div>
+    </template>
+    <div class="tRow grand" style="margin-bottom:14px"><span class="tl">{{ pos.insurerId ? 'Part patient à payer' : 'Montant dû' }}</span><span>{{ m(due) }}</span></div>
+
+    <!-- Contrôle d'ordonnance : enregistré sur la facture -->
+    <div v-if="needRx" class="card" style="margin-bottom:14px;border-color:var(--warnc)">
+      <div class="cardBody">
+        <div style="font-weight:700;margin-bottom:8px;display:flex;gap:7px;align-items:center"><AppIcon name="rx" :size="16" />Médicaments sur ordonnance : {{ rxNames }}</div>
+        <label class="switch"><input v-model="rx.verified" type="checkbox"><span class="tr"></span>J'ai vu et vérifié une ordonnance valide</label>
+        <div class="fGrid" style="margin-top:10px">
+          <div class="field"><label>N° / référence d'ordonnance</label><input v-model="rx.ref" type="text" placeholder="optionnel"></div>
+          <div v-if="!listed.length" class="field"><label>Prescripteur</label><input v-model="pos.prescriberName" type="text" placeholder="Dr ..."></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ordonnancier : médicaments sur liste I, II ou stupéfiant -->
+    <div v-if="listed.length" class="card" style="margin-bottom:14px;border-color:var(--danger)">
+      <div class="cardBody">
+        <div style="font-weight:700;margin-bottom:6px;display:flex;gap:7px;align-items:center"><AppIcon name="list" :size="16" />Ordonnancier : {{ listed.map((c) => c.name + ' (liste ' + c.drugList + ')').join(', ') }}</div>
+        <p class="fHint" style="margin:0 0 8px">La délivrance est inscrite au registre numéroté, non modifiable.</p>
+        <div class="fGrid">
+          <div class="field"><label>Prescripteur *</label>
+            <select v-model="pos.prescriberId"><option value="">Autre (saisir le nom)</option><option v-for="d in pos.prescribers" :key="d.PrescriberID" :value="d.PrescriberID">{{ d.Name }}{{ d.Specialty ? ' · ' + d.Specialty : '' }}</option></select></div>
+          <div v-if="!pos.prescriberId" class="field"><label>Nom du prescripteur *</label><input v-model="pos.prescriberName" type="text" placeholder="Dr ..."></div>
+          <div class="field"><label>Patient *</label><input v-model="pos.patientName" type="text" :placeholder="pos.customerName !== 'Client de passage' ? pos.customerName : 'Nom du patient'"></div>
+          <div class="field"><label>Adresse du patient</label><input v-model="pos.patientAddress" type="text"></div>
+          <div class="field"><label>Date de l'ordonnance *</label><input v-model="pos.rxDate" type="date"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Avoir du client (acompte d'une commande, avoir gardé) et crédit -->
+    <div v-if="acc && (acc.balances.avoir > 0 || acc.creditAllowed)" class="hint" style="margin-bottom:10px">
+      <span v-if="acc.balances.avoir > 0">Avoir du client : <b>{{ m(acc.balances.avoir) }}</b> (déjà proposé ci-dessous ; rien n'entre en caisse pour cette part). </span>
+      <span v-if="acc.creditAllowed">Crédit possible : <b>{{ m(creditLeft) }}</b> (plafond {{ m(acc.customer.CreditLimit) }}, dette {{ m(acc.balances.debt) }}).</span>
+    </div>
+
+    <!-- modes de paiement avec leur icône : un appui choisit le mode de la ligne en cours -->
+    <div class="modeTiles">
+      <button v-for="md in modes" :key="md" type="button" class="modeTile" :class="{ on: lines[cur] && lines[cur].mode === md }" @click="lines[cur].mode = md">
+        <PayModeIcon :mode="md" :size="30" /><span>{{ md }}</span>
+      </button>
+    </div>
+    <div v-for="(p, i) in lines" :key="i" class="fGrid" :class="{ curLine: cur === i && lines.length > 1 }" style="grid-template-columns:1.1fr 1fr 1fr auto;align-items:end;margin-bottom:9px" @click="cur = i">
+      <div class="field" style="margin:0"><label v-if="i === 0">Mode</label>
+        <div class="modeSel"><PayModeIcon :mode="p.mode" :size="26" /><select v-model="p.mode"><option v-for="md in modes" :key="md" :value="md">{{ md }}</option></select></div></div>
+      <div class="field" style="margin:0"><label v-if="i === 0">Montant</label><input v-model.number="p.amount" type="number" min="0" step="any" @focus="$event.target.select()"></div>
+      <div class="field" style="margin:0"><label v-if="i === 0">Référence</label><input v-model="p.reference" type="text" placeholder="N° transaction"></div>
+      <button class="rowBtn del" :disabled="lines.length === 1" :style="lines.length === 1 ? 'opacity:.3' : ''" @click.stop="lines.splice(i, 1); cur = 0"><AppIcon name="trash" :size="14" /></button>
+    </div>
+    <div class="rowFlex">
+      <button class="btn secondary sm" @click="addLine"><AppIcon name="split" :size="14" />Paiement fractionné</button>
+    </div>
+
+    <div style="margin-top:14px;border-top:1px dashed var(--line2);padding-top:12px">
+      <div class="tRow"><span class="tl">Total payé</span><b>{{ m(paid) }}</b></div>
+      <div class="tRow"><span class="tl">{{ paid + 0.0001 < due ? 'Reste à payer' : 'Monnaie à rendre' }}</span>
+        <b :style="{ color: paid + 0.0001 < due ? 'var(--danger)' : 'var(--price)' }">{{ m(Math.abs(r2(paid - due))) }}</b></div>
+      <div class="field"><label>Note sur la facture (optionnel)</label><input v-model="pos.notes" type="text"></div>
+    </div>
+    <template #footer>
+      <button class="btn secondary" @click="$emit('close')">Retour</button>
+      <button class="btn primary" :disabled="busy" @click="confirm"><AppIcon name="check" :size="16" />Valider et enregistrer</button>
+    </template>
+  </AppModal>
+</template>
+
+<script setup>
+import { ref, reactive, computed, onMounted } from 'vue';
+import AppModal from '../AppModal.vue';
+import AppIcon from '../AppIcon.vue';
+import PayModeIcon from '../PayModeIcon.vue';
+import { usePos } from '../../stores/pos.js';
+import { useSession } from '../../stores/session.js';
+import { useUi } from '../../stores/ui.js';
+import { useOffline } from '../../stores/offline.js';
+import { api } from '../../api.js';
+import { useRouter } from 'vue-router';
+import { money, num, r2, yes, CASH_MODE } from '../../utils/format.js';
+
+const AVOIR = 'Avoir client';
+const CREDIT = 'Crédit client';
+const emit = defineEmits(['close', 'paid']);
+const pos = usePos();
+const session = useSession();
+const ui = useUi();
+const off = useOffline();
+const router = useRouter();
+const s = computed(() => session.settings);
+const m = (v) => money(v, s.value);
+const t = computed(() => pos.totals);
+const busy = ref(false);
+const acc = ref(null);
+
+const modes = computed(() => {
+  let list = session.listOpts('Payment Mode', [CASH_MODE, 'Wave', 'Orange Money', 'Carte bancaire', 'Autre']);
+  if (s.value.CardPaymentEnabled === 'NO') list = list.filter((x) => x !== 'Carte bancaire');
+  if (acc.value && acc.value.balances.avoir > 0) list = [...list, AVOIR];
+  if (acc.value && acc.value.creditAllowed) list = [...list, CREDIT];
+  return list;
+});
+const creditLeft = computed(() => (acc.value ? Math.max(0, r2(num(acc.value.customer.CreditLimit) - acc.value.balances.debt)) : 0));
+// part patient : ce qu'il reste à payer après la part de l'assureur
+const due = computed(() => t.value.patientShare);
+// le montant saisi dans le panier (« Montant encaissé ») est repris ici
+const recv = Number(pos.received);
+const lines = ref([{ mode: CASH_MODE, amount: pos.received !== '' && recv >= due.value ? recv : due.value, reference: '' }]);
+const cashLine = computed(() => lines.value.find((l) => l.mode === CASH_MODE) || lines.value[0]);
+const cur = ref(0);
+const paid = computed(() => r2(lines.value.reduce((a, p) => a + num(p.amount), 0)));
+const addLine = () => {
+  const rest = Math.max(0, r2(due.value - paid.value));
+  lines.value.push({ mode: modes.value.find((x) => !lines.value.some((l) => l.mode === x)) || modes.value[0], amount: rest, reference: '' });
+  cur.value = lines.value.length - 1;
+};
+
+const rxItems = computed(() => pos.cart.filter((c) => yes(c.prescriptionRequired)));
+const needRx = computed(() => rxItems.value.length > 0 && yes(s.value.RxVerificationEnabled));
+const rxNames = computed(() => rxItems.value.map((c) => c.name).join(', '));
+const listed = computed(() => pos.listedLines);
+const rx = reactive({ verified: false, ref: '' });
+
+onMounted(async () => {
+  if (listed.value.length && !pos.rxDate) pos.rxDate = new Date().toISOString().slice(0, 10);
+  // patient enregistré : son avoir (acompte, avoir gardé) est proposé déjà rempli ; seul le reste se paie
+  if (!pos.customerId || !off.online) return;
+  try {
+    acc.value = await api.get('/customers/' + encodeURIComponent(pos.customerId) + '/account');
+    const av = Math.min(acc.value.balances.avoir, due.value);
+    if (av > 0) {
+      lines.value = [{ mode: AVOIR, amount: av, reference: pos.custOrderId || '' }];
+      if (due.value - av > 0) lines.value.push({ mode: CASH_MODE, amount: r2(due.value - av), reference: '' });
+    }
+  } catch (e) { acc.value = null; }
+});
+
+async function confirm() {
+  if (paid.value + 0.0001 < due.value) { ui.toast(pos.insurerId ? 'Le montant payé est inférieur à la part patient.' : 'Le montant payé est inférieur au total dû.', true); return; }
+  if (pos.insurerId && !String(pos.memberNo || '').trim()) { ui.toast('Saisissez le matricule / n° d\'adhérent du patient.', true); return; }
+  if (pos.insurer && pos.insurer.RequireRef === 'YES' && !String(pos.coverageRef || '').trim()) { ui.toast(pos.insurer.Name + ' exige le numéro de bon de prise en charge.', true); return; }
+  if (needRx.value && !rx.verified) { ui.toast('Confirmez la vérification de l\'ordonnance.', true); return; }
+  if (listed.value.length) {
+    if (!pos.prescriberId && !String(pos.prescriberName || '').trim()) { ui.toast('Ordonnancier : choisissez ou saisissez le prescripteur.', true); return; }
+    if (!String(pos.patientName || '').trim() && pos.customerName === 'Client de passage') { ui.toast('Ordonnancier : nom du patient obligatoire.', true); return; }
+    if (!pos.rxDate) { ui.toast('Ordonnancier : date de l\'ordonnance obligatoire.', true); return; }
+  }
+  const av = lines.value.filter((l) => l.mode === AVOIR).reduce((a, l) => a + num(l.amount), 0);
+  if (acc.value && av > acc.value.balances.avoir + 0.001) { ui.toast('Avoir du client insuffisant : ' + m(acc.value.balances.avoir) + '.', true); return; }
+  const cr = lines.value.filter((l) => l.mode === CREDIT).reduce((a, l) => a + num(l.amount), 0);
+  if (cr > creditLeft.value + 0.001) { ui.toast('Plafond de crédit dépassé : ' + m(creditLeft.value) + ' possible(s).', true); return; }
+  // vente en ligne sans caisse ouverte : la vente serait refusée, on propose d'ouvrir la caisse
+  if (!pos.openShift && off.online) {
+    const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
+      buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir ma caisse', value: 'open', cls: 'primary' }] });
+    if (go === 'open') { emit('close'); router.push({ path: '/shifts', query: { open: '1' } }); }
+    return;
+  }
+  busy.value = true;
+  const r = await ui.run('Enregistrement de la facture...', () => api.post('/sales', pos.payload({
+    payments: lines.value.filter((l) => Number(l.amount) > 0), sourceOrderId: pos.sourceOrderId,
+    rxVerified: needRx.value ? rx.verified : listed.value.length > 0, prescriptionRef: rx.ref
+  })));
+  busy.value = false;
+  if (r) emit('paid', r);
+}
+</script>
+
+<style scoped>
+.modeTiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 7px; margin-bottom: 12px; }
+.modeTile { display: grid; justify-items: center; gap: 5px; padding: 9px 6px; border: 1.5px solid var(--line2); border-radius: 12px; background: var(--card); color: var(--ink); font-size: 11.5px; font-weight: 700; text-align: center; line-height: 1.2; }
+.modeTile.on { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand) inset; background: var(--softer); }
+.modeSel { display: flex; gap: 7px; align-items: center; }
+.modeSel select { flex: 1; min-width: 0; }
+.curLine { background: var(--softer); border-radius: 10px; padding: 4px; }
+</style>

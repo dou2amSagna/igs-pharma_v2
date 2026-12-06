@@ -1,6 +1,9 @@
 # =====================================================================
 # IGS Pharma v2 - environnement complet (développement local ET Coolify)
 #
+# Aucun port n'est publié ici (Coolify : accès par son proxy, prévisualisations sans conflit de ports).
+# En local, docker-compose.override.yml (chargé automatiquement par « docker compose ») publie les ports.
+#
 #   docker compose up -d                      -> base, stockage, mails de test, API
 #   docker compose up -d postgres s3 mailpit -> seulement l'infrastructure (API lancée depuis l'IDE)
 #
@@ -9,12 +12,17 @@
 #   postgres localhost:5432
 #   s3       http://localhost:8333  (stockage compatible S3 : SeaweedFS)
 #   mailpit  http://localhost:8026  (boîte mail de test)
+#   web      http://localhost:8095  (front Vue compilé, nginx : relaie /api vers l'API)
 # =====================================================================
 name: igs-pharma
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Image construite (deploy/postgres/Dockerfile) : le script des rôles y est intégré, car Coolify
+    # ne copie sur le serveur que ce fichier -> un montage ./deploy/... y deviendrait un dossier vide.
+    build:
+      context: ./deploy/postgres
+    image: igs-pharma-postgres:16
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:-igs_pharma}
@@ -27,9 +35,6 @@ services:
       TZ: UTC
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./deploy/postgres/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
-    ports:
-      - "${POSTGRES_PORT:-5433}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -37,22 +42,25 @@ services:
       retries: 20
 
   s3:
-    # Stockage compatible S3 (SeaweedFS, Apache 2.0). Clés définies dans deploy/seaweedfs/s3.json
-    image: chrislusf/seaweedfs:4.55
+    # Stockage compatible S3 (SeaweedFS, Apache 2.0). Clés définies dans deploy/seaweedfs/s3.json,
+    # intégré à l'image construite (deploy/seaweedfs/Dockerfile), pour la même raison que postgres.
+    build:
+      context: ./deploy/seaweedfs
+    image: igs-pharma-seaweedfs:4.55
     restart: unless-stopped
     command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -volume.max=0
     volumes:
       - s3data:/data
-      - ./deploy/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
-    ports:
-      - "${S3_PORT:-8333}:8333"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
   mailpit:
     image: axllent/mailpit:v1.27
     restart: unless-stopped
-    ports:
-      - "${MAILPIT_SMTP_PORT:-1026}:1025"
-      - "${MAILPIT_UI_PORT:-8026}:8025"
 
   api:
     build:
@@ -63,7 +71,7 @@ services:
       postgres:
         condition: service_healthy
       s3:
-        condition: service_started
+        condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-staging}
       DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-igs_pharma}
@@ -83,20 +91,47 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY:-igs-secret-key-change-me}
       MAIL_HOST: ${MAIL_HOST:-mailpit}
       MAIL_PORT: ${MAIL_PORT:-1025}
+      # SMTP réel (staging / production) : identifiants saisis dans Coolify, jamais dans le dépôt
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_SMTP_AUTH: ${MAIL_SMTP_AUTH:-false}
+      MAIL_STARTTLS: ${MAIL_STARTTLS:-false}
       MAIL_FROM: ${MAIL_FROM:-IGS Pharma <no-reply@igs-pharma.com>}
       PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-admin@igs-pharma.com}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-Admin@12345}
       CONSOLE_MFA_REQUIRED: ${CONSOLE_MFA_REQUIRED:-false}
       DEMO_DATA_ENABLED: ${DEMO_DATA_ENABLED:-true}
+      # jeu de démonstration complet (ventes, achats, personnel, paie) en plus du socle ; la CI le coupe
+      DEMO_ENRICH: ${DEMO_ENRICH:-true}
       SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
-    ports:
-      - "${API_PORT:-8094}:8080"
+    # Mémoire du conteneur : la JVM prend 75 % de cette limite (MaxRAMPercentage du Dockerfile)
+    mem_limit: ${API_MEM_LIMIT:-2g}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 60s
+
+  web:
+    # Front compilé servi par nginx ; /api est relayé vers le service api (même domaine, pas de CORS)
+    build:
+      context: ./frontend
+      args:
+        VITE_SUPPORT_NAME: ${VITE_SUPPORT_NAME:-Assistance IGS Pharma}
+        VITE_SUPPORT_WHATSAPP: ${VITE_SUPPORT_WHATSAPP:-}
+        VITE_SUPPORT_PHONE: ${VITE_SUPPORT_PHONE:-}
+        VITE_SUPPORT_EMAIL: ${VITE_SUPPORT_EMAIL:-}
+    image: ${WEB_IMAGE:-igs-pharma-web:local}
+    restart: unless-stopped
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   pgdata:

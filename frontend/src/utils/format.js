@@ -1,0 +1,73 @@
+// Fonctions d'affichage partagées par toutes les vues.
+
+export const COUNTER_ORDER_TYPE = 'Comptoir';
+export const CASH_MODE = 'Espèces';
+
+export const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+export const r2 = (v) => Math.round(num(v) * 100) / 100;
+export const roundTo = (v, d) => { const f = Math.pow(10, d); return Math.round(num(v) * f) / f; };
+export const yes = (v) => String(v).toUpperCase() === 'YES';
+
+/** Format monétaire selon les paramètres (FCFA : 0 décimale, symbole après : "12 500 FCFA"). */
+export function money(v, s = {}) {
+  const dec = Math.max(0, Math.min(3, num(s.CurrencyDecimals ?? 2)));
+  const sym = s.CurrencySymbol ?? 'FCFA';
+  const n = num(v).toLocaleString('fr-FR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  if (!sym) return n;
+  return (s.CurrencyPosition || 'after') === 'before' ? sym + ' ' + n : n + ' ' + sym;
+}
+export const fmtNum = (v) => num(v).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
+
+const pad = (n) => String(n).padStart(2, '0');
+export function todayStr(d = new Date()) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+export function addDays(dateStr, n) { const [y, m, d] = dateStr.split('-').map(Number); return todayStr(new Date(y, m - 1, d + n)); }
+/** Jours restants avant une date AAAA-MM-JJ (calcul en heure locale, sans décalage UTC). */
+export function daysUntil(dateStr) {
+  if (!dateStr) return null;
+  const [y, m, d] = String(dateStr).slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const now = new Date();
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+}
+export function fmtDate(s) {
+  if (!s) return '';
+  const [d, t] = String(s).split(' ');
+  const [y, m, j] = d.split('-');
+  return j ? `${j}/${m}/${y}${t ? ' ' + t.slice(0, 5) : ''}` : s;
+}
+
+/* ---------- libellés français des statuts (les valeurs restent en anglais en base) ---------- */
+export const STATUS_FR = {
+  Active: 'Actif', Inactive: 'Inactif', Paid: 'Payé', Partial: 'Partiel', Unpaid: 'Impayé',
+  Completed: 'Terminée', Void: 'Annulée', Refunded: 'Remboursée', 'Partial Refund': 'Remb. partiel',
+  Sent: 'Envoyé', 'Written off': 'Passé en perte',
+  Held: 'En attente', Open: 'Ouverte', Billed: 'Facturée', Cancelled: 'Annulé', Closed: 'Clôturée',
+  Available: 'Libre', Occupied: 'Occupé', 'On Hold': 'Réservé', Billing: 'En facturation',
+  Pending: 'À préparer', Preparing: 'En préparation', Ready: 'Prêt', Served: 'Délivré',
+  Sale: 'Vente', Refund: 'Remboursement', Purchase: 'Achat', Opening: 'Stock initial', Adjustment: 'Ajustement',
+  'Void Restock': 'Retour (annulation)', 'Refund Restock': 'Retour (remboursement)', LOW: 'Bas',
+  Entry: 'Entrée', Exit: 'Sortie', Breakage: 'Casse', Expiry: 'Péremption', Inventory: 'Inventaire', Deposit: 'Acompte', CreditPayment: 'Remb. crédit', DepositRefund: 'Argent rendu'
+};
+const PILL_OK = ['Active', 'Paid', 'Completed', 'Available', 'Served', 'Closed', 'Open', 'Ready', 'Billed'];
+const PILL_WARN = ['Held', 'Partial', 'Pending', 'On Hold', 'Preparing', 'Billing', 'LOW', 'Partial Refund'];
+const PILL_BAD = ['Inactive', 'Void', 'Refunded', 'Cancelled', 'Unpaid', 'Occupied'];
+export const statusLabel = (v) => STATUS_FR[v] || v || '';
+export const pillClass = (v) => (PILL_OK.includes(v) ? 'ok' : PILL_WARN.includes(v) ? 'warn' : PILL_BAD.includes(v) ? 'bad' : '');
+
+export const ROLE_FR = { Admin: 'Propriétaire', Manager: 'Responsable', Cashier: 'Caissier', Pharmacist: 'Pharmacien', 'Inventory User': 'Gestionnaire stock', Viewer: 'Lecteur', Accountant: 'Comptable', Staff: 'Personnel (téléphone)' };
+export const roleLabel = (r) => ROLE_FR[r] || r;
+
+export const PAYMENT_STATUS = { Paid: 'Payé', Partial: 'Partiel', Unpaid: 'Impayé' };
+
+/** Ajoute l'origine de l'API aux URLs /uploads si le frontend est hébergé ailleurs. */
+export const API_ORIGIN = ((import.meta.env && import.meta.env.VITE_API_URL) || '').replace(/\/$/, '');
+export const assetUrl = (u) => (u && u.startsWith('/uploads/') ? API_ORIGIN + u : u || '');
+
+export function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const rd = new FileReader();
+    rd.onload = () => resolve({ name: file.name, type: file.type, base64: String(rd.result).split(',')[1], dataUrl: rd.result });
+    rd.onerror = reject;
+    rd.readAsDataURL(file);
+  });
+}

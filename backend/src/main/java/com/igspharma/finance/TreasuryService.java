@@ -74,6 +74,11 @@ public class TreasuryService {
             new DefaultCategory("SALAIRES", "Salaires et primes", CategoryKind.SALARY),
             new DefaultCategory("IMPOTS", "Impôts et taxes", CategoryKind.TAX),
             new DefaultCategory("FRAIS_BANCAIRES", "Frais bancaires", CategoryKind.BANK),
+            new DefaultCategory("ASSURANCE", "Assurances", CategoryKind.OPERATING),
+            new DefaultCategory("SECURITE_SOCIALE", "Sécurité sociale (CSS, IPRES)", CategoryKind.SALARY),
+            new DefaultCategory("ORDRE", "Cotisation à l'Ordre des pharmaciens", CategoryKind.TAX),
+            new DefaultCategory("PRESTATIONS", "Prestations de services", CategoryKind.OPERATING),
+            new DefaultCategory("FRAIS_VERSEMENT", "Frais de versement bancaire", CategoryKind.BANK),
             new DefaultCategory("AUTRE", "Autre", CategoryKind.OTHER));
 
     /** Moyens de paiement qui débitent un compte bancaire. */
@@ -437,6 +442,14 @@ public class TreasuryService {
             }
         }
         return null;
+    }
+
+    /** Mouvement de la paie ou du personnel (avance, salaire, organisme…) : marqué RH, la comptabilité le passe par la paie. */
+    @Transactional
+    public void hrMovement(UUID accountId, LocalDate date, long signedAmount, String label) {
+        BankAccount a = account(accountId);
+        bankTx(a, date, signedAmount < 0 ? BankTxType.WITHDRAWAL : BankTxType.DEPOSIT, signedAmount, label, null, null, "HR", null);
+        audit.record("BANK_OPERATION", "BankAccount", a.getId(), Map.of("type", "HR", "amount", signedAmount));
     }
 
     BankTransaction bankTx(BankAccount a, LocalDate date, BankTxType type, long signedAmount, String label,

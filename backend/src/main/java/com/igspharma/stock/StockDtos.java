@@ -20,7 +20,21 @@ public final class StockDtos {
 
     public record BatchResponse(UUID id, String lotNumber, LocalDate expiryDate, int sealedBoxes, int looseUnits,
                                 int totalUnits, long purchasePriceBox, String supplierName, Instant receivedAt,
-                                boolean expired, Long daysToExpiry) {
+                                boolean expired, Long daysToExpiry, boolean blocked, String blockedReason,
+                                Instant blockedAt, String blockedBy) {
+    }
+
+    /** Blocage ou déblocage d'un lot (motif obligatoire pour bloquer). */
+    public record BlockRequest(boolean blocked, @Size(max = 300) String reason) {
+    }
+
+    /** Vente ayant pris des boîtes ou des unités d'un lot (traçabilité inverse, rappel de lot). */
+    public record LotSale(UUID saleId, String saleNumber, Instant date, String customerName, String customerPhone,
+                          String cashierName, int boxes, int units, String status) {
+    }
+
+    public record LotTrace(BatchResponse batch, String productName, int soldBoxes, int soldUnits,
+                           List<LotSale> sales) {
     }
 
     public record ProductStock(UUID productId, String productName, boolean retailEnabled, int unitsPerBox,

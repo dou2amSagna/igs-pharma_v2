@@ -1,0 +1,27 @@
+// Toutes les traductions vers le backend Java (une par domaine).
+import './core.js';
+import './catalog.js';
+import './pos.js';
+import './customers.js';
+import './dashboard.js';
+import './shifts.js';
+import './bills.js';
+import './stock.js';
+import './inventories.js';
+import './purchases.js';
+import './supply.js';
+import './finance.js';
+import './insurance.js';
+import './admin.js';
+import './reports.js';
+import './importexport.js';
+import './attendance.js';
+import './scanner.js';
+import './lots.js';
+import './offline.js';
+import './regulatory.js';
+import './customerorders.js';
+import './counters.js';
+import './hr.js';
+import './hrpay.js';
+import './accounting.js';

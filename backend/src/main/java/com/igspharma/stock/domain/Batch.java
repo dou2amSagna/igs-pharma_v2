@@ -33,6 +33,14 @@ public class Batch extends TenantAuditedEntity {
     private String supplierName;
     @Column(nullable = false)
     private Instant receivedAt = Instant.now();
+    /** Lot bloqué (rappel, suspicion de défaut) : jamais pris par la FEFO tant qu'il n'est pas débloqué. */
+    @Column(nullable = false)
+    private boolean blocked;
+    private String blockedReason;
+    private Instant blockedAt;
+    private String blockedBy;
+    /** Référence dans le logiciel d'origine (reprise rejouable). */
+    private String legacyRef;
 
     public int totalUnits(int unitsPerBox) {
         return sealedBoxes * unitsPerBox + looseUnits;

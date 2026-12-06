@@ -1,0 +1,240 @@
+// État de la caisse : catalogue, panier, commandes en attente, session de caisse ouverte.
+import { unitInfo } from '../utils/packaging.js';
+import { defineStore } from 'pinia';
+import { api } from '../api.js';
+import { useSession } from './session.js';
+import { useUi } from './ui.js';
+import { computeTotals } from '../utils/calc.js';
+import { num, yes, fmtNum, daysUntil, COUNTER_ORDER_TYPE } from '../utils/format.js';
+
+const emptyCart = () => ({
+  cart: [], discountType: 'Percent', discountValue: 0, serviceCharge: 0, tip: 0, notes: '',
+  sourceOrderId: '', customerId: '', customerName: 'Client de passage', customerMobile: '', tableNumber: '',
+  // tiers payant (IPM / assurance / mutuelle)
+  insurerId: '', coverageRate: 0, memberNo: '', coverageRef: '',
+  // montant remis par le patient (affiché dans le panier avant la validation)
+  received: '',
+  // remise (motif), ordonnancier, proforma / commande client d'origine
+  discountReason: '', patientName: '', patientAddress: '', prescriberId: '', prescriberName: '', rxDate: '', quoteId: '', custOrderId: ''
+});
+const lineKey = (productId, unit) => productId + '|' + (unit || 'box');
+
+export const usePos = defineStore('pos', {
+  state: () => ({
+    loaded: false, products: [], categories: [], tables: [], customers: [], insurers: [], prescribers: [], countingLots: {}, heldOrders: [], openShift: null, refreshedAt: '',
+    category: 'Tous', search: '', orderType: '', mobileCartOpen: false,
+    ...emptyCart()
+  }),
+  getters: {
+    totals(st) { return computeTotals(st.cart, useSession().settings, st); },
+    insurer: (st) => st.insurers.find((i) => i.InsurerID === st.insurerId) || null,
+    /** Monnaie à rendre sur le montant remis (null si rien saisi). */
+    change(st) { if (st.received === '' || st.received === null) return null; return Math.round((num(st.received) - this.totals.patientShare) * 100) / 100; },
+    canEditPrice() {
+      const session = useSession();
+      const role = session.user ? session.user.role : '';
+      const mode = session.settings.PriceEditRoles || 'pharmacists';
+      if (role === 'Admin') return true;
+      if (mode === 'none') return false;
+      if (['Manager', 'Pharmacist'].includes(role)) return true;
+      return mode === 'all' && role === 'Cashier';
+    },
+    heldCount: (st) => st.heldOrders.filter((o) => ['Held', 'Open'].includes(o.Status)).length,
+    needsCounter: (st) => st.orderType === COUNTER_ORDER_TYPE,
+    /** Boîtes du panier par produit (une vente au détail compte une fraction de boîte). */
+    qtyInCart: (st) => { const m = {}; st.cart.forEach((c) => { m[c.productId] = (m[c.productId] || 0) + c.stockQty; }); return m; },
+    /** Médicaments sur liste I, II ou stupéfiant : l'ordonnance va à l'ordonnancier. */
+    listedLines: (st) => st.cart.filter((c) => ['I', 'II', 'Stupéfiant'].includes(c.drugList))
+  },
+  actions: {
+    async load(force = false) {
+      if (this.loaded && !force) return;
+      const r = await api.get('/pos/bootstrap');
+      const session = useSession();
+      Object.assign(this, { products: r.products, categories: r.categories, tables: r.tables, customers: r.customers, insurers: r.insurers || [], prescribers: r.prescribers || [], countingLots: r.countingLots || {}, heldOrders: r.heldOrders, openShift: r.openShift, refreshedAt: r.refreshedAt });
+      if (r.lists && Object.keys(r.lists).length) { session.lists = r.lists; session.listsLoaded = true; }
+      if (r.settings) session.setSettings(r.settings);
+      if (!this.orderType) this.orderType = session.settings.DefaultOrderType || 'Vente directe';
+      this.loaded = true;
+    },
+    invalidate() { this.loaded = false; },
+    /** Catalogue pour les pages stock/achats, y compris pour les rôles sans accès caisse. */
+    async ensureCatalog(force = false) {
+      if (useSession().has('pos')) return this.load(force);
+      if (this.products.length && !force) return;
+      const [p, c] = await Promise.all([api.get('/modules/products'), api.get('/modules/categories')]);
+      this.products = p.rows.filter((x) => x.Status === 'Active');
+      this.categories = c.rows.filter((x) => x.Status === 'Active');
+    },
+    product(id) { return this.products.find((p) => String(p.ProductID) === String(id)); },
+
+    /* ---------- panier (côté navigateur jusqu'au paiement) ---------- */
+    /** unit = 'box' (boîte) ou un niveau de conditionnement : 'L1' (plaquette), 'L2' (comprimé)... ; 'unit' = le plus petit. */
+    async addToCart(productId, unit = 'box') {
+      const ui = useUi();
+      const s = useSession().settings;
+      const p = this.product(productId);
+      if (!p) return;
+      const pk = unitInfo(p, unit) || unitInfo(p, 'box');
+      const retail = pk.key !== 'box';
+      const u = pk.key;
+      const step = 1 / pk.perBox;
+      const free = (p.ProductType === 'Service' || p.ProductType === 'Prestation') && num(p.SellingPrice) === 0;
+      if (!free && num(p.SellingPrice) <= 0) { ui.toast(`${p.ProductName} : prix à fixer. Le propriétaire doit fixer son prix avant la vente.`, true); return; }
+      const d = daysUntil(p.ExpiryDate);
+      if (d !== null && d < 0) { ui.toast(`${p.ProductName} est PÉRIMÉ (${p.ExpiryDate}) : vente impossible.`, true); return; }
+      const key = lineKey(p.ProductID, u);
+      const line = this.cart.find((c) => c.key === key);
+      let outOfStock = line ? line.outOfStock : false;
+      const inCart = this.qtyInCart[p.ProductID] || 0;
+      if (yes(p.StockTracking) && !yes(s.AllowNegativeStock) && !outOfStock && inCart + step > num(p.CurrentStock) + 0.00001) {
+        // plus que le stock du logiciel : souvent une livraison rangée avant sa réception
+        const ch = await ui.ask({ title: 'Plus que le stock', icon: 'alert', message: `Le logiciel indique <b>${fmtNum(p.CurrentStock)}</b> en stock pour <b>${p.ProductName}</b>. Une livraison n'a peut-être pas encore été réceptionnée.<br><br>« Vendre quand même » : la vente est normale, le stock reste à 0 et le propriétaire la retrouve dans « Ventes hors stock ».`,
+          buttons: [{ label: 'Annuler', value: null, cls: 'secondary' }, { label: 'Vendre quand même', value: 'sell', cls: 'primary' }] });
+        if (ch !== 'sell') return;
+        outOfStock = true;
+      }
+      const cl = this.countingLots[p.ProductID];
+      if (cl) ui.toast(`⚠ Produit en cours d'inventaire · prévenez ${cl.counter}.`, true);
+      if (line) { line.qty += 1; line.stockQty = Math.round(line.qty * step * 1000000) / 1000000; line.outOfStock = outOfStock; return; }
+      let price = pk.price;
+      if ((p.ProductType === 'Service' || p.ProductType === 'Prestation') && price === 0) {
+        const v = await ui.prompt('Prix libre', 'Prix pour ' + p.ProductName, '', { type: 'number', required: true });
+        if (v === null) return;
+        price = num(v);
+        if (!(price >= 0)) { ui.toast('Prix invalide.', true); return; }
+      }
+      this.cart.push({ key, unit: u, unitName: retail ? pk.name : '', step, stockQty: step, outOfStock, drugList: p.DrugList || '',
+        productId: p.ProductID, name: p.ProductName, category: p.Category, productType: p.ProductType, prescriptionRequired: p.PrescriptionRequired, price, listPrice: price, priceEdited: false, reimbursable: p.Reimbursable !== 'NO', qty: 1, taxRate: p.TaxRate, itemDiscount: 0, notes: '' });
+    },
+    setQty(key, delta) {
+      const i = this.cart.findIndex((c) => c.key === key);
+      if (i === -1) return;
+      const c = this.cart[i];
+      const p = this.product(c.productId);
+      const nq = c.qty + delta;
+      if (nq <= 0) { this.cart.splice(i, 1); return; }
+      const others = (this.qtyInCart[c.productId] || 0) - c.stockQty;
+      if (delta > 0 && !c.outOfStock && p && yes(p.StockTracking) && !yes(useSession().settings.AllowNegativeStock) && others + nq * c.step > num(p.CurrentStock) + 0.00001) { useUi().toast(`Seulement ${fmtNum(p.CurrentStock)} en stock.`, true); return; }
+      c.qty = nq;
+      c.stockQty = Math.round(nq * c.step * 1000000) / 1000000;
+      if (num(c.itemDiscount) > c.qty * c.price) c.itemDiscount = c.qty * c.price;
+    },
+    /** Tiers payant : choisit l'assureur et reprend le taux du client (ou le taux par défaut de l'assureur). */
+    setInsurer(id, customer) {
+      const ins = this.insurers.find((i) => i.InsurerID === id);
+      this.insurerId = ins ? ins.InsurerID : '';
+      if (!ins) { this.coverageRate = 0; this.memberNo = ''; this.coverageRef = ''; return; }
+      const c = customer || this.customers.find((x) => x.CustomerID === this.customerId);
+      this.coverageRate = c && c.InsurerID === ins.InsurerID && c.Coverage !== null && c.Coverage !== undefined && c.Coverage !== '' ? num(c.Coverage) : num(ins.DefaultCoverage);
+      this.memberNo = c && c.InsurerID === ins.InsurerID ? c.MemberNo || '' : this.memberNo;
+    },
+    /** Client choisi : s'il est affilié, son assureur, son taux et son matricule sont repris automatiquement. */
+    pickCustomer(c) {
+      this.customerId = c ? c.CustomerID : '';
+      this.customerName = c ? c.CustomerName : 'Client de passage';
+      this.customerMobile = c ? c.Mobile || '' : '';
+      if (c && c.InsurerID) this.setInsurer(c.InsurerID, c);
+      else if (!c) this.setInsurer('');
+    },
+    /** Prix modifié à la caisse (contrôlé aussi par le serveur). */
+    setPrice(key, price) {
+      const c = this.cart.find((x) => x.key === key);
+      if (!c) return;
+      c.price = Math.max(0, num(price));
+      c.priceEdited = Math.abs(c.price - num(c.listPrice)) > 0.001;
+      if (num(c.itemDiscount) > c.qty * c.price) c.itemDiscount = c.qty * c.price;
+    },
+    /** Change le conditionnement d'une ligne (boîte entière ↔ plaquette / sachet / comprimé) en gardant la quantité saisie. */
+    setUnit(key, unit) {
+      const c = this.cart.find((x) => x.key === key);
+      if (!c || (c.unit || 'box') === unit) return;
+      const p = this.product(c.productId);
+      const pk = p && unitInfo(p, unit);
+      if (!pk) return;
+      const step = 1 / pk.perBox;
+      const nk = lineKey(c.productId, pk.key);
+      const twin = this.cart.find((x) => x.key === nk);
+      const qty = c.qty + (twin ? twin.qty : 0);
+      const others = (this.qtyInCart[c.productId] || 0) - c.stockQty - (twin ? twin.stockQty : 0);
+      if (!c.outOfStock && yes(p.StockTracking) && !yes(useSession().settings.AllowNegativeStock) && others + qty * step > num(p.CurrentStock) + 0.00001) {
+        useUi().toast(`Seulement ${fmtNum(p.CurrentStock)} boîte(s) en stock.`, true); return;
+      }
+      if (twin) this.cart.splice(this.cart.indexOf(twin), 1);
+      Object.assign(c, { key: nk, unit: pk.key, unitName: pk.key !== 'box' ? pk.name : '', step, qty, stockQty: Math.round(qty * step * 1000000) / 1000000, price: pk.price, listPrice: pk.price, priceEdited: false, itemDiscount: 0 });
+    },
+    removeLine(key) { this.cart = this.cart.filter((c) => c.key !== key); },
+    /** Lignes venues d'une proforma, d'une commande client ou d'une commande en attente. */
+    linesFrom(items) {
+      return items.map((it) => {
+        const p = this.product(it.productId || it.ProductID) || {};
+        const ui = unitInfo(p, it.unit || it.SaleUnit) || unitInfo(p, 'box');
+        const unit = ui.key;
+        const step = 1 / ui.perBox;
+        const qty = num(it.qty ?? it.Qty);
+        const price = num(it.price ?? it.Price);
+        const listPrice = ui.price || price;
+        return { key: lineKey(p.ProductID || it.productId || it.ProductID, unit), unit, unitName: unit !== 'box' ? ui.name : '', step, stockQty: Math.round(qty * step * 1000000) / 1000000, outOfStock: (it.OutOfStock || '') === 'YES', drugList: p.DrugList || '',
+          productId: p.ProductID || it.productId || it.ProductID, name: p.ProductName || it.name || it.ProductName, category: p.Category, productType: p.ProductType, prescriptionRequired: p.PrescriptionRequired || 'NO',
+          qty, price, listPrice, priceEdited: it.PriceEdited === 'YES' || Math.abs(price - listPrice) > 0.001, reimbursable: p.Reimbursable !== 'NO', itemDiscount: num(it.itemDiscount ?? it.ItemDiscount), taxRate: p.TaxRate, notes: it.Notes || '' };
+      });
+    },
+    /** Proforma → panier (le devis est marqué « Transformée » à l'encaissement). */
+    loadQuote(q) {
+      this.resetCart();
+      this.cart = this.linesFrom(q.items);
+      Object.assign(this, { quoteId: q.QuoteID, customerId: q.CustomerID || '', customerName: q.CustomerName || 'Client de passage', customerMobile: q.Mobile || '' });
+      if (q.InsurerID) this.setInsurer(q.InsurerID);
+    },
+    /** Commande client disponible → panier ; son paiement déduit l'acompte (« Avoir client ») et clôt la commande. */
+    loadCustomerOrder(o) {
+      this.resetCart();
+      this.cart = this.linesFrom(o.items);
+      const c = this.customers.find((x) => x.CustomerID === o.CustomerID);
+      this.pickCustomer(c || { CustomerID: o.CustomerID, CustomerName: o.CustomerName, Mobile: o.Mobile });
+      this.custOrderId = o.CustOrderID;
+    },
+    resetCart() { Object.assign(this, emptyCart()); },
+    payload(extra = {}) {
+      return {
+        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, outOfStock: !!c.outOfStock })),
+        discountReason: this.discountReason, quoteId: this.quoteId, custOrderId: this.custOrderId,
+        patientName: this.patientName, patientAddress: this.patientAddress, prescriberId: this.prescriberId, prescriberName: this.prescriberName, rxDate: this.rxDate,
+        orderType: this.orderType, tableNumber: this.needsCounter ? this.tableNumber : '',
+        customerId: this.customerId, customerName: this.customerName, customerMobile: this.customerMobile,
+        discountType: this.discountType, discountValue: this.discountValue, serviceCharge: this.serviceCharge, tip: this.tip, notes: this.notes,
+        insurerId: this.insurerId, coverageRate: this.insurerId ? this.coverageRate : 0, memberNo: this.insurerId ? this.memberNo : '', coverageRef: this.insurerId ? this.coverageRef : '',
+        ...extra
+      };
+    },
+    /** Charge une commande en attente dans le panier. */
+    async resume(orderId) {
+      const r = await api.get('/orders/' + encodeURIComponent(orderId));
+      const o = r.order;
+      this.resetCart();
+      this.cart = this.linesFrom(r.items);
+      Object.assign(this, {
+        orderType: o.OrderType || this.orderType, tableNumber: o.TableNumber || '', customerId: o.CustomerID || '', customerName: o.CustomerName || 'Client de passage',
+        customerMobile: o.Mobile || '', discountType: o.DiscountType || 'Percent', discountValue: num(o.DiscountValue), serviceCharge: num(o.ServiceCharge), tip: num(o.Tip),
+        notes: o.Notes || '', sourceOrderId: o.OrderID, discountReason: o.DiscountReason || '',
+        insurerId: o.InsurerID || '', coverageRate: num(o.CoverageRate), memberNo: o.MemberNo || '', coverageRef: o.CoverageRef || ''
+      });
+    },
+    /** Met à jour le stock local après une vente (évite un rechargement complet). */
+    applySale(items) {
+      items.forEach((it) => {
+        const p = this.product(it.ProductID);
+        if (!p || !yes(p.StockTracking)) return;
+        p.CurrentStock = Math.max(it.OutOfStock === 'YES' ? 0 : -Infinity, num(p.CurrentStock) - (num(it.StockQty) || num(it.Qty)));
+        // lots réellement sortis (FEFO) : la quantité restante de chaque lot est mise à jour aussitôt
+        if (!Array.isArray(p.Lots)) return;
+        let used = [];
+        try { used = JSON.parse(it.LotsJSON || '[]'); } catch (e) { used = []; }
+        let rest = num(it.StockQty) || num(it.Qty);
+        if (used.length) used.forEach((u) => { const l = p.Lots.find((x) => x.LotNo === u.lotNo && x.ExpiryDate === (u.expiryDate || '')); if (l) l.Qty = Math.round((num(l.Qty) - num(u.qty)) * 10000) / 10000; });
+        else p.Lots.forEach((l) => { const take = Math.min(num(l.Qty), rest); l.Qty = Math.round((num(l.Qty) - take) * 10000) / 10000; rest -= take; });
+        p.Lots = p.Lots.filter((l) => num(l.Qty) > 0.00001);
+      });
+    }
+  }
+});

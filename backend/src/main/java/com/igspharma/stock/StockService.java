@@ -55,6 +55,7 @@ public class StockService {
     private final CatalogService catalog;
     private final ReferenceValueRepository referenceValues;
     private final AuditService audit;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     // ---------------------------------------------------------------- lecture
 
@@ -72,7 +73,7 @@ public class StockService {
     @Transactional(readOnly = true)
     public PageResponse<StockLevel> levels(String q, boolean belowMinOnly, Pageable pageable) {
         Page<Product> page = products.search(q == null || q.isBlank() ? null : q.trim(), null, null,
-                ProductStatus.ACTIVE, pageable);
+                ProductStatus.ACTIVE, null, null, pageable);
         Map<UUID, List<Batch>> by = batches.findByProductIdIn(page.getContent().stream().map(Product::getId).toList())
                 .stream().collect(Collectors.groupingBy(Batch::getProductId));
         List<StockLevel> levels = page.getContent().stream().map(p -> {
@@ -254,7 +255,9 @@ public class StockService {
 
     private List<Taken> removeMode(Product p, List<Batch> locked, SaleMode mode, int qty, MovementType type,
                                    String reason, String comment, String refType, String refId, LocalDate today) {
+        // un lot bloqué (rappel, défaut) n'est jamais vendu ; il sort par retour fournisseur ou destruction
         List<FefoAllocator.BatchState> states = locked.stream()
+                .filter(b -> type != MovementType.SALE || !b.isBlocked())
                 .map(b -> new FefoAllocator.BatchState(b.getId(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits()))
                 .toList();
         Map<UUID, Batch> byId = locked.stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
@@ -394,7 +397,56 @@ public class StockService {
         Long days = b.getExpiryDate() == null ? null : ChronoUnit.DAYS.between(today, b.getExpiryDate());
         return new BatchResponse(b.getId(), b.getLotNumber(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits(),
                 b.totalUnits(p.effectiveUnitsPerBox()), b.getPurchasePriceBox(), b.getSupplierName(), b.getReceivedAt(),
-                b.isExpired(today), days);
+                b.isExpired(today), days, b.isBlocked(), b.getBlockedReason(), b.getBlockedAt(), b.getBlockedBy());
+    }
+
+    // ------------------------------------------------------------------ lots bloqués et traçabilité
+
+    /**
+     * Bloque ou débloque un lot (rappel de lot, suspicion de défaut, contrôle qualité). Un lot bloqué
+     * reste en stock mais n'est jamais pris par une vente : il sort par un retour fournisseur ou une
+     * destruction.
+     */
+    @Transactional
+    public BatchResponse block(UUID batchId, StockDtos.BlockRequest req) {
+        Batch b = batches.findById(batchId).orElseThrow(() -> ApiException.notFound("Lot"));
+        Product p = catalog.load(b.getProductId());
+        if (req.blocked() && blank(req.reason()) == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Motif du blocage obligatoire");
+        }
+        if (b.isBlocked() != req.blocked()) {
+            b.setBlocked(req.blocked());
+            b.setBlockedReason(req.blocked() ? req.reason().trim() : null);
+            b.setBlockedAt(req.blocked() ? java.time.Instant.now() : null);
+            b.setBlockedBy(req.blocked() ? TenantContext.actorName() : null);
+            batches.save(b);
+            audit.record(req.blocked() ? "BATCH_BLOCKED" : "BATCH_UNBLOCKED", "Batch", b.getId(),
+                    Map.of("product", p.getName(), "lot", b.getLotNumber() == null ? "" : b.getLotNumber(),
+                            "reason", req.reason() == null ? "" : req.reason()));
+        }
+        return toBatch(b, p, LocalDate.now());
+    }
+
+    /** Ventes qui ont pris des boîtes ou des unités de ce lot (traçabilité inverse pour un rappel). */
+    @Transactional(readOnly = true)
+    public StockDtos.LotTrace lotSales(UUID batchId) {
+        Batch b = batches.findById(batchId).orElseThrow(() -> ApiException.notFound("Lot"));
+        Product p = catalog.load(b.getProductId());
+        List<StockDtos.LotSale> list = jdbc.query("""
+                select s.id, s.number, coalesce(s.completed_at, s.created_at) as d, s.customer_name, s.customer_phone,
+                       s.cashier_name, s.status,
+                       sum(coalesce((a ->> 'boxes')::int, 0)) as boxes, sum(coalesce((a ->> 'units')::int, 0)) as units
+                from sale_lines l join sales s on s.id = l.sale_id
+                     cross join lateral jsonb_array_elements(coalesce(l.allocations, '[]'::jsonb)) a
+                where l.product_id = ? and a ->> 'batchId' = ?
+                group by s.id, s.number, d, s.customer_name, s.customer_phone, s.cashier_name, s.status
+                order by d desc
+                """, (rs, i) -> new StockDtos.LotSale(rs.getObject(1, UUID.class), rs.getString(2),
+                rs.getTimestamp(3).toInstant(), rs.getString(4), rs.getString(5), rs.getString(6), rs.getInt(8),
+                rs.getInt(9), rs.getString(7)), p.getId(), b.getId().toString());
+        int boxes = list.stream().filter(s -> "COMPLETED".equals(s.status())).mapToInt(StockDtos.LotSale::boxes).sum();
+        int units = list.stream().filter(s -> "COMPLETED".equals(s.status())).mapToInt(StockDtos.LotSale::units).sum();
+        return new StockDtos.LotTrace(toBatch(b, p, LocalDate.now()), p.getName(), boxes, units, list);
     }
 
     private static String blank(String s) {

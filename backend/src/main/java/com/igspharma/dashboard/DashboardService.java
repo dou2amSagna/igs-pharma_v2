@@ -41,8 +41,15 @@ import java.util.UUID;
 public class DashboardService {
 
     @Schema(description = "Indicateurs d'une période")
+    /**
+     * @param itemsSold  quantités vendues (boîtes et unités de détail), comme le « nombre d'articles » du CRJ v1
+     * @param variety    articles distincts vendus
+     * @param prescriptions ventes sur ordonnance
+     * @param paymentFees frais retenus par les opérateurs (Wave, Orange Money…)
+     */
     public record Kpis(long revenue, long sales, long averageBasket, long grossMargin, long discounts, long payerAmount,
-                       long creditGranted, long expenses, long purchases, long voided) {
+                       long creditGranted, long expenses, long purchases, long voided, long itemsSold, long variety,
+                       long prescriptions, long paymentFees) {
     }
 
     public record Comparison(String label, Kpis kpis, BigDecimal revenueChangePct) {
@@ -141,11 +148,25 @@ public class DashboardService {
         long purchases = jdbc.queryForObject("""
                 select coalesce(sum(total_ttc), 0) from deliveries where status = 'VALIDATED' and delivered_on between ? and ?
                 """, Long.class, Date.valueOf(from), Date.valueOf(to));
+        Map<String, Object> lines = jdbc.queryForMap("""
+                select coalesce(sum(l.quantity), 0) as items, count(distinct l.product_id) as variety
+                from sale_lines l join sales s on s.id = l.sale_id
+                where s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA') and s.completed_at >= ? and s.completed_at < ?
+                """, a, b);
+        long prescriptions = jdbc.queryForObject("""
+                select count(*) from sales where status = 'COMPLETED' and kind in ('SALE', 'VISA')
+                  and (rx_required or prescription_number is not null) and completed_at >= ? and completed_at < ?
+                """, Long.class, a, b);
+        long fees = jdbc.queryForObject("""
+                select coalesce(sum(p.fee_amount), 0) from sale_payments p join sales s on s.id = p.sale_id
+                where s.status = 'COMPLETED' and s.completed_at >= ? and s.completed_at < ?
+                """, Long.class, a, b);
         long revenue = ((Number) s.get("revenue")).longValue();
         long n = ((Number) s.get("n")).longValue();
         return new Kpis(revenue, n, n == 0 ? 0 : revenue / n, ((Number) s.get("margin")).longValue(),
                 ((Number) s.get("discounts")).longValue(), ((Number) s.get("payer")).longValue(), credit, expenses,
-                purchases, voided);
+                purchases, voided, ((Number) lines.get("items")).longValue(), ((Number) lines.get("variety")).longValue(),
+                prescriptions, fees);
     }
 
     @Transactional(readOnly = true)
