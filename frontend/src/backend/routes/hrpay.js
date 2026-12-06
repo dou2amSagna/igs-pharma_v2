@@ -212,7 +212,7 @@ route('GET', '/me', async ({ query }) => {
     linked: true, month: r.month,
     employee: { EmployeeID: r.employee.id, Name: r.employee.name, Position: r.employee.position || '', LeaveBalance: r.employee.leaveBalance === null ? null : Number(r.employee.leaveBalance) },
     today: { ...t, punches: (t.punches || []).map((p) => ({ id: p.id, time: p.time, kind: p.kind })) },
-    clock: { enabled: true, phone: false },
+    clock: { enabled: true, phone: true },
     attendance: { minutes: att.minutes, daysPresent: att.daysPresent, days: (att.days || []).map((d) => ({ ...d, date: day(d.date) })) },
     leaves: r.leaves.map(leaveRow), leaveTypes: r.leaveTypes, advances: r.advances.map(advanceRow),
     savings: { monthly: r.savings.monthly, balance: r.savings.balance, moves: r.savings.moves.map((m) => ({ SavID: m.id, Date: day(m.date), Kind: m.kind === 'DEPOSIT' ? 'deposit' : 'withdraw', Amount: m.amount })) },
@@ -222,7 +222,23 @@ route('GET', '/me', async ({ query }) => {
     mustChangeCode: false, phoneUser: false
   };
 });
-route('POST', '/me/punch', async () => { throw new Error('Pointez avec le QR code affiché à la caisse (menu Pointage du téléphone).'); });
+// Pointage : QR tournant de la caisse principale (ou son code à 6 chiffres) + position GPS du moment.
+const WHERE = {
+  IN_ZONE: (r) => `à la pharmacie${r.distanceM !== null && r.distanceM !== undefined ? ' (' + r.distanceM + ' m)' : ''}`,
+  OUT_OF_ZONE: (r) => `hors de la pharmacie (${r.distanceM} m pour ${r.radiusM} m autorisés) : le titulaire est prévenu`,
+  NO_POSITION: () => 'sans position (localisation refusée ou indisponible) : le titulaire est prévenu',
+  NO_REFERENCE: () => 'position non contrôlée (repère de la pharmacie non défini)'
+};
+route('POST', '/me/punch', async ({ body }) => {
+  if (!body.qrPayload) throw new Error('Scannez le QR code affiché sur la caisse principale, ou tapez son code à 6 chiffres.');
+  const g = body.geo || null;
+  const r = await java.post('/attendance/check', {
+    clientUuid: crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (Math.random() * 16) >> (c / 4)).toString(16)),
+    kind: body.kind === 'OUT' ? 'OUT' : 'IN', qrPayload: String(body.qrPayload),
+    latitude: g ? g.lat : null, longitude: g ? g.lng : null, accuracyM: g && g.accuracy !== undefined ? Math.round(g.accuracy) : null
+  });
+  return { kind: r.kind === 'OUT' ? 'out' : 'in', at: dt(r.recordedAt), where: (WHERE[r.locationStatus] || (() => ''))(r), flag: r.locationStatus === 'OUT_OF_ZONE' || r.locationStatus === 'NO_POSITION' };
+});
 route('POST', '/me/leaves', async ({ body }) => {
   const r = await java.post('/me/leaves', { type: body.type, from: body.from, to: body.to, reason: body.reason || null });
   return { id: r.leave.id, days: Number(r.days) };

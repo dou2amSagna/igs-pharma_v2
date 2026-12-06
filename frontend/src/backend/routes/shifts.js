@@ -86,6 +86,16 @@ route('POST', '/shifts/:id/close', async ({ params, body }) => {
   return { blind: s.cashDifference === null || s.cashDifference === undefined, counted: s.countedCash, difference: s.cashDifference, shift: x };
 });
 
+// corrections du titulaire : le comptage (ou le fond) d'origine reste dans le résumé de la session
+route('POST', '/shifts/:id/correct-count', async ({ params, body }) => {
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/correct-count', { amount: Math.round(Number(body.actualCash) || 0), reason: body.reason || '' });
+  return { difference: s.cashDifference, shift: shiftFromJava(s) };
+});
+route('POST', '/shifts/:id/correct-opening', async ({ params, body }) => {
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/correct-opening', { amount: Math.round(Number(body.openingCash) || 0), reason: body.reason || '' });
+  return { shift: shiftFromJava(s) };
+});
+
 route('POST', '/shifts/:id/verify', async ({ params, body }) => {
   await java.post('/cash-sessions/' + shiftUuid(params.id) + '/validate', { notes: body.notes || null });
   return {};

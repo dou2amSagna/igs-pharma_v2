@@ -78,6 +78,22 @@ public class CashSessionController {
         return service.validate(id, SellerContext.current(null));
     }
 
+    @Operation(summary = "Corriger le comptage de clôture (titulaire, motif obligatoire, comptage du caissier gardé)")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PostMapping("/{id}/correct-count")
+    public CashSessionService.SessionResponse correctCount(@PathVariable UUID id,
+                                                           @Valid @RequestBody CashSessionService.CorrectionRequest req) {
+        return service.correctCount(id, req, SellerContext.current(null));
+    }
+
+    @Operation(summary = "Corriger le fond d'ouverture (titulaire, motif obligatoire) : l'attendu et l'écart suivent")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PostMapping("/{id}/correct-opening")
+    public CashSessionService.SessionResponse correctOpening(@PathVariable UUID id,
+                                                             @Valid @RequestBody CashSessionService.CorrectionRequest req) {
+        return service.correctOpening(id, req, SellerContext.current(null));
+    }
+
     @PreAuthorize("hasAuthority('PERM_cash:validate')")
     @GetMapping
     public PageResponse<CashSessionService.SessionResponse> search(

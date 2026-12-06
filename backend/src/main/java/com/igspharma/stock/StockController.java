@@ -52,6 +52,20 @@ public class StockController {
         return stock.productStock(productId);
     }
 
+    @Operation(summary = "Bloquer ou débloquer un lot (rappel, défaut) : un lot bloqué n'est plus vendu")
+    @PreAuthorize("hasAuthority('PERM_stock:adjust')")
+    @PostMapping("/batches/{id}/block")
+    public StockDtos.BatchResponse block(@PathVariable UUID id, @Valid @RequestBody StockDtos.BlockRequest req) {
+        return stock.block(id, req);
+    }
+
+    @Operation(summary = "Ventes d'un lot : clients et quantités (traçabilité inverse, rappel de lot)")
+    @PreAuthorize("hasAuthority('PERM_stock:read')")
+    @GetMapping("/batches/{id}/sales")
+    public StockDtos.LotTrace lotSales(@PathVariable UUID id) {
+        return stock.lotSales(id);
+    }
+
     @Operation(summary = "Entrée d'un lot (stock d'ouverture ou réception manuelle)")
     @PreAuthorize("hasAuthority('PERM_stock:adjust')")
     @PostMapping("/receipts")

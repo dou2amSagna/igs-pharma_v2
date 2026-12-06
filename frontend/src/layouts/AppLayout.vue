@@ -1,5 +1,6 @@
 <template>
   <div class="appShell">
+    <a class="skipLink" href="#contenu" @click.prevent="mainEl && mainEl.focus()">Aller au contenu</a>
     <header class="topbar">
       <button class="tbBtn" title="Menu" aria-label="Menu" @click="sideOpen = !sideOpen"><AppIcon name="menu" /></button>
       <div class="tbBrand">
@@ -69,7 +70,7 @@
         </div>
         <div class="sideFoot">IGS Pharma v2</div>
       </aside>
-      <main ref="mainEl" class="main">
+      <main id="contenu" ref="mainEl" class="main" tabindex="-1">
         <div v-if="needPin" class="pinBanner"><AppIcon name="alert" :size="16" /><span>Hors ligne : pour continuer à vendre sur ce poste, reconnectez-vous avec votre <b>code PIN</b>.</span>
           <button class="btn primary sm" @click="toPinLogin">Connexion hors ligne</button></div>
         <div v-for="d in devAlerts" :key="d.key" class="annBanner danger"><AppIcon name="shield" :size="16" />

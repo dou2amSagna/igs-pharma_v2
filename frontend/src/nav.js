@@ -12,6 +12,7 @@ export const NAV = [
   { path: 'rx-register', module: 'rxregister', label: 'Ordonnancier', icon: 'rx', component: () => import('./views/RxRegisterView.vue') },
   { sec: 'Analyse' },
   { path: 'dashboard', module: 'dashboard', label: 'Tableau de bord', icon: 'dash', component: () => import('./views/DashboardView.vue') },
+  { path: 'stats', module: 'dashboard', label: 'Statistiques', icon: 'updown', component: () => import('./views/StatsView.vue') },
   { path: 'reports', module: 'reports', label: 'Rapports', icon: 'chart', component: () => import('./views/ReportsView.vue') },
   { sec: 'Catalogue & stock' },
   { path: 'products', module: 'products', label: 'Produits', icon: 'box', component: () => import('./views/ProductsView.vue') },

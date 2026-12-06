@@ -2,7 +2,6 @@
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import { api } from '../api.js';
-import { useSession } from './session.js';
 import { usePos } from './pos.js';
 import { useUi } from './ui.js';
 import { API_ORIGIN } from '../utils/format.js';
@@ -10,7 +9,7 @@ import { API_ORIGIN } from '../utils/format.js';
 const LOCAL = /^(localhost|127\.|\[?::1\]?$)/;
 
 export const useScanner = defineStore('scanner', {
-  state: () => ({ token: '', url: '', base: '', code: '', codeExpiresAt: 0, qr: '', phones: [], phoneConnected: false, live: false, count: 0, last: null, unknown: [], _es: null }),
+  state: () => ({ token: '', streamKey: '', url: '', base: '', code: '', codeExpiresAt: 0, qr: '', phones: [], phoneConnected: false, live: false, count: 0, last: null, unknown: [], _es: null }),
   getters: { active: (st) => !!st.token },
   actions: {
     /** Crée un appairage, calcule l'adresse joignable depuis le téléphone et génère le QR code. */
@@ -18,6 +17,7 @@ export const useScanner = defineStore('scanner', {
       this.stop(false);
       const r = await api.post('/scanner/pair');
       this.token = r.token;
+      this.streamKey = r.streamKey;
       this.code = r.code;
       this.codeExpiresAt = r.codeExpiresAt;
       this.base = this.phoneUrl(r.lanUrls) + '/scan';
@@ -39,9 +39,9 @@ export const useScanner = defineStore('scanner', {
     },
     listen() {
       if (this._es) this._es.close();
-      const session = useSession();
-      // markRaw : un objet natif (EventSource) ne doit pas être enveloppé par la réactivité de Vue
-      const es = markRaw(new EventSource(`${API_ORIGIN}/api/scanner/${this.token}/events?access_token=${encodeURIComponent(session.token)}`));
+      // markRaw : un objet natif (EventSource) ne doit pas être enveloppé par la réactivité de Vue.
+      // Le flux est protégé par la clé reçue à l'appairage : le jeton de connexion ne passe jamais dans une adresse.
+      const es = markRaw(new EventSource(`${API_ORIGIN}/api/v1/public/scanner/${encodeURIComponent(this.token)}/events?k=${encodeURIComponent(this.streamKey)}`));
       this._es = es;
       es.addEventListener('ready', (e) => { this.live = true; this.setPhones(JSON.parse(e.data).phones); });
       es.addEventListener('phones', (e) => {
@@ -82,7 +82,7 @@ export const useScanner = defineStore('scanner', {
     stop(notifyServer = true) {
       if (this._es) { this._es.close(); this._es = null; }
       if (notifyServer && this.token) api.del('/scanner/' + this.token).catch(() => {});
-      Object.assign(this, { token: '', url: '', base: '', code: '', codeExpiresAt: 0, qr: '', phones: [], phoneConnected: false, live: false, count: 0, last: null });
+      Object.assign(this, { token: '', streamKey: '', url: '', base: '', code: '', codeExpiresAt: 0, qr: '', phones: [], phoneConnected: false, live: false, count: 0, last: null });
     }
   }
 });

@@ -127,15 +127,34 @@ async function summary(from, to) {
   return { s, r: resultOf(s, k.sales) };
 }
 
+// charges récurrentes (loyer, salaires…) : la dépense du mois est inscrite une seule fois par le serveur
+const recurringRow = (c) => ({
+  RecurringID: c.id, Label: c.label, Category: c.categoryLabel || '', Amount: c.amount, VatAmount: c.vatAmount, DayOfMonth: c.dayOfMonth,
+  StartMonth: c.startMonth, AccountID: c.bankAccountId || '', LastPeriod: c.lastPeriod || '', Periods: c.periods, Status: c.active ? 'Active' : 'Inactive'
+});
+route('POST', '/finance/recurring', async ({ body }) => {
+  if (!String(body.Label || '').trim()) throw new Error('Libellé obligatoire.');
+  if (!body.Category) throw new Error('Catégorie obligatoire.');
+  const req = {
+    label: String(body.Label).trim(), categoryId: await categoryId(body.Category), beneficiary: body.Beneficiary || null,
+    amount: Math.round(Number(body.Amount) || 0), vatAmount: Math.round(Number(body.VatAmount) || 0),
+    dayOfMonth: Math.min(28, Math.max(1, Math.round(Number(body.DayOfMonth) || 1))), startMonth: String(body.StartMonth || '').slice(0, 7),
+    bankAccountId: body.AccountID || null, active: body.Status !== 'Inactive'
+  };
+  const r = body.RecurringID ? await java.put('/finance/recurring-charges/' + body.RecurringID, req) : await java.post('/finance/recurring-charges', req);
+  return { recurring: recurringRow(r) };
+});
+
 route('GET', '/finance/overview', async () => {
   const now = new Date();
   const yearFrom = new Date(now.getFullYear() - 1, now.getMonth() + 1, 1);
   const from12 = `${yearFrom.getFullYear()}-${String(yearFrom.getMonth() + 1).padStart(2, '0')}-01`;
-  const [year, month, fy, accs] = await Promise.all([
+  const [year, month, fy, accs, rec] = await Promise.all([
     java.get('/finance/summary', { from: from12, to: today() }),
     summary(monthStart(), today()),
     summary(`${now.getFullYear()}-01-01`, today()),
-    java.get('/finance/bank-accounts').catch(() => [])
+    java.get('/finance/bank-accounts').catch(() => []),
+    java.get('/finance/recurring-charges').catch(() => [])
   ]);
   const purchByMonth = {};
   const months = (year.monthly || []).map((p) => ({ Month: p.month, Sales: p.revenue, Expenses: p.expenses, Purchases: purchByMonth[p.month] || 0, SalesMinusSpend: p.revenue - p.expenses }));
@@ -146,7 +165,7 @@ route('GET', '/finance/overview', async () => {
   return {
     months, month: cur, accounts, result: month.r, fiscalYear: fy.r,
     receivables: { insurers: year.payerReceivables, suppliers: year.supplierDebts, customers: year.customerReceivables },
-    drawers: 0, available: accounts.filter((a) => a.Status === 'Active').reduce((a, x) => a + x.Balance, 0), recurring: []
+    drawers: 0, available: accounts.filter((a) => a.Status === 'Active').reduce((a, x) => a + x.Balance, 0), recurring: (rec || []).map(recurringRow)
   };
 });
 

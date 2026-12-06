@@ -23,10 +23,24 @@
       <div class="cardHead"><h3><AppIcon name="download" :size="16" /> Export</h3></div>
       <div class="cardBody">
         <div class="field"><label>Module</label><select v-model="modOut"><option v-for="o in exportable" :key="o.key" :value="o.key">{{ o.label }}</option></select></div>
-        <div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" @click="exportModule"><AppIcon name="download" :size="14" />Exporter vers Excel</button></div>
+        <div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary" @click="exportModule"><AppIcon name="download" :size="14" />Exporter vers Excel</button>
+          <button class="btn secondary" @click="exportModule('csv')"><AppIcon name="download" :size="14" />Exporter en CSV</button></div>
         <p class="fHint" style="margin-top:14px">Les exports contiennent toutes les colonnes : le même fichier peut être modifié puis réimporté (pour les modules importables).
           Migration depuis l'ancienne version Google Sheets : exportez chaque onglet en Excel et importez-le ici en conservant les ID.</p>
       </div>
+    </div>
+  </div>
+  <div v-if="session.has('importexport')" class="card" style="margin-top:14px">
+    <div class="cardHead"><h3><AppIcon name="download" :size="16" /> Export complet de la pharmacie</h3></div>
+    <div class="cardBody fullExport">
+      <div>
+        <p style="margin:0 0 6px">Une archive ZIP avec <b>toutes vos données</b> : catalogue, stock lot par lot, mouvements, ventes et leurs lignes, paiements, avoirs,
+          ordonnancier, clients et comptes, commandes, livraisons, factures et paiements fournisseurs, caisses, relevés, dépenses, banque, tiers payant,
+          inventaires, personnel, pointages, paie et journal d'activité.</p>
+        <p class="fHint" style="margin:0">Un fichier CSV par type de données (séparateur « ; », s'ouvre dans Excel) et un LISEZ-MOI. Aucun mot de passe ni code n'y figure.
+          Gardez une copie au moins 10 ans (obligations comptables et ordonnancier).</p>
+      </div>
+      <button class="btn primary" :disabled="fullBusy" @click="fullExport"><AppIcon name="download" :size="15" />{{ fullBusy ? 'Préparation...' : 'Télécharger l\'archive' }}</button>
     </div>
   </div>
 </template>
@@ -38,8 +52,8 @@ import AppIcon from '../components/AppIcon.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
-import { api } from '../api.js';
-import { exportRows, readFirstSheet } from '../utils/excel.js';
+import { api, download } from '../api.js';
+import { exportRows, exportCsv, readFirstSheet } from '../utils/excel.js';
 
 const session = useSession();
 const pos = usePos();
@@ -84,11 +98,27 @@ async function importFile(e) {
     ui.toast(`Import terminé : ${r.inserted} ajoutés, ${r.updated} modifiés, ${r.skipped} rejetés.`);
   }
 }
-async function exportModule() {
+async function exportModule(kind) {
   await ui.run('Export...', async () => {
     const r = await api.get('/export/' + modOut.value);
-    await exportRows(r.fileName, r.headers, r.rows.map((row) => r.headers.map((h) => row[h] ?? '')));
+    const rows = r.rows.map((row) => r.headers.map((h) => row[h] ?? ''));
+    if (kind === 'csv') exportCsv(r.fileName, r.headers, rows); else await exportRows(r.fileName, r.headers, rows);
     ui.toast(r.rows.length + ' lignes exportées.');
   });
 }
+const fullBusy = ref(false);
+async function fullExport() {
+  fullBusy.value = true;
+  try {
+    const code = (session.settings.TenantCode || 'pharmacie').toLowerCase();
+    await download('/reports/full-export', `igs-pharma-${code}-${new Date().toISOString().slice(0, 10)}.zip`);
+    ui.toast('Archive téléchargée.');
+  } catch (e) { ui.error(e); }
+  fullBusy.value = false;
+}
 </script>
+
+<style scoped>
+.fullExport { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.fullExport > div { flex: 1 1 420px; }
+</style>

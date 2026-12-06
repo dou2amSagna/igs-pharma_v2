@@ -37,7 +37,11 @@ public class AttendanceQr {
         this.clock = clock;
     }
 
-    public record Code(String payload, Instant expiresAt, int periodSeconds) {
+    /**
+     * @param shortCode code à 6 chiffres de la même fenêtre, affiché sous le QR : saisi à la main quand le
+     *                  téléphone ne peut pas lire le QR (caméra en panne, malvoyance)
+     */
+    public record Code(String payload, Instant expiresAt, int periodSeconds, String shortCode) {
     }
 
     long window(Instant at) {
@@ -47,12 +51,28 @@ public class AttendanceQr {
     public Code current(UUID tenantId, String tenantCode) {
         long w = window(clock.instant());
         return new Code(PREFIX + "|" + tenantCode + "|" + w + "|" + sign(tenantId, w),
-                Instant.ofEpochSecond((w + 1) * PERIOD_SECONDS), PERIOD_SECONDS);
+                Instant.ofEpochSecond((w + 1) * PERIOD_SECONDS), PERIOD_SECONDS, shortCode(tenantId, w));
+    }
+
+    /** Le texte saisi est-il un code court (6 chiffres, espaces tolérés) plutôt que le contenu du QR ? */
+    public static boolean isShortCode(String payload) {
+        return payload != null && payload.replaceAll("\\s", "").matches("\\d{6}");
+    }
+
+    String shortCode(UUID tenantId, long window) {
+        long v = Long.parseUnsignedLong(sign(tenantId, window).substring(0, 12), 16) % 1_000_000L;
+        return String.format("%06d", v);
     }
 
     public boolean verify(UUID tenantId, String tenantCode, String payload) {
         if (payload == null) {
             return false;
+        }
+        if (isShortCode(payload)) {
+            String code = payload.replaceAll("\\s", "");
+            long now = window(clock.instant());
+            return MessageDigest.isEqual(shortCode(tenantId, now).getBytes(StandardCharsets.UTF_8), code.getBytes(StandardCharsets.UTF_8))
+                    || MessageDigest.isEqual(shortCode(tenantId, now - 1).getBytes(StandardCharsets.UTF_8), code.getBytes(StandardCharsets.UTF_8));
         }
         String[] parts = payload.trim().split("\\|");
         if (parts.length != 4 || !PREFIX.equals(parts[0]) || !tenantCode.equalsIgnoreCase(parts[1])) {

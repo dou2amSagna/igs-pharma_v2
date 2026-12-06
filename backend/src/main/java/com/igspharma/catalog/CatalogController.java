@@ -41,6 +41,7 @@ public class CatalogController {
     private final PrefillService prefill;
     private final ReferenceCatalogService reference;
     private final ProductMergeService merges;
+    private final CatalogCleanupService cleanup;
 
     // -------------------------------------------------------------- articles
 
@@ -97,6 +98,14 @@ public class CatalogController {
     @PutMapping("/products/{id}/status")
     public CatalogDtos.ProductResponse status(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.StatusRequest req) {
         return catalog.setStatus(id, req.status());
+    }
+
+    @Operation(summary = "Désactiver les fiches jamais utilisées (sans lot, réception, commande, vente ni comptage)",
+            description = "dryRun=true (par défaut) compte seulement. Les fiches désactivées restent consultables.")
+    @PreAuthorize("hasAuthority('PERM_catalog:write')")
+    @PostMapping("/products/deactivate-unused")
+    public CatalogCleanupService.CleanupResult deactivateUnused(@RequestParam(defaultValue = "true") boolean dryRun) {
+        return cleanup.deactivateUnused(dryRun);
     }
 
     @Operation(summary = "Fusionner des doublons dans cet article",

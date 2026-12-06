@@ -131,8 +131,17 @@ public class AttendanceService {
             return RecordResponse.of(existing.get()); // renvoi du même pointage
         }
         Tenant t = tenant();
+        boolean shortCode = AttendanceQr.isShortCode(req.qrPayload());
+        if (shortCode && tooManyFailures(TenantContext.actorId())) {
+            throw new ApiException(ErrorCode.ATTENDANCE_QR_INVALID,
+                    "Trop de codes erronés : attendez quelques minutes ou scannez le QR affiché sur la caisse principale");
+        }
         if (!qr.verify(t.getId(), t.getCode(), req.qrPayload())) {
-            audit.record("ATTENDANCE_QR_REJECTED", "User", TenantContext.actorId(), Map.of("kind", req.kind().name()));
+            if (shortCode) {
+                recordFailure(TenantContext.actorId());
+            }
+            audit.record("ATTENDANCE_QR_REJECTED", "User", TenantContext.actorId(), Map.of("kind", req.kind().name(),
+                    "mode", shortCode ? "CODE" : "QR"));
             throw new ApiException(ErrorCode.ATTENDANCE_QR_INVALID);
         }
         UUID userId = TenantContext.actorId();
@@ -174,6 +183,29 @@ public class AttendanceService {
             alertOwners(a, t);
         }
         return RecordResponse.of(a);
+    }
+
+    /** Codes à 6 chiffres erronés par utilisateur : au-delà de {@value #MAX_CODE_FAILURES} en 10 min, refus. */
+    static final int MAX_CODE_FAILURES = 5;
+    private final Map<UUID, java.util.Deque<Instant>> codeFailures = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private boolean tooManyFailures(UUID userId) {
+        var q = codeFailures.get(userId);
+        if (q == null) {
+            return false;
+        }
+        synchronized (q) {
+            Instant limit = Instant.now().minus(Duration.ofMinutes(10));
+            q.removeIf(i -> i.isBefore(limit));
+            return q.size() >= MAX_CODE_FAILURES;
+        }
+    }
+
+    private void recordFailure(UUID userId) {
+        var q = codeFailures.computeIfAbsent(userId, k -> new java.util.ArrayDeque<>());
+        synchronized (q) {
+            q.add(Instant.now());
+        }
     }
 
     /** Durée maximale d'une présence ouverte (garde de nuit comprise). */

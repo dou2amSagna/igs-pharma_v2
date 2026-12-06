@@ -11,6 +11,22 @@ export async function exportRows(name, headers, rows, sheet = 'Données') {
   XLSX.writeFile(wb, `${name}_${todayStr()}.xlsx`);
 }
 
+/** CSV lisible par Excel en français : séparateur « ; », UTF-8 avec BOM, décimales avec une virgule. */
+export function exportCsv(name, headers, rows) {
+  const cell = (v) => {
+    if (v === null || v === undefined) return '';
+    let s = typeof v === 'number' ? String(v).replace('.', ',') : String(v);
+    if (/[";\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  };
+  const text = '﻿' + [headers, ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = `${name}_${todayStr()}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
 export async function exportObjects(fileName, headers, objects) {
   return exportRows(fileName, headers, objects.map((o) => headers.map((h) => o[h] ?? '')));
 }

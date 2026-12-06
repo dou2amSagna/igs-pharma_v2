@@ -53,6 +53,24 @@ class AttendanceQrTest {
     }
 
     @Test
+    void shortCodeFollowsTheQrWindow() {
+        AttendanceQr.Code c = at(T0).current(TENANT, "PH-DEMO");
+        assertThat(c.shortCode()).matches("\\d{6}");
+        assertThat(AttendanceQr.isShortCode(c.shortCode())).isTrue();
+        assertThat(AttendanceQr.isShortCode("123 456")).as("espaces tolérés").isTrue();
+        assertThat(AttendanceQr.isShortCode(c.payload())).isFalse();
+        assertThat(at(T0).verify(TENANT, "PH-DEMO", c.shortCode())).isTrue();
+        assertThat(at(T0).verify(TENANT, "PH-DEMO", c.shortCode().substring(0, 3) + " " + c.shortCode().substring(3))).isTrue();
+        assertThat(at(T0.plusSeconds(30)).verify(TENANT, "PH-DEMO", c.shortCode())).as("délai de saisie").isTrue();
+        assertThat(at(T0.plusSeconds(60)).verify(TENANT, "PH-DEMO", c.shortCode())).as("expiré").isFalse();
+        assertThat(at(T0).verify(UUID.randomUUID(), "PH-DEMO", c.shortCode())).as("autre pharmacie").isFalse();
+        String other = String.format("%06d", (Integer.parseInt(c.shortCode()) + 1) % 1_000_000);
+        assertThat(at(T0).verify(TENANT, "PH-DEMO", other)).isFalse();
+        assertThat(at(T0.plusSeconds(30)).current(TENANT, "PH-DEMO").shortCode()).as("nouveau code à chaque fenêtre")
+                .isNotEqualTo(c.shortCode());
+    }
+
+    @Test
     void haversineDistances() {
         // Dakar Plateau -> 0,001° de latitude ≈ 111 m
         assertThat(AttendanceQr.distanceMeters(14.6928, -17.4467, 14.6938, -17.4467)).isCloseTo(111.2, within(0.5));

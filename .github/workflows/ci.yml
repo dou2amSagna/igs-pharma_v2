@@ -125,6 +125,7 @@ jobs:
           node scripts/smoke-test-phase3.mjs http://localhost:8094
           node scripts/smoke-test-catalogue-base.mjs http://localhost:8094
           node scripts/smoke-test-phase4.mjs http://localhost:8094
+          node scripts/smoke-test-parite-pilltrack.mjs http://localhost:8094
 
       - name: Front servi par nginx et API relayée sur le même domaine
         run: |

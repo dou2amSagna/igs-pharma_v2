@@ -13,7 +13,8 @@
         <template v-if="d.clock.enabled && d.clock.phone">
           <div class="stateTag" :class="isIn ? 'in' : 'out'"><span class="dot"></span>{{ isIn ? 'Présent(e) depuis ' + lastTime : d.today.punches.length ? 'Parti(e) à ' + lastTime : 'Pas encore pointé aujourd\'hui' }}</div>
           <button class="punchBtn" :class="isIn ? 'out' : 'in'" :disabled="busy" @click="punch"><AppIcon :name="isIn ? 'out' : 'clock'" :size="26" /><span>{{ busy ? 'Position...' : isIn ? 'Pointer mon départ' : 'Pointer mon arrivée' }}</span></button>
-          <p class="fHint">Le téléphone donne sa position au moment du pointage (et seulement à ce moment-là) ; seule la distance à la pharmacie est gardée.</p>
+          <p class="srOnly" role="status" aria-live="polite">{{ punchResult }}</p>
+          <p class="fHint">Scannez le QR code affiché sur la caisse principale (ou tapez son code à 6 chiffres). Le téléphone donne sa position au moment du pointage seulement ; seule la distance à la pharmacie est gardée.</p>
         </template>
         <p v-else-if="d.clock.enabled" class="fHint">Pointez au poste de la pharmacie avec votre code.</p>
         <div class="todayLine">Aujourd'hui : <b>{{ fmtH(d.today.minutes) }}</b><template v-if="d.today.plan.length"> · prévu {{ d.today.plan.join(', ') }}</template><template v-if="d.today.late"> · retard {{ d.today.late }} min</template></div>
@@ -104,6 +105,7 @@
     <p class="fHint">Pour un congé, faites plutôt une demande de congé : elle passe par le responsable.</p>
     <template #footer><button class="btn secondary" @click="avail = null">Annuler</button><button class="btn primary" @click="saveAvail">Enregistrer</button></template>
   </AppModal>
+  <PunchScanModal v-if="punchOpen" :kind="isIn ? 'OUT' : 'IN'" @code="punchWith" @close="punchOpen = false" />
 </template>
 
 <script setup>
@@ -111,6 +113,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
+import PunchScanModal from '../components/PunchScanModal.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
@@ -141,12 +144,21 @@ function position() {
     navigator.geolocation.getCurrentPosition((p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }), () => resolve(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
   });
 }
-async function punch() {
+// Pointage : QR de la caisse principale (ou son code à 6 chiffres) + position au moment du pointage
+const punchOpen = ref(false);
+const punchResult = ref('');
+function punch() { punchResult.value = ''; punchOpen.value = true; }
+async function punchWith(qrPayload) {
+  punchOpen.value = false;
   busy.value = true;
   const geo = await position();
-  const r = await ui.run('Pointage...', () => api.post('/me/punch', { geo }));
+  const r = await ui.run('Pointage...', () => api.post('/me/punch', { geo, qrPayload, kind: isIn.value ? 'OUT' : 'IN' }));
   busy.value = false;
-  if (r) { ui.toast(`${r.kind === 'in' ? 'Arrivée' : 'Départ'} à ${r.at.slice(11, 16)} : ${r.where}.`, !!r.flag); load(); }
+  if (r) {
+    punchResult.value = `${r.kind === 'in' ? 'Arrivée' : 'Départ'} enregistré(e) à ${r.at.slice(11, 16)} : ${r.where}.`;
+    ui.toast(punchResult.value, !!r.flag);
+    load();
+  }
 }
 async function askLeave() {
   const f = await ui.form({ title: 'Demander un congé', icon: 'clock', message: `Solde : <b>${d.value.employee.LeaveBalance ?? '-'} jour(s)</b>. Les dimanches et jours fériés ne comptent pas.`, fields: [

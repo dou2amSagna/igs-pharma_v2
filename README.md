@@ -52,6 +52,7 @@ node scripts/smoke-test-phase2.mjs http://localhost:8094   # phase 2 : caisse, p
 node scripts/smoke-test-phase3.mjs http://localhost:8094   # phase 3 : achats, BL, finance, bordereaux IPM, tableau de bord
 node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et catalogue de base IGS v1, chargement d'une pharmacie
 node scripts/smoke-test-phase4.mjs http://localhost:8094   # champs personnalisés, pointage QR + GPS, synchronisation hors ligne
+node scripts/smoke-test-parite-pilltrack.mjs http://localhost:8094   # rapports, export complet, stats, lots bloqués, scanner mobile, pointage par code, charges récurrentes
 ```
 
 ### Qualité et sécurité (vérifiées à chaque build)
@@ -69,7 +70,7 @@ node scripts/smoke-test-phase4.mjs http://localhost:8094   # champs personnalis�
 | Configuration de production sûre (secrets, démo, cookies, MFA, CORS) | `ProductionSafetyCheckTest` |
 
 Rapport de couverture JaCoCo : `backend/target/site/jacoco/index.html` (seuils bloquants dans `pom.xml`).
-La CI ajoute la pile Docker complète avec les 6 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
+La CI ajoute la pile Docker complète avec les 7 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
 
 ### Reprise d'une pharmacie IGS v1
 

@@ -182,12 +182,36 @@ async function byZone(f, t) {
 REPORTS.sales_by_zone = byZone;
 REPORTS.margins_zone = byZone;
 // pas de stock négatif ni de prix modifié en caisse en v2 : ces contrôles sont vides par construction
-for (const k of ['out_of_stock_sales', 'price_edits', 'same_person', 'kot_report', 'table_sales']) REPORTS[k] = async (f, t) => ({ columns: ['Info'], rows: [], summary: [['Info', 'Sans objet sur IGS Pharma v2']], from: f, to: t });
+for (const k of ['out_of_stock_sales', 'price_edits', 'kot_report', 'table_sales']) REPORTS[k] = async (f, t) => ({ columns: ['Info'], rows: [], summary: [['Info', 'Sans objet sur IGS Pharma v2 : la vente sans stock et la modification du prix en caisse sont impossibles']], from: f, to: t });
+
+// Rapports calculés par le serveur (agrégats SQL sur toute la période, sans limite de volume) :
+// colonnes typées (libellé et format) et export CSV / Excel côté serveur.
+export const SERVER_REPORTS = new Set(['sales_by_seller', 'tax_summary', 'discount_reasons', 'rotation', 'stockouts', 'monthly_pnl',
+  'cost_anomalies', 'margins_supplier', 'price_history', 'stock_by_category', 'stock_lots', 'blocked_lots', 'stock_movements',
+  'inventory_results', 'never_received', 'cash_sessions', 'supplier_invoices', 'supplier_orders', 'customer_accounts',
+  'expenses_by_category', 'same_person']);
+
+async function serverReport(key, from, to) {
+  const r = await java.get('/reports/' + key, { from, to });
+  const labels = Object.fromEntries(r.columns.map((c) => [c.key, c.label]));
+  const types = Object.fromEntries(r.columns.map((c) => [c.key, c.type]));
+  // les montants arrivent en nombres ; les pourcentages en décimaux (12.5)
+  return {
+    columns: r.columns.map((c) => c.key), rows: r.rows,
+    summary: r.summary.map((s) => [s.label, s.value]), summaryTypes: r.summary.map((s) => s.type),
+    from: r.from, to: r.to, title: r.title, section: r.section, meta: { labels, types }, server: true
+  };
+}
+
+route('GET', '/reports-catalog', async () => ({ rows: await java.get('/reports').catch(() => []) }));
 
 route('GET', '/reports/:key', async ({ params, query }) => {
+  const from = query.fromDate || today();
+  const to = query.toDate || today();
+  if (SERVER_REPORTS.has(params.key)) return serverReport(params.key, from, to);
   const fn = REPORTS[params.key];
   if (!fn) throw new Error('Ce rapport n\'est pas encore disponible sur IGS Pharma v2.');
-  return fn(query.fromDate || today(), query.toDate || today());
+  return fn(from, to);
 });
 
 // seuils conseillés (stock min / max) appliqués aux fiches produits

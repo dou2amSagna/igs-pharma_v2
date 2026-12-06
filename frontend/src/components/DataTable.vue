@@ -2,20 +2,23 @@
   <div class="tableWrap">
     <div class="tableTools">
       <div class="tSearch">
-        <span class="lead"><AppIcon name="search" :size="15" /></span>
-        <input v-model="q" type="text" :placeholder="searchPlaceholder" @input="page = 1">
+        <span class="lead" aria-hidden="true"><AppIcon name="search" :size="15" /></span>
+        <input v-model="q" type="search" :placeholder="searchPlaceholder" :aria-label="searchPlaceholder.replace(/\.+$/, '') + ' dans le tableau'" @input="page = 1">
       </div>
-      <span class="tCount">{{ filtered.length }} enregistrement{{ filtered.length > 1 ? 's' : '' }}</span>
+      <span class="tCount" role="status" aria-live="polite">{{ filtered.length }} enregistrement{{ filtered.length > 1 ? 's' : '' }}</span>
       <span class="spacer"></span>
       <slot name="tools" />
-      <button v-if="exportName" class="btn secondary sm" @click="exportXlsx"><AppIcon name="download" :size="14" />Excel</button>
+      <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en Excel" @click="exportXlsx"><AppIcon name="download" :size="14" />Excel</button>
+      <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en CSV (séparateur ;)" @click="exportCsvFile"><AppIcon name="download" :size="14" />CSV</button>
     </div>
-    <div class="tScroll">
+    <div class="tScroll" tabindex="0" :aria-label="caption || 'Tableau'" role="region">
       <table class="dt">
+        <caption v-if="caption" class="srOnly">{{ caption }}</caption>
         <thead>
           <tr>
-            <th v-for="c in columns" :key="c.key" :class="{ num: c.num }" @click="toggleSort(c.key)">
-              {{ c.label }}<span v-if="sortKey === c.key" class="sArr">{{ dir > 0 ? '▲' : '▼' }}</span>
+            <th v-for="c in columns" :key="c.key" :class="{ num: c.num }" scope="col"
+                :aria-sort="sortKey === c.key ? (dir > 0 ? 'ascending' : 'descending') : 'none'">
+              <button type="button" class="thSort" :title="'Trier par ' + c.label" @click="toggleSort(c.key)">{{ c.label }}<span v-if="sortKey === c.key" class="sArr" aria-hidden="true">{{ dir > 0 ? '▲' : '▼' }}</span></button>
             </th>
             <th v-if="$slots.actions">Actions</th>
           </tr>
@@ -35,18 +38,18 @@
         </tbody>
       </table>
     </div>
-    <div class="pager">
-      <span>Page {{ page }} sur {{ pages }}</span>
-      <button :disabled="page <= 1" @click="page--">Préc.</button>
-      <button :disabled="page >= pages" @click="page++">Suiv.</button>
-    </div>
+    <nav class="pager" aria-label="Pagination du tableau">
+      <span aria-live="polite">Page {{ page }} sur {{ pages }}</span>
+      <button type="button" :disabled="page <= 1" aria-label="Page précédente" @click="page--">Préc.</button>
+      <button type="button" :disabled="page >= pages" aria-label="Page suivante" @click="page++">Suiv.</button>
+    </nav>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
-import { exportRows } from '../utils/excel.js';
+import { exportRows, exportCsv } from '../utils/excel.js';
 import { useUi } from '../stores/ui.js';
 
 // columns : [{ key, label, num?, format?(valeur, ligne) }] ; cellules personnalisables via le slot #cell-<clé>
@@ -60,7 +63,8 @@ const props = defineProps({
   initialDir: { type: Number, default: -1 },
   emptyText: { type: String, default: 'Aucun enregistrement.' },
   emptyIcon: { type: String, default: 'box' },
-  rowKey: { type: String, default: '' }
+  rowKey: { type: String, default: '' },
+  caption: { type: String, default: '' }
 });
 
 const q = ref('');
@@ -97,6 +101,15 @@ async function exportXlsx() {
   try {
     await exportRows(props.exportName, props.columns.map((c) => c.label), filtered.value.map((r) => props.columns.map((c) => r[c.key] ?? '')));
     useUi().toast('Fichier Excel téléchargé.');
+  } catch (e) { useUi().error(e); }
+}
+
+/** CSV des lignes affichées (recherche et tri appliqués), valeurs formatées comme à l'écran sauf les nombres. */
+function exportCsvFile() {
+  try {
+    exportCsv(props.exportName, props.columns.map((c) => c.label),
+      filtered.value.map((r) => props.columns.map((c) => (typeof r[c.key] === 'number' || !c.format ? r[c.key] ?? '' : c.format(r[c.key], r)))));
+    useUi().toast('Fichier CSV téléchargé.');
   } catch (e) { useUi().error(e); }
 }
 </script>

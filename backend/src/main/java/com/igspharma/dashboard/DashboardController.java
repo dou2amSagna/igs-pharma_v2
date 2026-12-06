@@ -29,11 +29,19 @@ import java.util.List;
 public class DashboardController {
 
     private final DashboardService service;
+    private final StatsService stats;
 
     @Operation(summary = "CRJ du jour : indicateurs, comparaisons (veille, semaine, année), équipes, modes de paiement, alertes")
     @GetMapping("/overview")
     public DashboardService.Overview overview(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         return service.overview(date == null ? LocalDate.now() : date);
+    }
+
+    @Operation(summary = "Statistiques d'une période comparée à la précédente (évolution, fréquentation, répartitions, palmarès)")
+    @GetMapping("/stats")
+    public StatsService.Stats stats(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                                    @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return stats.stats(from, to);
     }
 
     @Operation(summary = "Indicateurs d'une période libre")

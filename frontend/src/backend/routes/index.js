@@ -16,6 +16,8 @@ import './admin.js';
 import './reports.js';
 import './importexport.js';
 import './attendance.js';
+import './scanner.js';
+import './lots.js';
 import './offline.js';
 import './regulatory.js';
 import './customerorders.js';

@@ -218,6 +218,77 @@ public class CashSessionService {
         return toResponse(s);
     }
 
+    /** Correction par le titulaire (fond d'ouverture ou comptage de clôture) : motif obligatoire, valeur d'origine gardée. */
+    public record CorrectionRequest(@jakarta.validation.constraints.PositiveOrZero long amount,
+                                    @NotBlank @Size(max = 300) String reason) {
+    }
+
+    /**
+     * Corrige le comptage de clôture (erreur de saisie, billet retrouvé) : l'écart est recalculé, le comptage
+     * du caissier reste dans le résumé et la correction est tracée. Une session validée doit être revue.
+     */
+    @Transactional
+    public SessionResponse correctCount(UUID sessionId, CorrectionRequest req, SellerContext seller) {
+        CashSession s = load(sessionId);
+        if (s.getStatus() == SessionStatus.OPEN) {
+            throw new ApiException(ErrorCode.CASH_SESSION_STATE, "Le comptage se corrige après la clôture");
+        }
+        long expected = s.getExpectedCash() == null ? 0 : s.getExpectedCash();
+        long old = s.getCountedCash() == null ? 0 : s.getCountedCash();
+        Map<String, Object> summary = new java.util.LinkedHashMap<>(s.getSummary() == null ? Map.of() : s.getSummary());
+        summary.putIfAbsent("cashierCountedCash", old);
+        summary.put("countedCash", req.amount());
+        summary.put("difference", req.amount() - expected);
+        addCorrection(summary, "COUNT", old, req.amount(), req.reason(), seller.name());
+        s.setSummary(summary);
+        s.setCountedCash(req.amount());
+        s.setCashDifference(req.amount() - expected);
+        sessions.save(s);
+        audit.record("CASH_COUNT_CORRECTED", "CashSession", s.getId(), Map.of("number", s.getNumber(), "from", old,
+                "to", req.amount(), "reason", req.reason()));
+        return toResponse(s);
+    }
+
+    /** Corrige le fond d'ouverture : l'attendu suit (session clôturée : l'écart aussi). */
+    @Transactional
+    public SessionResponse correctOpening(UUID sessionId, CorrectionRequest req, SellerContext seller) {
+        CashSession s = load(sessionId);
+        long old = s.getOpeningFloat();
+        long delta = req.amount() - old;
+        s.setOpeningFloat(req.amount());
+        Map<String, Object> summary = new java.util.LinkedHashMap<>(s.getSummary() == null ? Map.of() : s.getSummary());
+        if (s.getStatus() != SessionStatus.OPEN && s.getExpectedCash() != null) {
+            long expected = s.getExpectedCash() + delta;
+            long counted = s.getCountedCash() == null ? 0 : s.getCountedCash();
+            s.setExpectedCash(expected);
+            s.setCashDifference(counted - expected);
+            summary.put("expectedCash", expected);
+            summary.put("difference", counted - expected);
+        }
+        summary.putIfAbsent("cashierOpeningFloat", old);
+        summary.put("openingFloat", req.amount());
+        addCorrection(summary, "OPENING", old, req.amount(), req.reason(), seller.name());
+        s.setSummary(summary);
+        sessions.save(s);
+        audit.record("CASH_OPENING_CORRECTED", "CashSession", s.getId(), Map.of("number", s.getNumber(), "from", old,
+                "to", req.amount(), "reason", req.reason()));
+        return toResponse(s);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void addCorrection(Map<String, Object> summary, String what, long from, long to, String reason, String by) {
+        List<Object> list = new ArrayList<>(summary.get("corrections") instanceof List<?> l ? (List<Object>) l : List.of());
+        Map<String, Object> c = new java.util.LinkedHashMap<>();
+        c.put("what", what);
+        c.put("from", from);
+        c.put("to", to);
+        c.put("reason", reason.trim());
+        c.put("by", by);
+        c.put("at", Instant.now().toString());
+        list.add(c);
+        summary.put("corrections", list);
+    }
+
     @Transactional
     public SessionResponse validate(UUID sessionId, SellerContext seller) {
         CashSession s = load(sessionId);

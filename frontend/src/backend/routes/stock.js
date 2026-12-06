@@ -18,7 +18,8 @@ export function lotFromJava(b, upb) {
   return {
     LotID: b.id, LotNo: b.lotNumber || '', ExpiryDate: day(b.expiryDate), Qty: boxes(b.sealedBoxes || 0, b.looseUnits || 0, upb),
     SealedBoxes: b.sealedBoxes, LooseUnits: b.looseUnits, UnitCost: b.purchasePriceBox, Source: b.supplierName || '',
-    ReceivedAt: dt(b.receivedAt), Expired: b.expired ? 'YES' : 'NO', DaysLeft: b.daysToExpiry, Blocked: 'NO', BlockReason: ''
+    ReceivedAt: dt(b.receivedAt), Expired: b.expired ? 'YES' : 'NO', DaysLeft: b.daysToExpiry,
+    Blocked: b.blocked ? 'YES' : 'NO', BlockReason: b.blockedReason || '', BlockedBy: b.blockedBy || '', BlockedAt: dt(b.blockedAt)
   };
 }
 
