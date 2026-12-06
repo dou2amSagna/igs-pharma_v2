@@ -95,7 +95,7 @@ public class PilltrackMigrationService {
     private static final Pattern VOID = Pattern.compile("(?i)annul[ée]e le (\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2})\\s*:?\\s*(.*)");
     private static final Pattern NUMERIC = Pattern.compile("\\d+");
 
-    /** Fichiers repris tels quels dans l'archive d'origine (consultation, export complet). */
+    /** Fichiers gardés tels quels dans l'archive d'origine (consultation, export complet), y compris ceux repris en données IGS. */
     static final List<String> ARCHIVED = List.of("mouvements-stock.csv", "journal.csv", "commandes.csv", "commandes-lignes.csv",
             "inventaires.csv", "inventaires-comptages.csv", "comptes-clients.csv", "commandes-clients.csv", "ordonnancier.csv",
             "paiements-fournisseurs.csv", "caisses-mouvements.csv", "caisses-reprises.csv", "tresorerie-comptes.csv",
@@ -229,8 +229,14 @@ public class PilltrackMigrationService {
             customers(run);
             prescribers(run);
             supplierInvoices(run);
+            supplierPayments(run);
+            purchaseOrders(run);
+            inventories(run);
             sales(run);
             creditNotes(run);
+            rxRegister(run);
+            customerOrders(run);
+            customerAccountHistory(run);
             cashSessions(run);
             expenses(run);
             archive(run);
@@ -403,6 +409,18 @@ public class PilltrackMigrationService {
             boolean creation = p == null;
             if (creation) {
                 p = new Product();
+            } else if (p.getLegacyRef() != null && p.getUpdatedBy() != null && !p.getUpdatedBy().equals(run.actor)) {
+                // rejeu : fiche déjà reprise puis modifiée dans IGS (prix, unités par boîte…) : la pharmacie a la main
+                run.productByKey.put(pkey, p);
+                if (code != null) {
+                    run.productByCode.put(code.toUpperCase(Locale.ROOT), p);
+                    Integer kept = run.opt.unitFixes().get(code.toUpperCase(Locale.ROOT));
+                    if (kept != null) {
+                        run.unitFixed.put(p.getId(), kept);
+                    }
+                }
+                run.count("articlesModifiesDansIgsConserves", 1);
+                continue;
             }
             String dosage = r.get("Dosage");
             if (dosage != null && NUMERIC.matcher(dosage).matches()) {
@@ -697,6 +715,14 @@ public class PilltrackMigrationService {
             }
             String legacy = cut(REF + "patient:" + key(name) + "|" + Optional.ofNullable(c.get("Téléphone")).orElse(""), 80);
             List<UUID> found = jdbc.queryForList("select id from customers where legacy_ref = ?", UUID.class, legacy);
+            if (found.isEmpty()) {
+                // client repris sans sa référence d'origine (avant correctif) : retrouvé par nom et téléphone, référence complétée
+                found = jdbc.queryForList("""
+                        select id from customers where legacy_ref is null and upper(name) = upper(?) and coalesce(phone, '') = ?
+                        order by created_at limit 1
+                        """, UUID.class, cut(name, 160), Optional.ofNullable(cut(c.get("Téléphone"), 40)).orElse(""));
+                found.forEach(x -> jdbc.update("update customers set legacy_ref = ? where id = ?", legacy, x));
+            }
             UUID id;
             if (found.isEmpty()) {
                 String notes = join("Repris de PillTrack", c.get("Note"),
@@ -706,6 +732,7 @@ public class PilltrackMigrationService {
                 id = accounts.saveCustomer(null, new AccountService.CustomerRequest(cut(name, 160), null, cut(c.get("Téléphone"), 40),
                         null, null, cut(c.get("Adresse"), 300), CustomerKind.INDIVIDUAL, Math.max(0, money(c.get("Plafond de crédit"))),
                         true, cut(notes, 1000)), true).id();
+                em.flush(); // écrit le client avant de lui poser sa référence d'origine en SQL
                 jdbc.update("update customers set legacy_ref = ? where id = ?", legacy, id);
                 run.count("clientsCrees", 1);
                 if (c.get("Organisme") != null) {
@@ -1096,6 +1123,476 @@ public class PilltrackMigrationService {
                 """, id, run.tenantId, cut(key(label).replace(' ', '_'), 30), cut(label, 100), run.actor);
         run.count("categoriesDeDepensesCreees", 1);
         return id;
+    }
+
+    // ------------------------------------------------------------------ paiements fournisseurs, commandes (BC) et livraisons (BL)
+
+    private static final Set<String> SUPPLIER_METHODS = Set.of("CASH", "CHEQUE", "TRANSFER", "WAVE", "ORANGE_MONEY", "FREE_MONEY");
+
+    private void supplierPayments(Run run) {
+        for (Map<String, String> r : run.in.rows("paiements-fournisseurs.csv")) {
+            long amount = money(r.get("Montant"));
+            UUID supplier = supplierId(run, r.get("Fournisseur"));
+            if (amount <= 0 || supplier == null) {
+                continue;
+            }
+            if (yes(Optional.ofNullable(r.get("Annulé")).orElse("non"))) {
+                run.count("paiementsFournisseursAnnulesNonRepris", 1);
+                continue;
+            }
+            // le « Payé » de la facture reprise inclut déjà ce règlement : la ligne le trace sans le recompter
+            LocalDate paidOn = Optional.ofNullable(date(r.get("Date"))).orElse(LocalDate.now(run.zone));
+            List<UUID> invoice = r.get("Facture") == null
+                    // facture sans référence dans PillTrack : celle du fournisseur, déjà réglée de ce montant, émise avant le paiement
+                    ? jdbc.queryForList("""
+                            select id from supplier_invoices where supplier_id = ? and status <> 'CANCELLED' and paid_amount >= ?
+                              and invoice_date <= ? and legacy_ref like 'pilltrack:%'
+                            order by (total_ttc = ?) desc, invoice_date desc limit 1
+                            """, UUID.class, supplier, amount, Date.valueOf(paidOn), amount)
+                    : jdbc.queryForList("""
+                            select id from supplier_invoices where supplier_id = ? and supplier_invoice_number = ? and status <> 'CANCELLED'
+                            order by created_at limit 1
+                            """, UUID.class, supplier, cut(r.get("Facture"), 60));
+            String m = Optional.ofNullable(method(run, r.get("Moyen"))).filter(SUPPLIER_METHODS::contains).orElse("CASH");
+            int n = jdbc.update("""
+                    insert into supplier_payments (id, tenant_id, supplier_id, invoice_id, payment_date, amount, method, reference,
+                                                   created_at, created_by, legacy_ref)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, now(), ?, ?)
+                    on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
+                    """, UUID.randomUUID(), run.tenantId, supplier, invoice.isEmpty() ? null : invoice.get(0),
+                    Date.valueOf(paidOn), amount, m,
+                    cut(join(r.get("Référence du paiement"), r.get("Note")), 60), cut(Optional.ofNullable(r.get("Par")).orElse(run.actor), 160),
+                    cut(REF + "paiement:" + hash(r), 80));
+            run.count(n > 0 ? "paiementsFournisseurs" : "paiementsFournisseursDejaRepris", 1);
+            if (n > 0 && invoice.isEmpty()) {
+                run.anomaly("Paiement fournisseur du " + r.get("Date") + " (" + amount + ") : facture "
+                        + Optional.ofNullable(r.get("Facture")).map(f -> "« " + f + " » ").orElse("") + "introuvable, repris sans rattachement");
+            }
+        }
+    }
+
+    private static String orderStatus(String s) {
+        String k = key(s);
+        if (k.startsWith("RECU")) {
+            return "RECEIVED";
+        }
+        if (k.startsWith("ANNUL")) {
+            return "CANCELLED";
+        }
+        if (k.contains("PARTI")) {
+            return "PARTIAL";
+        }
+        return k.startsWith("BROUILLON") ? "DRAFT" : "SENT";
+    }
+
+    /**
+     * Bons de commande et, pour ceux reçus, bon de livraison validé (lot et péremption tirés des mouvements de réception).
+     * Historique seulement : aucun mouvement de stock, le stock d'ouverture vient de l'état du stock.
+     */
+    private void purchaseOrders(Run run) {
+        Map<String, List<Map<String, String>>> lines = group(run.in.rows("commandes-lignes.csv"), "Commande");
+        Map<String, Map<String, String>> receptionOf = new HashMap<>();
+        for (Map<String, String> mv : run.in.rows("mouvements-stock.csv")) {
+            Product p = mv.get("Commande") == null ? null : product(run, mv.get("Médicament"), mv.get("Dosage"));
+            if (p != null) {
+                receptionOf.putIfAbsent(mv.get("Commande") + "|" + p.getId(), mv);
+            }
+        }
+        Map<String, UUID> batchOf = new HashMap<>();
+        jdbc.query("select id, product_id, lot_number from batches", rs -> {
+            batchOf.putIfAbsent(rs.getObject(2, UUID.class) + "|" + rs.getString(3), rs.getObject(1, UUID.class));
+        });
+        List<Object[]> orderLines = new ArrayList<>();
+        List<Object[]> deliveryLines = new ArrayList<>();
+        for (Map<String, String> c : run.in.rows("commandes.csv")) {
+            String number = c.get("Numéro");
+            if (number == null) {
+                continue;
+            }
+            String legacy = cut(REF + "commande:" + number, 80);
+            Long exists = jdbc.queryForObject("select count(*) from purchase_orders where legacy_ref = ?", Long.class, legacy);
+            if (exists != null && exists > 0) {
+                run.count("commandesDejaReprises", 1);
+                continue;
+            }
+            UUID supplier = supplierId(run, c.get("Fournisseur"));
+            if (supplier == null) {
+                run.anomaly("Commande " + number + " non reprise : fournisseur « " + c.get("Fournisseur") + " » inconnu (gardée dans l'archive)");
+                continue;
+            }
+            String status = orderStatus(c.get("Statut"));
+            Instant created = Optional.ofNullable(PilltrackArchive.instant(c.get("Créée le"), run.zone)).orElse(Instant.now());
+            // une ligne par article dans IGS : commandé, reçu, coût unitaire
+            Map<UUID, long[]> qty = new LinkedHashMap<>();
+            Map<UUID, Product> prod = new HashMap<>();
+            for (Map<String, String> l : lines.getOrDefault(number, List.of())) {
+                Product p = product(run, l.get("Médicament"), l.get("Dosage"));
+                int ordered = Math.max(0, integer(l.get("Commandé")));
+                int received = Math.max(0, integer(l.get("Reçu")));
+                if (p == null) {
+                    run.grouped("Ligne de commande d'un article non repris (gardée dans l'archive)");
+                    continue;
+                }
+                if (ordered + received == 0) {
+                    continue;
+                }
+                prod.put(p.getId(), p);
+                long cost = Math.max(0, money(l.get("Coût unitaire")));
+                qty.merge(p.getId(), new long[]{ordered, received, cost},
+                        (a, b) -> new long[]{a[0] + b[0], a[1] + b[1], a[2] > 0 ? a[2] : b[2]});
+            }
+            UUID orderId = UUID.randomUUID();
+            Map<UUID, UUID> lineIdOf = new HashMap<>();
+            long total = 0;
+            int no = 0;
+            for (Map.Entry<UUID, long[]> e : qty.entrySet()) {
+                long[] q = e.getValue();
+                int quantity = (int) (q[0] > 0 ? q[0] : q[1]);
+                UUID lineId = UUID.randomUUID();
+                lineIdOf.put(e.getKey(), lineId);
+                total += quantity * q[2];
+                orderLines.add(new Object[]{lineId, run.tenantId, orderId, ++no, e.getKey(), cut(prod.get(e.getKey()).getName(), 250),
+                        quantity, q[2], quantity * q[2], (int) q[1]});
+            }
+            jdbc.update("""
+                    insert into purchase_orders (id, tenant_id, number, supplier_id, status, origin, expected_at, total_ht, total_vat,
+                                                 total_ttc, notes, sent_at, sent_by, created_at, created_by, updated_at, legacy_ref)
+                    values (?, ?, ?, ?, ?, 'MANUAL', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, orderId, run.tenantId, cut("PT-" + number, 30), supplier, status,
+                    Optional.ofNullable(date(c.get("Attendue le"))).map(Date::valueOf).orElse(null), total, total,
+                    cut(join("Reprise PillTrack", c.get("Notes"), c.get("Annulation") == null ? null : "Annulation : " + c.get("Annulation")), 1000),
+                    "DRAFT".equals(status) ? null : Timestamp.from(created), "DRAFT".equals(status) ? null : run.actor,
+                    Timestamp.from(created), run.actor, Timestamp.from(created), legacy);
+            run.count("commandesFournisseurs", 1);
+            boolean received = qty.values().stream().anyMatch(q -> q[1] > 0);
+            if (!received || "CANCELLED".equals(status)) {
+                continue;
+            }
+            UUID deliveryId = UUID.randomUUID();
+            LocalDate on = Optional.ofNullable(date(c.get("Reçue le"))).orElse(LocalDate.ofInstant(created, run.zone));
+            long delivered = 0;
+            int dn = 0;
+            for (Map.Entry<UUID, long[]> e : qty.entrySet()) {
+                long[] q = e.getValue();
+                if (q[1] <= 0) {
+                    continue;
+                }
+                Map<String, String> mv = receptionOf.get(number + "|" + e.getKey());
+                String lot = mv == null ? null : mv.get("Lot");
+                LocalDate exp = mv == null ? null : date(mv.get("Péremption"));
+                deliveryLines.add(new Object[]{UUID.randomUUID(), run.tenantId, deliveryId, ++dn, e.getKey(),
+                        cut(prod.get(e.getKey()).getName(), 250), (int) q[1], cut(lot, 60), exp == null ? null : Date.valueOf(exp), q[2],
+                        (int) q[0], lineIdOf.get(e.getKey()), lot == null ? null : batchOf.get(e.getKey() + "|" + lot)});
+                delivered += q[1] * q[2];
+            }
+            jdbc.update("""
+                    insert into deliveries (id, tenant_id, number, supplier_id, order_id, delivered_on, status, source, total_ht, total_vat,
+                                            total_ttc, validated_at, validated_by, notes, created_at, created_by, updated_at, legacy_ref)
+                    values (?, ?, ?, ?, ?, ?, 'VALIDATED', 'MANUAL', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                    on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
+                    """, deliveryId, run.tenantId, cut("PT-BL-" + number, 30), supplier, orderId, Date.valueOf(on), delivered, delivered,
+                    Timestamp.from(on.atStartOfDay(run.zone).toInstant()), run.actor,
+                    "Reprise PillTrack : historique de la réception (le stock vient de l'état du stock, aucun mouvement)",
+                    Timestamp.from(created), run.actor, Timestamp.from(created), cut(REF + "bl:" + number, 80));
+            run.count("livraisonsBL", 1);
+        }
+        jdbc.batchUpdate("""
+                insert into purchase_order_lines (id, tenant_id, order_id, line_no, product_id, label, quantity, unit_price, vat_rate,
+                                                  line_total, received_qty)
+                values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                """, orderLines);
+        jdbc.batchUpdate("""
+                insert into delivery_lines (id, tenant_id, delivery_id, line_no, product_id, raw_label, match_method, quantity, lot_number,
+                                            expiry_date, unit_price, vat_rate, ordered_qty, order_line_id, batch_id)
+                values (?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?, 0, ?, ?, ?)
+                """, deliveryLines);
+        run.count("lignesDeCommande", orderLines.size());
+        run.count("lignesDeLivraison", deliveryLines.size());
+    }
+
+    // ------------------------------------------------------------------ inventaires (historique)
+
+    /**
+     * Campagnes d'inventaire et comptages, pour l'historique. Aucune régularisation de stock. Un inventaire « en cours »
+     * dans PillTrack est repris comme annulé : le clôturer dans IGS fausserait le stock repris.
+     */
+    private void inventories(Run run) {
+        Map<String, List<Map<String, String>>> byName = group(run.in.rows("inventaires.csv"), "Inventaire");
+        Map<String, UUID> campaignOf = new HashMap<>(); // clé d'origine → campagne créée par cette exécution
+        Map<String, Instant[]> windowOf = new HashMap<>();
+        for (Map<String, String> inv : run.in.rows("inventaires.csv")) {
+            String name = inv.get("Inventaire");
+            if (name == null) {
+                continue;
+            }
+            String origin = name + "|" + inv.get("Créé le");
+            String legacy = cut(REF + "inventaire:" + origin, 80);
+            Instant createdAt = Optional.ofNullable(PilltrackArchive.instant(inv.get("Créé le"), run.zone)).orElse(Instant.now());
+            Instant started = PilltrackArchive.instant(inv.get("Démarré le"), run.zone);
+            Instant closed = PilltrackArchive.instant(inv.get("Validé le"), run.zone);
+            windowOf.put(origin, new Instant[]{started == null ? createdAt : started, closed});
+            Long exists = jdbc.queryForObject("select count(*) from inventory_campaigns where legacy_ref = ?", Long.class, legacy);
+            if (exists != null && exists > 0) {
+                run.count("inventairesDejaRepris", 1);
+                continue;
+            }
+            String k = key(inv.get("Statut"));
+            boolean done = k.startsWith("VALIDE");
+            String note = k.startsWith("EN COURS") ? "En cours dans PillTrack, non validé : repris comme annulé (historique)" : null;
+            UUID id = UUID.randomUUID();
+            jdbc.update("""
+                    insert into inventory_campaigns (id, tenant_id, name, location, scope, status, planned_for, started_at, closed_at,
+                                                     closed_by, notes, created_at, created_by, updated_at, legacy_ref)
+                    values (?, ?, ?, 'ALL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, id, run.tenantId, cut(name, 150), key(inv.get("Périmètre")).startsWith("GLOBAL") ? "FULL" : "PARTIAL",
+                    done ? "CLOSED" : "CANCELLED", Date.valueOf(LocalDate.ofInstant(createdAt, run.zone)),
+                    started == null ? null : Timestamp.from(started), closed == null ? null : Timestamp.from(closed),
+                    done ? cut(inv.get("Validé par"), 160) : null,
+                    cut(join("Reprise PillTrack", inv.get("Type"), inv.get("Périmètre"), note), 1000), Timestamp.from(createdAt),
+                    cut(Optional.ofNullable(inv.get("Créé par")).orElse(run.actor), 160), Timestamp.from(closed == null ? createdAt : closed), legacy);
+            campaignOf.put(origin, id);
+            run.count(done ? "inventairesValides" : "inventairesAnnulesOuNonTermines", 1);
+        }
+        if (campaignOf.isEmpty()) {
+            return;
+        }
+        Map<String, UUID> batchByLot = new HashMap<>();
+        Map<String, UUID> batchByExpiry = new HashMap<>();
+        jdbc.query("select id, product_id, lot_number, expiry_date from batches", rs -> {
+            UUID id = rs.getObject(1, UUID.class);
+            batchByLot.putIfAbsent(rs.getObject(2, UUID.class) + "|" + rs.getString(3), id);
+            batchByExpiry.putIfAbsent(rs.getObject(2, UUID.class) + "|" + rs.getDate(4), id);
+        });
+        List<Object[]> rows = new ArrayList<>();
+        for (Map<String, String> c : run.in.rows("inventaires-comptages.csv")) {
+            String name = c.get("Inventaire");
+            Instant at = Optional.ofNullable(PilltrackArchive.instant(c.get("Début"), run.zone))
+                    .or(() -> Optional.ofNullable(PilltrackArchive.instant(c.get("Fin"), run.zone))).orElse(null);
+            // plusieurs inventaires peuvent porter le même nom : celui dont la période contient le comptage
+            String origin = null;
+            for (Map<String, String> inv : byName.getOrDefault(name, List.of())) {
+                String o = name + "|" + inv.get("Créé le");
+                Instant[] w = windowOf.get(o);
+                boolean inside = at != null && w != null && !at.isBefore(w[0].minusSeconds(60))
+                        && (w[1] == null || !at.isAfter(w[1].plusSeconds(60)));
+                if (origin == null || inside) {
+                    origin = o;
+                }
+                if (inside) {
+                    break;
+                }
+            }
+            UUID campaign = origin == null ? null : campaignOf.get(origin);
+            if (campaign == null) {
+                continue; // inventaire déjà repris (rejeu) ou introuvable
+            }
+            Product p = product(run, c.get("Médicament"), c.get("Dosage"));
+            if (p == null) {
+                run.grouped("Comptage d'inventaire d'un article non repris (gardé dans l'archive)");
+                continue;
+            }
+            LocalDate exp = date(c.get("Péremption"));
+            UUID batch = Optional.ofNullable(c.get("Lot")).map(l -> batchByLot.get(p.getId() + "|" + l))
+                    .orElse(exp == null ? null : batchByExpiry.get(p.getId() + "|" + Date.valueOf(exp)));
+            rows.add(new Object[]{UUID.randomUUID(), run.tenantId, campaign, p.getId(), batch,
+                    c.get("Zone") == null ? null : run.shelfByKey.get(key(c.get("Zone"))),
+                    Math.max(0, integer(c.get("Boîtes"))), Math.max(0, integer(c.get("Vrac (unités)"))),
+                    UUID.nameUUIDFromBytes((origin + "|" + hash(c)).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    cut(c.get("Compté par"), 160), Timestamp.from(at == null ? Instant.now() : at)});
+        }
+        jdbc.batchUpdate("""
+                insert into inventory_counts (id, tenant_id, campaign_id, product_id, batch_id, shelf_id, counted_boxes, counted_units,
+                                              client_uuid, counted_by_name, counted_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict (tenant_id, client_uuid) do nothing
+                """, rows);
+        run.count("comptagesInventaire", rows.size());
+    }
+
+    // ------------------------------------------------------------------ ordonnancier, commandes clients
+
+    private void rxRegister(Run run) {
+        Map<String, Integer> maxSeq = new HashMap<>();
+        for (Map<String, String> r : run.in.rows("ordonnancier.csv")) {
+            String regNo = r.get("N° de registre");
+            String saleNo = r.get("Dispensation");
+            if (regNo == null) {
+                continue;
+            }
+            Matcher m = java.util.regex.Pattern.compile("^ORD-(\\d{4})-(\\d+)$").matcher(regNo);
+            if (m.matches()) {
+                maxSeq.merge(m.group(1), Integer.parseInt(m.group(2)), Math::max);
+            }
+            UUID saleId = saleNo == null ? null : run.saleByNumber.get(saleNo);
+            if (saleId == null) {
+                run.anomaly("Ordonnancier " + regNo + " : vente « " + saleNo + " » introuvable (gardé dans l'archive)");
+                continue;
+            }
+            // l'ordonnance est portée par la vente (fiche de la vente, statistiques, export), article listé ou non
+            jdbc.update("""
+                    update sales set rx_required = true, prescription_number = coalesce(prescription_number, ?),
+                                     prescriber = coalesce(prescriber, ?), customer_name = coalesce(customer_name, ?)
+                    where id = ?
+                    """, cut(Optional.ofNullable(r.get("Référence")).orElse("PillTrack " + regNo), 60), cut(r.get("Prescripteur"), 160),
+                    cut(r.get("Patient"), 160), saleId);
+            run.count("ordonnancesRattacheesAuxVentes", 1);
+            String legacy = cut(REF + "ordonnancier:" + regNo, 80);
+            Long exists = jdbc.queryForObject("select count(*) from rx_register_entries where legacy_ref = ?", Long.class, legacy);
+            if (exists != null && exists > 0) {
+                run.count("ordonnancierDejaRepris", 1);
+                continue;
+            }
+            List<Map<String, Object>> listed = jdbc.queryForList("""
+                    select l.id, l.mode, l.quantity, p.id as product_id, p.name, p.drug_schedule, s.number, s.status, s.completed_at,
+                           s.customer_name, coalesce(s.created_by, s.cashier_name) as dispensed_by_name
+                    from sale_lines l join sales s on s.id = l.sale_id join products p on p.id = l.product_id
+                    where l.sale_id = ? and p.drug_schedule in ('A', 'B', 'C') order by l.line_no
+                    """, saleId);
+            if (listed.isEmpty()) {
+                run.grouped("Ordonnancier PillTrack sur une vente sans article de liste I/II : ordonnance rattachée à la vente, "
+                        + "pas d'inscription au registre des substances vénéneuses");
+                continue;
+            }
+            List<UUID> prescriber = r.get("Prescripteur") == null ? List.of()
+                    : jdbc.queryForList("select id from prescribers where upper(name) = upper(?) limit 1", UUID.class, r.get("Prescripteur").trim());
+            Instant at = Optional.ofNullable(PilltrackArchive.instant(r.get("Date"), run.zone))
+                    .orElse(((Timestamp) listed.get(0).get("completed_at")).toInstant());
+            int i = 0;
+            for (Map<String, Object> l : listed) {
+                jdbc.update("""
+                        insert into rx_register_entries (id, tenant_id, register_number, sale_id, sale_number, sale_line_id, dispensed_at,
+                                                         patient_name, patient_address, prescriber_id, prescriber_name, rx_date, rx_reference,
+                                                         product_id, product_name, drug_schedule, mode, quantity, dispensed_by, voided, created_at,
+                                                         legacy_ref)
+                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, UUID.randomUUID(), run.tenantId, cut(regNo, 30), saleId, l.get("number"), l.get("id"), Timestamp.from(at),
+                        cut(Optional.ofNullable(r.get("Patient")).or(() -> Optional.ofNullable((String) l.get("customer_name"))).orElse("Non renseigné"), 160),
+                        cut(r.get("Adresse"), 300), prescriber.isEmpty() ? null : prescriber.get(0), cut(r.get("Prescripteur"), 160),
+                        Optional.ofNullable(date(r.get("Date de l’ordonnance"))).map(Date::valueOf).orElse(null), cut(r.get("Référence"), 60),
+                        l.get("product_id"), l.get("name"), l.get("drug_schedule"), l.get("mode"), l.get("quantity"),
+                        cut(Optional.ofNullable((String) l.get("dispensed_by_name")).orElse("PillTrack"), 160), "VOIDED".equals(l.get("status")),
+                        Timestamp.from(at), i++ == 0 ? legacy : cut(legacy + "#" + i, 80));
+            }
+            run.count("ordonnancier", 1);
+        }
+        // les prochains numéros d'IGS continuent ceux de PillTrack (registre légal sans doublon)
+        maxSeq.forEach((year, seq) -> jdbc.update("""
+                insert into document_sequences (tenant_id, doc_type, year, last_value) values (?, 'ORD', ?, ?)
+                on conflict (tenant_id, doc_type, year) do update set last_value = greatest(document_sequences.last_value, excluded.last_value)
+                """, run.tenantId, Integer.parseInt(year), seq));
+    }
+
+    private static String customerOrderStatus(String s) {
+        String k = key(s);
+        if (k.startsWith("ANNUL")) {
+            return "CANCELLED";
+        }
+        if (k.startsWith("RETIR") || k.startsWith("LIVR") || k.startsWith("DISPENS")) {
+            return "COLLECTED";
+        }
+        if (k.startsWith("PREVENU") || k.contains("PREVENU")) {
+            return "NOTIFIED";
+        }
+        return k.startsWith("DISPONIBLE") || k.startsWith("RECU") ? "AVAILABLE" : "PENDING";
+    }
+
+    private void customerOrders(Run run) {
+        for (Map<String, String> o : run.in.rows("commandes-clients.csv")) {
+            String number = o.get("Numéro");
+            String client = o.get("Client");
+            if (number == null || client == null) {
+                continue;
+            }
+            String legacy = cut(REF + "commande-client:" + number, 80);
+            Long exists = jdbc.queryForObject("select count(*) from customer_orders where legacy_ref = ?", Long.class, legacy);
+            if (exists != null && exists > 0) {
+                run.count("commandesClientsDejaReprises", 1);
+                continue;
+            }
+            List<UUID> found = jdbc.queryForList("select id from customers where upper(name) = upper(?) order by created_at limit 1",
+                    UUID.class, client.trim());
+            UUID customer;
+            if (found.isEmpty()) {
+                customer = accounts.saveCustomer(null, new AccountService.CustomerRequest(cut(client.trim(), 160), null, cut(o.get("Téléphone"), 40),
+                        null, null, null, CustomerKind.INDIVIDUAL, 0L, true, "Repris de PillTrack (commande client)"), true).id();
+                em.flush(); // client créé par JPA : écrit avant les insertions SQL qui le référencent
+                jdbc.update("update customers set legacy_ref = ? where id = ?",
+                        cut(REF + "patient:" + key(client) + "|" + Optional.ofNullable(o.get("Téléphone")).orElse(""), 80), customer);
+                run.count("clientsCrees", 1);
+            } else {
+                customer = found.get(0);
+            }
+            long estimate = Math.max(0, money(o.get("Estimation")));
+            String status = customerOrderStatus(o.get("Statut"));
+            Instant at = Optional.ofNullable(PilltrackArchive.instant(o.get("Date"), run.zone)).orElse(Instant.now());
+            Instant notified = PilltrackArchive.instant(o.get("Client prévenu le"), run.zone);
+            Map<String, Object> line = new LinkedHashMap<>(); // même forme que CustomerOrder.Line
+            line.put("productId", null);
+            line.put("name", Optional.ofNullable(o.get("Produits")).orElse("Commande PillTrack"));
+            line.put("quantity", 1);
+            line.put("unitPrice", estimate);
+            String lines = json(List.of(line));
+            jdbc.update("""
+                    insert into customer_orders (id, tenant_id, number, customer_id, customer_name, phone, lines, total, deposit, status,
+                                                 sale_id, notified_at, notes, cancel_reason, created_at, created_by, updated_at, legacy_ref)
+                    values (?, ?, ?, ?, ?, ?, cast(? as jsonb), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, UUID.randomUUID(), run.tenantId, cut("PT-" + number, 30), customer, cut(client.trim(), 160), cut(o.get("Téléphone"), 40),
+                    lines, estimate, Math.max(0, money(o.get("Acompte"))), status,
+                    o.get("Dispensation") == null ? null : run.saleByNumber.get(o.get("Dispensation")),
+                    notified == null ? null : Timestamp.from(notified), "Reprise PillTrack",
+                    "CANCELLED".equals(status) ? cut(Optional.ofNullable(o.get("Annulation")).orElse("Annulée dans PillTrack"), 300) : null,
+                    Timestamp.from(at), run.actor, Timestamp.from(at), legacy);
+            run.count("commandesClients", 1);
+        }
+    }
+
+    /**
+     * Historique des comptes clients (acomptes, rendus, règlements), à sa date. Le solde du client vient déjà de sa fiche
+     * PillTrack : si l'historique ne s'annule pas, une écriture de neutralisation garde ce solde exact.
+     */
+    private void customerAccountHistory(Run run) {
+        Map<UUID, Long> net = new LinkedHashMap<>();
+        for (Map<String, String> r : run.in.rows("comptes-clients.csv")) {
+            long amount = money(r.get("Montant"));
+            if (r.get("Client") == null || amount == 0) {
+                continue;
+            }
+            List<UUID> found = jdbc.queryForList("select id from customers where upper(name) = upper(?) order by created_at limit 1",
+                    UUID.class, r.get("Client").trim());
+            if (found.isEmpty()) {
+                run.grouped("Mouvement de compte d'un client non repris (gardé dans l'archive)");
+                continue;
+            }
+            String ref = cut(REF + "compte:" + hash(r), 100);
+            Long exists = jdbc.queryForObject("select count(*) from account_movements where reference = ?", Long.class, ref);
+            if (exists != null && exists > 0) {
+                run.count("mouvementsComptesClientsDejaRepris", 1);
+                continue;
+            }
+            // versé par le client : il dispose d'un avoir ; rendu ou consommé : l'avoir diminue
+            String type = amount > 0 ? "CREDIT" : "ADJUSTMENT";
+            Instant at = Optional.ofNullable(PilltrackArchive.instant(r.get("Date"), run.zone)).orElse(Instant.now());
+            jdbc.update("""
+                    insert into account_movements (id, tenant_id, account_type, account_id, type, amount, method, reference, comment,
+                                                   user_name, created_at)
+                    values (?, ?, 'CUSTOMER', ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, UUID.randomUUID(), run.tenantId, found.get(0), type, Math.abs(amount), method(run, r.get("Moyen")), ref,
+                    cut(join("PillTrack : " + r.get("Mouvement"), r.get("Dispensation, avoir ou commande"), r.get("Note")), 300),
+                    cut(Optional.ofNullable(r.get("Par")).orElse(run.actor), 160), Timestamp.from(at));
+            net.merge(found.get(0), amount > 0 ? -Math.abs(amount) : Math.abs(amount), Long::sum);
+            run.count("mouvementsComptesClients", 1);
+        }
+        net.forEach((customer, signed) -> {
+            if (signed == 0) {
+                return;
+            }
+            jdbc.update("""
+                    insert into account_movements (id, tenant_id, account_type, account_id, type, amount, reference, comment, user_name)
+                    values (?, ?, 'CUSTOMER', ?, ?, ?, ?, 'Neutralise l''historique repris : le solde vient de la fiche PillTrack', ?)
+                    """, UUID.randomUUID(), run.tenantId, customer, signed < 0 ? "ADJUSTMENT" : "CREDIT", Math.abs(signed),
+                    cut(REF + "compte:neutralisation:" + UUID.randomUUID(), 100), run.actor);
+            run.count("neutralisationsComptesClients", 1);
+        });
     }
 
     // ------------------------------------------------------------------ archive d'origine

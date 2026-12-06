@@ -144,6 +144,52 @@ class PilltrackMigrationIT extends IntegrationTest {
                 "14/11/2026 14:55";"Caisse";"Dispensation";"VT-2026-000001"
                 "15/11/2026 10:00";"Caisse";"Dispensation";"VT-2026-000002"
                 """);
+        f.put("commandes.csv", """
+                "Numéro";"Fournisseur";"Statut";"Créée le";"Attendue le";"Reçue le";"Total";"Notes";"Annulation"
+                "CMD-2026-000001";"Laborex";"Reçue";"16/11/2026 09:00";"17/11/2026";"17/11/2026 10:00";"10090";"Urgent";""
+                "CMD-2026-000002";"Laborex";"Annulée";"18/11/2026 09:00";"";"";"5000";"";"Doublon"
+                """);
+        f.put("commandes-lignes.csv", """
+                "Commande";"Médicament";"Dosage";"Commandé";"Reçu";"Coût unitaire"
+                "CMD-2026-000001";"TESTOL 500MG CP B/20";"4";"3";"3";"1000"
+                "CMD-2026-000001";"PARATEST CP B/1000";"84";"1";"1";"7090"
+                "CMD-2026-000001";"TESTOL 500MG CP B/20";"4";"1";"0";"1000"
+                "CMD-2026-000002";"TESTOL 500MG CP B/20";"4";"5";"0";"1000"
+                """);
+        f.put("mouvements-stock.csv", """
+                "Date";"Médicament";"Dosage";"Lot";"Péremption";"Mouvement";"Motif";"Boîtes";"Vrac (unités)";"Note";"Dispensation";"Commande";"Inventaire";"Par"
+                "17/11/2026 10:00";"TESTOL 500MG CP B/20";"4";"L123";"30/04/2030";"Réception";"";"3";"0";"";"";"CMD-2026-000001";"";"Awa Test"
+                """);
+        f.put("inventaires.csv", """
+                "Inventaire";"Type";"Périmètre";"Statut";"Créé par";"Créé le";"Démarré le";"Validé le";"Validé par"
+                "Inventaire du 23/11/2026";"Inventaire";"Global";"Validé";"Awa Test";"23/11/2026 09:22";"23/11/2026 09:22";"23/11/2026 09:29";"Awa Test"
+                "Inventaire du 23/11/2026";"Inventaire";"Partiel (par rayon)";"Validé";"Awa Test";"23/11/2026 09:30";"23/11/2026 09:30";"23/11/2026 09:35";"Awa Test"
+                "Inventaire du 24/11/2026";"Inventaire";"Global";"En cours";"Awa Test";"24/11/2026 14:58";"24/11/2026 14:58";"";""
+                """);
+        f.put("inventaires-comptages.csv", """
+                "Inventaire";"Médicament";"Dosage";"Lot";"Péremption";"Zone";"Boîtes";"Vrac (unités)";"Compté par";"Début";"Fin"
+                "Inventaire du 23/11/2026";"TESTOL 500MG CP B/20";"4";"";"30/04/2030";"Rayon";"3";"0";"Awa Test";"23/11/2026 09:25";"23/11/2026 09:25"
+                "Inventaire du 23/11/2026";"PARATEST CP B/1000";"84";"";"30/06/2029";"Rayon";"1";"50";"Awa Test";"23/11/2026 09:32";"23/11/2026 09:32"
+                """);
+        f.put("ordonnancier.csv", """
+                "N° de registre";"Date";"Dispensation";"Prescripteur";"Date de l’ordonnance";"Référence";"Patient";"Adresse"
+                "ORD-2026-000001";"15/11/2026 10:00";"VT-2026-000002";"Dr Test";"14/11/2026";"ORD-77";"Patient Liste";"Dakar"
+                "ORD-2026-000002";"14/11/2026 14:55";"VT-2026-000001";"Dr Test";"";"";"Client Un";""
+                """);
+        f.put("commandes-clients.csv", """
+                "Numéro";"Date";"Client";"Téléphone";"Produits";"Estimation";"Acompte";"Statut";"Client prévenu le";"Dispensation";"Annulation"
+                "CC-2026-000001";"21/11/2026 14:10";"Client Un";"770000000";"TESTOL 500MG CP B/20 4 × 2";"3000";"3000";"Annulée";"";"";"Rupture fournisseur"
+                """);
+        f.put("comptes-clients.csv", """
+                "Date";"Client";"Mouvement";"Montant";"Moyen";"Opérateur";"Dispensation, avoir ou commande";"Note";"Par"
+                "21/11/2026 14:12";"Client Un";"Acompte versé";"1500";"Mobile Money";"";"CC-2026-000001";"";"Caisse"
+                "21/11/2026 14:13";"Client Un";"Acompte versé";"1500";"Mobile Money";"";"CC-2026-000001";"";"Caisse"
+                "21/11/2026 14:14";"Client Un";"Rendu au client";"-3000";"Mobile Money";"";"CC-2026-000001";"";"Caisse"
+                """);
+        f.put("paiements-fournisseurs.csv", """
+                "Date";"Fournisseur";"Facture";"Montant";"Moyen";"Compte de trésorerie";"Référence du paiement";"Note";"Par";"Annulé";"Motif d’annulation"
+                "18/11/2026";"Laborex";"";"5000";"Virement";"";"VIR-1";"";"Awa Test";"Non";""
+                """);
         f.put("personnel.csv", """
                 "Nom";"E-mail";"Rôle";"Pharmacien qui encaisse aussi";"Depuis le"
                 "Awa Test";"awa@example.com";"Propriétaire";"Non";"14/11/2026"
@@ -191,6 +237,41 @@ class PilltrackMigrationIT extends IntegrationTest {
         assertThat(count("select count(*) from products where internal_code = 'PARAT84' and vat_rate = 2")).as("TVA PillTrack conservée").isEqualTo(1);
         assertThat(count("select reorder_max from products where internal_code = 'PARAT84'")).as("maximum = 5 × minimum").isEqualTo(5);
 
+        // historique natif : BC, BL (sans mouvement de stock), inventaires, ordonnancier, commande client, comptes, paiements
+        assertThat(applied.result()).containsEntry("commandesFournisseurs", 2L).containsEntry("livraisonsBL", 1L)
+                .containsEntry("inventairesValides", 2L).containsEntry("inventairesAnnulesOuNonTermines", 1L)
+                .containsEntry("comptagesInventaire", 2L).containsEntry("ordonnancier", 1L).containsEntry("ordonnancesRattacheesAuxVentes", 2L)
+                .containsEntry("commandesClients", 1L).containsEntry("mouvementsComptesClients", 3L).containsEntry("paiementsFournisseurs", 1L);
+        assertThat(count("select count(*) from purchase_orders where legacy_ref like 'pilltrack:%' and status = 'RECEIVED'")).isEqualTo(1);
+        assertThat(count("select count(*) from purchase_orders where number = 'PT-CMD-2026-000002' and status = 'CANCELLED'")).isEqualTo(1);
+        assertThat(count("""
+                select count(*) from purchase_order_lines l join purchase_orders o on o.id = l.order_id join products p on p.id = l.product_id
+                where o.number = 'PT-CMD-2026-000001' and p.internal_code = 'TESTOL4' and l.quantity = 4 and l.received_qty = 3
+                """)).as("lignes du même article fusionnées").isEqualTo(1);
+        assertThat(count("select count(*) from purchase_order_lines l join purchase_orders o on o.id = l.order_id where o.number = 'PT-CMD-2026-000001'"))
+                .isEqualTo(2);
+        assertThat(count("""
+                select count(*) from delivery_lines l join deliveries d on d.id = l.delivery_id
+                where d.status = 'VALIDATED' and l.lot_number = 'L123' and l.expiry_date = date '2030-04-30' and l.order_line_id is not null
+                """)).as("lot et péremption tirés du mouvement de réception").isEqualTo(1);
+        assertThat(count("select count(*) from stock_movements m join deliveries d on m.reference_id = d.id::text")).as("BL historique : aucun mouvement").isZero();
+        assertThat(count("select count(distinct campaign_id) from inventory_counts c join inventory_campaigns i on i.id = c.campaign_id where i.name = 'Inventaire du 23/11/2026'"))
+                .as("deux inventaires de même nom : chaque comptage dans le sien").isEqualTo(2);
+        assertThat(count("select count(*) from inventory_campaigns where legacy_ref like 'pilltrack:%' and status = 'CANCELLED'")).isEqualTo(1);
+        assertThat(count("select count(*) from rx_register_entries where register_number = 'ORD-2026-000001' and drug_schedule = 'A' and patient_name = 'Patient Liste'"))
+                .isEqualTo(1);
+        assertThat(count("select count(*) from sales where number = 'PT-VT-2026-000001' and rx_required and prescriber = 'Dr Test'")).isEqualTo(1);
+        assertThat(count("select last_value from document_sequences where doc_type = 'ORD' and year = 2026")).as("numéros du registre continués").isEqualTo(2);
+        assertThat(count("select count(*) from customer_orders where number = 'PT-CC-2026-000001' and status = 'CANCELLED' and deposit = 3000")).isEqualTo(1);
+        assertThat(count("select count(*) from customers where name = 'Client Un'")).isEqualTo(1);
+        assertThat(count("""
+                select sum(case when m.type in ('CHARGE', 'ADJUSTMENT') then m.amount else -m.amount end)
+                from account_movements m join customers c on c.id = m.account_id where c.name = 'Client Un'
+                """)).as("historique repris, solde de la fiche inchangé").isEqualTo(2500);
+        assertThat(count("select count(*) from supplier_payments where legacy_ref like 'pilltrack:%' and method = 'TRANSFER' and invoice_id is not null"))
+                .as("paiement rattaché à sa facture sans référence").isEqualTo(1);
+        assertThat(count("select paid_amount from supplier_invoices where supplier_invoice_number = '40-000002-00'")).as("payé non recompté").isEqualTo(5000);
+
         // article au conditionnement douteux : stock repris en boîtes, vente refusée jusqu'à l'enregistrement de la fiche
         assertThat(count("select count(*) from products where internal_code = 'SERINGT' and unit_setup_required")).isEqualTo(1);
         assertThat(count("select sum(b.sealed_boxes) from batches b join products p on p.id = b.product_id where p.internal_code = 'SERINGT'"))
@@ -203,7 +284,9 @@ class PilltrackMigrationIT extends IntegrationTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> in(() -> sales.preview(sale)))
                 .isInstanceOfSatisfying(com.igspharma.common.api.ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(com.igspharma.common.api.ErrorCode.PRODUCT_UNIT_SETUP_REQUIRED));
-        in(() -> {
+        // la pharmacie revoit la fiche (autre utilisateur que celui de la reprise)
+        TenantContext.call(new TenantContext.State(tenant.getId(), tenant.getCode(), false, TenantContext.ActorType.USER,
+                java.util.UUID.randomUUID(), "Pharmacien Test"), () -> {
             var p = catalog.get(seringue);
             return catalog.update(seringue, new com.igspharma.catalog.CatalogDtos.ProductRequest(p.name(), p.internalCode(), p.dci(),
                     p.dosage(), p.form(), p.packaging(), p.laboratory(), p.categoryId(), p.shelfId(), p.drugSchedule(), p.rubric(),
@@ -222,7 +305,18 @@ class PilltrackMigrationIT extends IntegrationTest {
         var replay = in(() -> migration.run(laterZip, new PilltrackMigrationService.Options(true, false, true, "WAVE")));
         assertThat(replay.result()).containsEntry("ventes", 1L).containsEntry("ventesDejaReprises", 4L)
                 .containsEntry("facturesFournisseursExistantes", 2L).containsEntry("sessionsDejaReprises", 1L)
-                .containsEntry("lotsAlignes", 1L).doesNotContainKey("articlesCrees");
+                .containsEntry("lotsAlignes", 1L).doesNotContainKey("articlesCrees")
+                .containsEntry("articlesModifiesDansIgsConserves", 1L).containsEntry("commandesDejaReprises", 2L)
+                .containsEntry("inventairesDejaRepris", 3L).containsEntry("ordonnancierDejaRepris", 1L)
+                .containsEntry("commandesClientsDejaReprises", 1L).containsEntry("mouvementsComptesClientsDejaRepris", 3L)
+                .containsEntry("paiementsFournisseursDejaRepris", 1L).containsEntry("clientsExistants", 1L);
+        assertThat(count("select count(*) from products where internal_code = 'SERINGT' and sale_price_box = 10000 and units_per_box = 100 and not unit_setup_required"))
+                .as("fiche revue dans IGS conservée au rejeu").isEqualTo(1);
+        assertThat(count("select count(*) from purchase_orders where legacy_ref like 'pilltrack:%'")).isEqualTo(2);
+        assertThat(count("select count(*) from inventory_counts c join inventory_campaigns i on i.id = c.campaign_id where i.legacy_ref like 'pilltrack:%'"))
+                .isEqualTo(2);
+        assertThat(count("select count(*) from rx_register_entries where legacy_ref like 'pilltrack:%'")).isEqualTo(1);
+        assertThat(count("select count(*) from customers where name = 'Client Un'")).isEqualTo(1);
         assertThat(count("select count(*) from sales where legacy_ref like 'pilltrack:%'")).isEqualTo(5);
         assertThat(count("select count(*) from legacy_records where source = 'pilltrack' and kind = 'journal'")).isEqualTo(2);
         assertThat(count("select sum(b.sealed_boxes) from batches b join products p on p.id = b.product_id where p.internal_code = 'TESTOL4'"))
