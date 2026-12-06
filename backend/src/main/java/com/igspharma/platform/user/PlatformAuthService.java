@@ -33,11 +33,17 @@ public class PlatformAuthService {
                                @Schema(description = "Code TOTP à 6 chiffres (obligatoire si la 2FA est activée)") String totpCode) {
     }
 
+    /** {@code totpSetupRequired} : le serveur exige la double authentification et ce compte ne l'a pas encore activée. */
     public record PlatformMe(UUID id, String email, String fullName, PlatformUser.PlatformRole role,
-                             boolean totpEnabled) {
-        static PlatformMe of(PlatformUser u) {
-            return new PlatformMe(u.getId(), u.getEmail(), u.getFullName(), u.getRole(), u.isTotpEnabled());
-        }
+                             boolean totpEnabled, boolean totpSetupRequired) {
+    }
+
+    private PlatformMe me(PlatformUser u) {
+        return new PlatformMe(u.getId(), u.getEmail(), u.getFullName(), u.getRole(), u.isTotpEnabled(), setupRequired(u));
+    }
+
+    private boolean setupRequired(PlatformUser u) {
+        return props.security().consoleMfaRequired() && !u.isTotpEnabled();
     }
 
     public record TokenResponse(String accessToken, String tokenType, Instant expiresAt, UUID sessionId,
@@ -104,8 +110,8 @@ public class PlatformAuthService {
         JwtService.IssuedToken access = jwtService.issue(JwtService.AUD_CONSOLE, u.getId(), Map.of(
                 Claims.PLATFORM_ROLE, u.getRole().name(), Claims.NAME, u.getFullName(),
                 Claims.SESSION, sessionId.toString(), "mfa", u.isTotpEnabled()));
-        return new TokenResponse(access.value(), "Bearer", access.expiresAt(), sessionId, !u.isTotpEnabled(),
-                PlatformMe.of(u));
+        return new TokenResponse(access.value(), "Bearer", access.expiresAt(), sessionId, setupRequired(u),
+                me(u));
     }
 
     private void registerFailure(PlatformUser u, Instant now) {
@@ -141,17 +147,17 @@ public class PlatformAuthService {
         u.setTotpEnabled(true);
         users.save(u);
         audit.record(null, "CONSOLE_TOTP_ENABLED", "PlatformUser", u.getId(), Map.of());
-        return PlatformMe.of(u);
+        return me(u);
     }
 
     @Transactional(readOnly = true)
     public PlatformMe me(UUID userId) {
-        return PlatformMe.of(users.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED)));
+        return me(users.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED)));
     }
 
     @Transactional(readOnly = true)
     public List<PlatformMe> list() {
-        return users.findAllByOrderByFullName().stream().map(PlatformMe::of).toList();
+        return users.findAllByOrderByFullName().stream().map(this::me).toList();
     }
 
     @Transactional
@@ -168,7 +174,7 @@ public class PlatformAuthService {
         users.save(u);
         audit.record(null, "CONSOLE_USER_CREATED", "PlatformUser", u.getId(),
                 Map.of("email", u.getEmail(), "role", u.getRole().name()));
-        return PlatformMe.of(u);
+        return me(u);
     }
 
     @Transactional
@@ -180,7 +186,7 @@ public class PlatformAuthService {
             refreshTokens.revokeSubject(RefreshToken.Realm.PLATFORM, id, "DEACTIVATED");
         }
         audit.record(null, active ? "CONSOLE_USER_ACTIVATED" : "CONSOLE_USER_DEACTIVATED", "PlatformUser", id, Map.of());
-        return PlatformMe.of(u);
+        return me(u);
     }
 
     /** Crée le premier super-administrateur au démarrage s'il n'existe aucun compte console. */

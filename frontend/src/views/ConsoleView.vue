@@ -29,6 +29,24 @@
       </form>
     </div>
 
+    <!-- double authentification exigée par le serveur et pas encore activée sur ce compte -->
+    <div v-else-if="dev.totpSetupRequired" class="cxLogin">
+      <form class="cxLoginCard" @submit.prevent="enableTotp">
+        <h1><AppIcon name="shield" :size="20" />Double authentification</h1>
+        <p class="cxMuted">Elle est obligatoire sur cette console. Installez une application d'authentification sur votre téléphone (Google Authenticator, Microsoft Authenticator, Authy…), puis :</p>
+        <div v-if="err" class="cxAlert bad" role="alert">{{ err }}</div>
+        <button v-if="!totp" type="button" class="cxBtn primary full" :disabled="busy" @click="startTotp">Afficher le QR code</button>
+        <template v-else>
+          <p>1. Scannez ce QR code avec l'application.</p>
+          <canvas ref="qrEl" aria-label="QR code de la double authentification" style="display:block;margin:0 auto 8px"></canvas>
+          <p class="cxMuted">Sans appareil photo, saisissez cette clé dans l'application : <span class="cxMono" style="word-break:break-all">{{ totp.secret }}</span></p>
+          <div class="field"><label for="cxTotpCode">2. Code à 6 chiffres affiché par l'application</label><input id="cxTotpCode" v-model="totpCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required></div>
+          <button class="cxBtn primary full" :disabled="busy">{{ busy ? 'Activation…' : 'Activer et continuer' }}</button>
+        </template>
+        <button type="button" class="cxLink" @click="logout">Se déconnecter</button>
+      </form>
+    </div>
+
     <template v-else>
       <header class="cxHead">
         <div class="cxBrand"><AppIcon name="shield" :size="17" />{{ brand }} · Console développeurs</div>
@@ -57,7 +75,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue';
+import { ref, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import { capi, consoleToken, onConsoleExpired } from '../utils/consoleApi.js';
 import CPharmacies from './console/CPharmacies.vue';
@@ -98,7 +116,25 @@ async function changePw() {
   if (pw.value.n1 !== pw.value.n2) { err.value = 'Les deux mots de passe ne correspondent pas.'; return; }
   try { await capi.post('/password', { oldPassword: pw.value.old, newPassword: pw.value.n1 }); dev.value = { ...dev.value, mustChange: false }; pw.value = { old: '', n1: '', n2: '' }; refreshBadges(); } catch (e) { err.value = e.message; }
 }
-async function logout() { try { await capi.post('/logout'); } catch (e) { /* déjà expirée */ } consoleToken.set(''); dev.value = null; }
+const totp = ref(null), totpCode = ref(''), qrEl = ref(null);
+async function startTotp() {
+  busy.value = true; err.value = '';
+  try {
+    totp.value = await capi.post('/totp/setup'); await nextTick();
+    try { const QR = await import('qrcode'); await QR.toCanvas(qrEl.value, totp.value.url, { width: 200, margin: 1 }); } catch (e) { /* la clé reste affichée */ }
+  } catch (e) { err.value = e.message; } finally { busy.value = false; }
+}
+async function enableTotp() {
+  busy.value = true; err.value = '';
+  try {
+    const r = await capi.post('/totp/enable', { code: totpCode.value });
+    totp.value = null; totpCode.value = '';
+    if (!r.renewed) { await logout(); err.value = 'Double authentification activée : reconnectez-vous avec le code de l\'application.'; return; }
+    dev.value = { ...dev.value, totp: true, totpSetupRequired: false };
+    refreshBadges();
+  } catch (e) { err.value = e.message; } finally { busy.value = false; }
+}
+async function logout() { try { await capi.post('/logout'); } catch (e) { /* déjà expirée */ } consoleToken.set(''); dev.value = null; totp.value = null; }
 function go(k) { tab.value = k; openCode.value = ''; nonce.value++; sessionStorage.setItem('igs-console-tab', k); refreshBadges(); }
 function openPharmacy(code) { tab.value = 'pharmacies'; openCode.value = code; nonce.value++; }
 async function refreshBadges() { try { const r = await capi.get('/me'); badges.value = r.badges || {}; brand.value = r.brand || brand.value; dev.value = { ...dev.value, ...r.dev }; } catch (e) { /* expirée : gérée par onConsoleExpired */ } }
