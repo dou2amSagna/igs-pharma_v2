@@ -699,7 +699,7 @@ public class ReportService {
                 order by balance desc
                 """);
         rows.forEach(r -> {
-            long b = num(r.get("balance"));
+            long b = num(r.remove("balance"));
             r.put("owes", Math.max(0, b));
             r.put("credit", Math.max(0, -b));
             r.put("over_limit", num(r.get("credit_limit")) > 0 && b > num(r.get("credit_limit")) ? "Plafond dépassé" : "");
