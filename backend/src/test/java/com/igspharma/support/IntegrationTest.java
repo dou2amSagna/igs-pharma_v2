@@ -1,5 +1,9 @@
 package com.igspharma.support;
 
+import com.igspharma.common.tenant.RlsContextSwitcher;
+import com.igspharma.common.tenant.TenantContext;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.test.context.ActiveProfiles;
@@ -36,5 +40,17 @@ public abstract class IntegrationTest {
         registry.add("spring.flyway.user", POSTGRES::getUsername);
         registry.add("spring.flyway.password", POSTGRES::getPassword);
         registry.add("spring.flyway.placeholders.appRole", () -> "igs_app");
+    }
+
+    @Autowired
+    private RlsContextSwitcher rlsContextSwitcher;
+
+    /**
+     * Le relais RLS est enregistré dans une variable statique : quand un test démarre un second contexte Spring
+     * (propriétés différentes), il remplace celui du premier. On rebranche donc celui du contexte du test.
+     */
+    @BeforeEach
+    void bindRlsSwitcherOfThisContext() {
+        TenantContext.setSwitchListener(rlsContextSwitcher);
     }
 }

@@ -80,7 +80,8 @@ export async function consoleDispatch(method, url, body) {
 
 /* ------------------------------------------------------------------ connexion */
 const ROLE_FR = { SUPER_ADMIN: 'Administrateur', CONFIGURATOR: 'Configurateur', SUPPORT: 'Support', SALES: 'Commercial' };
-const devOf = (me, extra = {}) => ({ id: me.id, email: me.email, name: me.fullName, role: ROLE_FR[me.role] || me.role, roleCode: me.role, admin: me.role === 'SUPER_ADMIN', totp: me.totpEnabled, mustChange: false, ...extra });
+// totpSetupRequired : le serveur exige la double authentification et ce compte ne l'a pas encore activée
+const devOf = (me, extra = {}) => ({ id: me.id, email: me.email, name: me.fullName, role: ROLE_FR[me.role] || me.role, roleCode: me.role, admin: me.role === 'SUPER_ADMIN', totp: me.totpEnabled, totpSetupRequired: !!me.totpSetupRequired, mustChange: false, ...extra });
 
 route('POST', '/login', async ({ body }) => {
   try {
@@ -100,8 +101,14 @@ route('GET', '/me', async () => {
 });
 route('POST', '/password', async () => { throw new Error('Le mot de passe de la console se change par l\'administrateur IGS (réinitialisation du compte).'); });
 // double authentification : activation par l'application d'authentification (Google Authenticator, Authy…)
-route('POST', '/totp/setup', async () => { const s = await c.post('/auth/totp/setup', {}); return { secret: s.secret, uri: s.otpauthUri, otpauth: s.otpauthUri }; });
-route('POST', '/totp/enable', async ({ body }) => { await c.post('/auth/totp/confirm', { code: body.code }); return {}; });
+route('POST', '/totp/setup', async () => { const s = await c.post('/auth/totp/setup', {}); return { secret: s.secret, url: s.otpauthUri, uri: s.otpauthUri, otpauth: s.otpauthUri }; });
+route('POST', '/totp/enable', async ({ body }) => {
+  await c.post('/auth/totp/confirm', { code: body.code });
+  // le jeton en cours a été émis sans double authentification : on en obtient un nouveau qui la porte
+  const r = await fetch(BASE + '/auth/refresh', { method: 'POST', credentials: 'include' }).catch(() => null);
+  if (r && r.ok) consoleToken.set((await r.json()).accessToken);
+  return { renewed: !!(r && r.ok) };
+});
 
 /* ------------------------------------------------------------------ équipe IGS */
 route('GET', '/developers', async () => ({ rows: (await c.get('/platform-users')).map((u) => ({ DevID: u.id, Name: u.fullName, Email: u.email, Role: ROLE_FR[u.role] || u.role, Totp: u.totpEnabled ? 'YES' : 'NO', Status: 'Active' })) }));
