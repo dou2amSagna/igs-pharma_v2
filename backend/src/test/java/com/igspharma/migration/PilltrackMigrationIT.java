@@ -1,0 +1,202 @@
+package com.igspharma.migration;
+
+import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.platform.tenant.Tenant;
+import com.igspharma.platform.tenant.TenantAdminService;
+import com.igspharma.platform.tenant.TenantDtos;
+import com.igspharma.platform.tenant.TenantRepository;
+import com.igspharma.support.IntegrationTest;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Supplier;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Reprise PillTrack depuis une archive d'export fictive (format réel : « ; », UTF-8 avec BOM, en-têtes français). */
+class PilltrackMigrationIT extends IntegrationTest {
+
+    @Autowired PilltrackMigrationService migration;
+    @Autowired TenantRepository tenants;
+    @Autowired TenantAdminService tenantAdmin;
+    @Autowired JdbcTemplate jdbc;
+
+    private Tenant tenant;
+
+    @BeforeEach
+    void setUp() {
+        tenant = tenants.findByCodeIgnoreCase("PH-PT-0001").orElseGet(() -> {
+            TenantContext.call(TenantContext.system(null, null), () -> tenantAdmin.create(
+                    new TenantDtos.CreateTenantRequest("PH-PT-0001", new TenantDtos.TenantInfoRequest("Pharmacie Reprise PillTrack",
+                            null, null, null, null, null, null, null, "Dakar", null, null, null, null, null, null, null),
+                            null, null, null, null, null, null, null,
+                            new TenantDtos.OwnerRequest("titulaire", "Awa", "Test", null, null))));
+            return tenants.findByCodeIgnoreCase("PH-PT-0001").orElseThrow();
+        });
+    }
+
+    private <T> T in(Supplier<T> action) {
+        return TenantContext.asTenant(tenant.getId(), tenant.getCode(), action);
+    }
+
+    private long count(String sql, Object... args) {
+        return in(() -> jdbc.queryForObject(sql, Long.class, args));
+    }
+
+    static byte[] archive(Map<String, String> files) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+            for (var e : files.entrySet()) {
+                zip.putNextEntry(new ZipEntry("pilltrack-donnees/" + e.getKey()));
+                zip.write(("﻿" + e.getValue()).getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return out.toByteArray();
+    }
+
+    static Map<String, String> files(int extraSaleTotal) {
+        Map<String, String> f = new LinkedHashMap<>();
+        f.put("LISEZ-MOI.txt", "Données de la pharmacie exportées par PillTrack le 05/12/2026 23:20:47.");
+        f.put("catalogue.csv", """
+                "Médicament";"Dosage";"DCI";"Forme";"Catégorie";"Code";"Codes-barres";"Rayon";"Prix d’achat";"Prix public";"TVA %";"Seuil minimum";"Stock maximum";"Liste";"Unité au détail";"Unités par boîte";"Prix à l’unité";"Stock (boîtes)";"Vrac (unités)";"Statut";"Prochaine péremption";"Actif"
+                "TESTOL 500MG CP B/20";"4";"";"Autre";"1";"TESTOL4";"3400000000017";"Rayon";"1000";"1500";"0";"2";"10";"";"";"";"";"3";"0";"Normal";"30/04/2030";"Oui"
+                "PARATEST CP B/1000";"84";"";"Autre";"1";"PARAT84";"";"Rayon";"7090";"9000";"2";"1";"";"Liste I";"comprimé";"100";"90";"1";"50";"Stock bas";"30/06/2029";"Oui"
+                "JAMAISVU SIROP";"9";"";"Autre";"1";"JAMAIS9";"";"";"500";"800";"1";"1";"";"";"";"";"";"0";"0";"Jamais reçu";"";"Oui"
+                """);
+        f.put("rayons.csv", """
+                "Rayon";"Type";"Ordre";"Médicaments"
+                "Rayon";"Dispensation";"";"2"
+                "Réserve";"Réserve";"";"0"
+                """);
+        f.put("fournisseurs.csv", """
+                "Nom";"Contact";"Téléphone";"E-mail";"Délai de paiement (jours)";"Actif"
+                "Laborex";"";"338000000";"";"30";"Oui"
+                """);
+        f.put("stock.csv", """
+                "Médicament";"Dosage";"Code";"Catégorie";"Rayon";"Lot";"Péremption";"Boîtes";"Vrac (unités)";"Coût unitaire";"Valeur (achat)";"Prix public";"Reçu le";"État"
+                "TESTOL 500MG CP B/20";"4";"TESTOL4-4";"1";"Rayon";"";"30/04/2030";"3";"0";"1000";"3000";"1500";"18/11/2026";""
+                "PARATEST CP B/1000";"84";"PARAT84-84";"1";"Rayon";"";"30/06/2029";"1";"50";"7090";"10635";"9000";"17/11/2026";""
+                """);
+        f.put("dispensations.csv", """
+                "Numéro";"Date";"Client";"Préparée par";"Encaissée par";"Paiement";"Opérateur";"Articles";"Total TTC";"TVA";"Coût d’achat";"Remise";"Motif de la remise";"À crédit";"Payé avec l’avoir";"Organisme";"Part de l’organisme";"Avoirs";"Annulée";"Importée de l’ancien logiciel"
+                "VT-2026-000001";"14/11/2026 14:55";"Client Un";"Caisse";"Caisse";"Espèces";"";"1";"1500";"0";"1000";"0";"";"0";"0";"";"0";"0";"";"Non"
+                "VT-2026-000002";"15/11/2026 10:00";"";"Caisse";"Caisse";"Mobile Money";"";"1";"9000";"0";"709000";"100";"Fidélité";"0";"0";"";"0";"0";"";"Non"
+                "VT-2026-000003";"16/11/2026 09:00";"";"Caisse";"Caisse";"Espèces";"";"1";"1500";"0";"1000";"0";"";"0";"0";"";"0";"1";"Annulée le 16/11/2026 10:26 : ERREUR";"Non"
+                "VT-2026-000004";"17/11/2026 11:00";"";"Caisse";"Caisse";"Paiement mixte";"";"2";"%d";"0";"2000";"0";"";"0";"0";"";"0";"1";"";"Non"
+                """.formatted(extraSaleTotal));
+        f.put("dispensations-lignes.csv", """
+                "Dispensation";"Date";"Médicament";"Dosage";"Quantité";"Dispensé à";"Prix unitaire";"Remise";"TVA %";"Total TTC";"Coût d’achat"
+                "VT-2026-000001";"14/11/2026 14:55";"TESTOL 500MG CP B/20";"4";"1";"boîte";"1500";"0";"0";"1500";"1000"
+                "VT-2026-000002";"15/11/2026 10:00";"PARATEST CP B/1000";"84";"100";"comprimé";"91";"100";"0";"9000";"709000"
+                "VT-2026-000003";"16/11/2026 09:00";"TESTOL 500MG CP B/20";"4";"1";"boîte";"1500";"0";"0";"1500";"1000"
+                "VT-2026-000004";"17/11/2026 11:00";"TESTOL 500MG CP B/20";"4";"2";"boîte";"1500";"0";"0";"3000";"2000"
+                """);
+        f.put("dispensations-paiements.csv", """
+                "Dispensation";"Date";"Moyen";"Opérateur";"Référence";"Montant"
+                "VT-2026-000001";"14/11/2026 14:55";"Espèces";"";"";"1500"
+                "VT-2026-000002";"15/11/2026 10:00";"Mobile Money";"";"";"9000"
+                "VT-2026-000004";"17/11/2026 11:00";"Espèces";"";"";"2000"
+                "VT-2026-000004";"17/11/2026 11:00";"Mobile Money";"";"";"1000"
+                """);
+        f.put("avoirs.csv", """
+                "Numéro";"Date";"Dispensation";"Motif";"Remboursé par";"Opérateur";"Total TTC";"TVA";"Coût remis en stock";"Crédit annulé";"Gardé en avoir";"Part organisme annulée";"Par"
+                "AV-2026-000001";"16/11/2026 10:26";"VT-2026-000003";"Annulation : ERREUR";"Espèces";"";"1500";"0";"1000";"0";"0";"0";"Caisse"
+                "AV-2026-000002";"18/11/2026 10:00";"VT-2026-000004";"Retour partiel";"Mobile Money";"";"1500";"0";"1000";"0";"0";"0";"Caisse"
+                """);
+        f.put("caisses.csv", """
+                "Numéro";"Caissier";"Ouverte le";"Clôturée le";"Fond de caisse";"Espèces attendues";"Espèces comptées";"Wave attendu";"Wave compté";"Orange Money attendu";"Orange Money compté";"Carte attendue";"Carte comptée";"Écart total";"Espèces gardées dans le tiroir";"Reporté attendu à l’ouverture";"Écart à l’ouverture";"Note";"Revue par";"Commentaire"
+                "CS-2026-000001";"Caisse";"14/11/2026 08:00";"14/11/2026 20:00";"50000";"53500";"53511";"1900";"1900";"0";"0";"0";"0";"11";"non";"";"";"";"Awa Test";""
+                """);
+        f.put("factures-fournisseurs.csv", """
+                "Fournisseur";"Référence";"Émise le";"Échéance";"Montant";"dont TVA";"Payé";"Reste";"Note"
+                "Laborex";"40-000001-00";"17/11/2026";"17/12/2026";"104195";"0";"0";"104195";""
+                "Laborex";"40-000002-00";"18/11/2026";"18/12/2026";"20000";"0";"5000";"15000";""
+                """);
+        f.put("patients.csv", """
+                "Nom";"Téléphone";"Adresse";"Note";"Organisme";"N° d’adhérent";"Plafond de crédit";"Doit";"Avoir (gardé pour lui)";"Membre du personnel";"Créé le"
+                "Client Un";"770000000";"Dakar";"";"";"";"10000";"2500";"0";"Non";"21/11/2026"
+                """);
+        f.put("prescripteurs.csv", """
+                "Nom";"Détail";"N° d’ordre";"Téléphone"
+                "Dr Test";"Généraliste";"";""
+                """);
+        f.put("depenses-recettes.csv", """
+                "Date";"Sens";"Catégorie";"Libellé";"Montant";"dont TVA";"Référence";"Mois (charge récurrente)";"Compte";"Annulée (motif)"
+                "17/11/2026";"Dépense";"Achats";"Réception directe CMD-2026-000005";"17168";"0";"CMD-2026-000005";"";"";""
+                "20/11/2026";"Dépense";"Loyer";"Loyer novembre";"150000";"0";"";"";"";""
+                """);
+        f.put("journal.csv", """
+                "Date";"Par";"Action";"Détail"
+                "14/11/2026 14:55";"Caisse";"Dispensation";"VT-2026-000001"
+                "15/11/2026 10:00";"Caisse";"Dispensation";"VT-2026-000002"
+                """);
+        f.put("personnel.csv", """
+                "Nom";"E-mail";"Rôle";"Pharmacien qui encaisse aussi";"Depuis le"
+                "Awa Test";"awa@example.com";"Propriétaire";"Non";"14/11/2026"
+                """);
+        return f;
+    }
+
+    @Test
+    void dryRunThenApplyThenReplayWithoutDuplicates() throws IOException {
+        byte[] zip = archive(files(3000));
+
+        // 1) contrôle à blanc : rapport complet, rien d'enregistré
+        var dry = in(() -> migration.run(zip, new PilltrackMigrationService.Options(false, false, false, "WAVE")));
+        assertThat(dry.applied()).isFalse();
+        assertThat(dry.exportedAt()).isEqualTo("05/12/2026 23:20:47");
+        assertThat(dry.result()).as(String.valueOf(dry.anomalies())).containsEntry("articlesCrees", 2L).containsEntry("articlesJamaisRecusNonRepris", 1L)
+                .containsEntry("lotsOuverture", 2L).containsEntry("ventes", 3L).containsEntry("ventesAnnulees", 1L)
+                .containsEntry("avoirs", 1L).containsEntry("avoirsDeVentesAnnulees", 1L).containsEntry("sessionsDeCaisse", 1L)
+                .containsEntry("facturesFournisseurs", 2L).containsEntry("resteAPayerFournisseurs", 119195L)
+                .containsEntry("depensesAchatsEcartees", 1L).containsEntry("depenses", 1L).containsEntry("dettesClients", 2500L);
+        assertThat(dry.anomalies()).anyMatch(a -> a.contains("Coût corrigé (boîte → unité)") && a.contains("709000 → 7090"))
+                .anyMatch(a -> a.contains("Taux de TVA PillTrack non standard"))
+                .anyMatch(a -> a.contains("Dosage PillTrack exporté sous forme de code numérique"));
+        assertThat(dry.checks()).allSatisfy(c -> assertThat(c.imported()).as(c.label()).isEqualTo(c.expected()));
+        assertThat(dry.usersToCreate()).singleElement().satisfies(u -> assertThat(u).containsEntry("profilIgs", "TITULAIRE"));
+        assertThat(count("select count(*) from sales where legacy_ref like 'pilltrack:%'")).isZero();
+
+        // 2) reprise
+        var applied = in(() -> migration.run(zip, new PilltrackMigrationService.Options(true, false, false, "WAVE")));
+        assertThat(applied.applied()).isTrue();
+        assertThat(applied.checks()).allSatisfy(c -> assertThat(c.imported()).as(c.label()).isEqualTo(c.expected()));
+        assertThat(count("select count(*) from sales where legacy_ref like 'pilltrack:%' and status = 'VOIDED'")).isEqualTo(1);
+        assertThat(count("select count(*) from sale_payments p join sales s on s.id = p.sale_id where s.number = 'PT-VT-2026-000002' and p.method = 'WAVE'")).isEqualTo(1);
+        assertThat(count("select cost_total from sales where number = 'PT-VT-2026-000002'"))
+                .as("coût boîte ramené à l'unité").isEqualTo(7090);
+        assertThat(count("select count(*) from batches b join products p on p.id = b.product_id where p.internal_code = 'PARAT84' and b.loose_units = 50")).isEqualTo(1);
+        assertThat(count("select count(*) from products where internal_code = 'PARAT84' and retail_enabled and units_per_box = 100 and drug_schedule = 'A'")).isEqualTo(1);
+        assertThat(count("select count(*) from products where internal_code = 'JAMAIS9'")).isZero();
+        assertThat(count("select count(*) from cash_sessions where legacy_ref = 'pilltrack:CS-2026-000001' and status = 'VALIDATED'")).isEqualTo(1);
+        assertThat(count("select count(*) from expenses where legacy_ref like 'pilltrack:%'")).isEqualTo(1);
+        assertThat(count("select count(*) from legacy_records where source = 'pilltrack' and kind = 'journal'")).isEqualTo(2);
+        assertThat(count("select count(*) from prescribers where legacy_ref like 'pilltrack:%'")).isEqualTo(1);
+
+        // 3) rejouée avec l'export de la bascule : une vente en plus, rien en double, stock aligné
+        Map<String, String> later = files(3000);
+        later.put("dispensations.csv", later.get("dispensations.csv")
+                + "\"VT-2026-000005\";\"05/12/2026 18:00\";\"\";\"Caisse\";\"Caisse\";\"Espèces\";\"\";\"1\";\"1500\";\"0\";\"1000\";\"0\";\"\";\"0\";\"0\";\"\";\"0\";\"0\";\"\";\"Non\"\n");
+        later.put("stock.csv", later.get("stock.csv").replace("\"3\";\"0\";\"1000\";\"3000\"", "\"2\";\"0\";\"1000\";\"2000\""));
+        byte[] laterZip = archive(later);
+        var replay = in(() -> migration.run(laterZip, new PilltrackMigrationService.Options(true, false, true, "WAVE")));
+        assertThat(replay.result()).containsEntry("ventes", 1L).containsEntry("ventesDejaReprises", 4L)
+                .containsEntry("facturesFournisseursExistantes", 2L).containsEntry("sessionsDejaReprises", 1L)
+                .containsEntry("lotsAlignes", 1L).doesNotContainKey("articlesCrees");
+        assertThat(count("select count(*) from sales where legacy_ref like 'pilltrack:%'")).isEqualTo(5);
+        assertThat(count("select count(*) from legacy_records where source = 'pilltrack' and kind = 'journal'")).isEqualTo(2);
+        assertThat(count("select sum(b.sealed_boxes) from batches b join products p on p.id = b.product_id where p.internal_code = 'TESTOL4'"))
+                .isEqualTo(2);
+        assertThat(replay.checks()).allSatisfy(c -> assertThat(c.imported()).as(c.label()).isEqualTo(c.expected()));
+    }
+}
