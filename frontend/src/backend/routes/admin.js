@@ -126,3 +126,14 @@ route('PUT', '/settings', async ({ body }) => {
   const data = await settingsCache.load(true);
   return { data };
 });
+
+/* ------------------------------------------------- relevés de conservation */
+// Types de relevés (températures, humidité, compteur Woyofal) : plage autorisée, actif, saisie obligatoire à la clôture.
+const bound = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+route('GET', '/settings/reading-types', async () => ({ rows: await java.get('/readings/types') }));
+route('PUT', '/settings/reading-types/:id', async ({ params, body }) => ({
+  type: await java.put('/readings/types/' + params.id, {
+    label: String(body.label || '').trim(), unit: String(body.unit || '').trim(), minValue: bound(body.minValue), maxValue: bound(body.maxValue),
+    requiredAtClose: !!body.requiredAtClose, active: !!body.active
+  })
+}));

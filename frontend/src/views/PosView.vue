@@ -25,10 +25,7 @@
         <button v-if="session.canWrite('products')" class="btn primary sm" @click="newFromCode(code)"><AppIcon name="plus" :size="13" />Créer le produit</button>
         <button class="btn ghost sm iconOnly" title="Ignorer" @click="scanner.dismissUnknown(code)"><AppIcon name="x" :size="13" /></button>
       </div>
-      <div class="posMeta">
-        <span>Actualisé : <b>{{ pos.refreshedAt ? fmtDate(pos.refreshedAt) : '-' }}</b></span>
-        <button class="btn ghost sm" @click="refresh"><AppIcon name="refresh" :size="13" />Actualiser</button>
-      </div>
+      <PosDayBar ref="dayBar" @open-shift="shiftOpen = { resumePay: false }" @close-shift="shiftClose = pos.openShift" @refresh="refresh" />
 
       <div class="prodScroll">
         <div class="prodGrid">
@@ -160,8 +157,11 @@
   <PhoneScannerModal v-if="phoneModal" @close="phoneModal = false" />
   <HeldOrdersModal v-if="heldModal" @close="heldModal = false" />
   <CustomerPickModal v-if="customerModal" @close="customerModal = false" />
-  <PayModal v-if="payModal" @close="payModal = false" @paid="onPaid" />
+  <PayModal v-if="payModal" @close="payModal = false" @paid="onPaid" @open-shift="payModal = false; shiftOpen = { resumePay: true }" />
   <BillSuccessModal v-if="lastSale" :sale="lastSale" @close="lastSale = null" />
+  <ShiftOpenModal v-if="shiftOpen" @close="shiftOpen = null" @opened="onShiftOpened" />
+  <ShiftCloseModal v-if="shiftClose" :shift="shiftClose" @close="shiftClose = null" @closed="onShiftClosed" />
+  <ShiftSummaryModal v-if="shiftSummary" :id="shiftSummary" @close="shiftSummary = null" />
 </template>
 
 <script setup>
@@ -174,6 +174,10 @@ import CustomerPickModal from '../components/pos/CustomerPickModal.vue';
 import PayModal from '../components/pos/PayModal.vue';
 import BillSuccessModal from '../components/pos/BillSuccessModal.vue';
 import PhoneScannerModal from '../components/pos/PhoneScannerModal.vue';
+import PosDayBar from '../components/pos/PosDayBar.vue';
+import ShiftOpenModal from '../components/shifts/ShiftOpenModal.vue';
+import ShiftCloseModal from '../components/shifts/ShiftCloseModal.vue';
+import ShiftSummaryModal from '../components/shifts/ShiftSummaryModal.vue';
 import { useScanner } from '../stores/scanner.js';
 import { ICONS } from '../utils/icons.js';
 import { usePos } from '../stores/pos.js';
@@ -200,6 +204,23 @@ const payModal = ref(false);
 const lastSale = ref(null);
 const phoneModal = ref(false);
 const productDraft = ref(null);
+const dayBar = ref(null);
+const shiftOpen = ref(null); // { resumePay } : ouverture demandée depuis l'encaissement -> on y revient ensuite
+const shiftClose = ref(null); // session figée au clic : la fenêtre reste montée quand pos.openShift passe à null
+const shiftSummary = ref(null);
+const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
+const dayRefresh = () => setTimeout(() => dayBar.value && dayBar.value.refresh(true), 800);
+function onShiftOpened() {
+  const resume = shiftOpen.value && shiftOpen.value.resumePay;
+  shiftOpen.value = null;
+  dayRefresh();
+  if (resume && pos.cart.length) payModal.value = true;
+}
+function onShiftClosed(id) {
+  shiftClose.value = null;
+  dayRefresh();
+  if (owner.value) shiftSummary.value = id;
+}
 const scanner = useScanner();
 const off = useOffline();
 const toFix = (p) => num(p.SellingPrice) <= 0 && !(p.ProductType === 'Service' || p.ProductType === 'Prestation');
@@ -387,6 +408,7 @@ function onPaid(r) {
   pos.resetCart();
   if (wasCounter) pos.load(true).catch(() => {});
   lastSale.value = r;
+  dayRefresh();
 }
 
 async function onProductSaved() {

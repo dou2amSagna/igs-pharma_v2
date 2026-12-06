@@ -87,17 +87,15 @@ import { useSession } from '../../stores/session.js';
 import { useUi } from '../../stores/ui.js';
 import { useOffline } from '../../stores/offline.js';
 import { api } from '../../api.js';
-import { useRouter } from 'vue-router';
 import { money, num, r2, yes, CASH_MODE } from '../../utils/format.js';
 
 const AVOIR = 'Avoir client';
 const CREDIT = 'Crédit client';
-const emit = defineEmits(['close', 'paid']);
+const emit = defineEmits(['close', 'paid', 'open-shift']);
 const pos = usePos();
 const session = useSession();
 const ui = useUi();
 const off = useOffline();
-const router = useRouter();
 const s = computed(() => session.settings);
 const m = (v) => money(v, s.value);
 const t = computed(() => pos.totals);
@@ -164,7 +162,8 @@ async function confirm() {
   if (!pos.openShift && off.online) {
     const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
       buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir ma caisse', value: 'open', cls: 'primary' }] });
-    if (go === 'open') { emit('close'); router.push({ path: '/shifts', query: { open: '1' } }); }
+    // ouverture sur place : la page de vente rouvre l'encaissement une fois la caisse ouverte
+    if (go === 'open') emit('open-shift');
     return;
   }
   busy.value = true;

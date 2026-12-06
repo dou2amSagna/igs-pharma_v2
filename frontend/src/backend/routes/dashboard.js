@@ -54,3 +54,30 @@ route('GET', '/dashboard', async ({ query }) => {
     from, to
   };
 });
+
+// Activité du jour pour la page de vente : indicateurs, comparaison avec la veille, paiements, dernières ventes.
+// Réservé aux profils qui voient le chiffre d'affaires (le serveur exige finance:read ou cash:validate).
+// Le jour est celui du serveur : un poste réglé sur un autre fuseau horaire ne décale pas les chiffres.
+route('GET', '/dashboard/today', async () => {
+  const [o, recent] = await Promise.all([
+    java.get('/dashboard/overview'),
+    safe(java.get('/sales', { kind: 'SALE', size: 15, from: new Date(Date.now() - 30 * 3600 * 1000).toISOString() }), { content: [] })
+  ]);
+  const d = String(o.date || today()).slice(0, 10);
+  const k = o.today || {};
+  const prev = (o.comparisons || []).find((c) => c.label === 'Veille') || null;
+  const pct = prev && prev.revenueChangePct !== null && prev.revenueChangePct !== undefined && Number.isFinite(Number(prev.revenueChangePct)) ? Number(prev.revenueChangePct) : null;
+  return {
+    date: d,
+    kpis: {
+      sales: k.revenue || 0, orders: k.sales || 0, avgBill: k.averageBasket || 0, grossMargin: k.grossMargin || 0, discounts: k.discounts || 0,
+      insurerPart: k.payerAmount || 0, itemsSold: k.itemsSold || 0, voids: k.voided || 0, creditGranted: k.creditGranted || 0
+    },
+    yesterday: prev ? { sales: prev.kpis.revenue, orders: prev.kpis.sales, avgBill: prev.kpis.averageBasket, changePct: pct } : null,
+    payments: Object.entries(o.paymentMethods || {}).map(([mode, v]) => ({ label: PAY_FROM_JAVA[mode] || mode, value: Number(v) || 0 })).sort((a, b) => b.value - a.value),
+    recent: (recent.content || []).filter((s) => s.status !== 'HELD').map((s) => saleFromJava(s, knownProducts()).bill)
+      .filter((b) => String(b.DateTime).slice(0, 10) >= d).slice(0, 8)
+      .map((b) => ({ BillID: b.BillID, BillNo: b.BillNo, DateTime: b.DateTime, GrandTotal: b.GrandTotal, Status: b.Status, CustomerName: b.CustomerName, Cashier: b.Cashier, PaymentMode: b.PaymentMode })),
+    refreshedAt: new Date().toISOString()
+  };
+});

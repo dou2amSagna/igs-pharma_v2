@@ -203,8 +203,10 @@ public class CustomerOrderService {
 
     private OrderResponse refreshAndMap(CustomerOrder o) {
         List<LineStatus> lines = o.getLines().stream().map(l -> {
-            int boxes = stock.productStock(l.productId()).boxes();
-            return new LineStatus(l.productId(), l.name(), l.quantity(), l.unitPrice(), boxes, boxes >= l.quantity());
+            // ligne sans article (commande reprise d'un ancien logiciel, libellé seul) : jamais disponible d'office
+            int boxes = l.productId() == null ? 0 : stock.productStock(l.productId()).boxes();
+            return new LineStatus(l.productId(), l.name(), l.quantity(), l.unitPrice(), boxes,
+                    l.productId() != null && boxes >= l.quantity());
         }).toList();
         if (o.getStatus() == CustomerOrder.Status.PENDING && !lines.isEmpty() && lines.stream().allMatch(LineStatus::available)) {
             o.setStatus(CustomerOrder.Status.AVAILABLE);

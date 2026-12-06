@@ -1496,6 +1496,40 @@ public class PilltrackMigrationService {
         return k.startsWith("DISPONIBLE") || k.startsWith("RECU") ? "AVAILABLE" : "PENDING";
     }
 
+    private static final Pattern ORDER_ITEM = Pattern.compile("^(.*\\S)\\s+(\\S+)\\s+×\\s*(\\d+)$");
+
+    /**
+     * Lignes d'une commande client (même forme que CustomerOrder.Line) depuis le libellé PillTrack
+     * « Médicament Dosage × quantité » (plusieurs séparés par « , » ou « ; »). Article reconnu : relié à sa fiche ;
+     * sinon une seule ligne libellé, sans article.
+     */
+    private List<Map<String, Object>> customerOrderLines(Run run, String products, long estimate) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String item : Optional.ofNullable(products).orElse("").split("\\s*[;,]\\s*(?=[^×]*×)")) {
+            Matcher m = ORDER_ITEM.matcher(item.trim());
+            Product p = m.matches() ? product(run, m.group(1), m.group(2)) : null;
+            if (p == null) {
+                out.clear();
+                break;
+            }
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("productId", p.getId());
+            line.put("name", p.getName());
+            line.put("quantity", Math.max(1, Integer.parseInt(m.group(3))));
+            line.put("unitPrice", p.getSalePriceBox());
+            out.add(line);
+        }
+        if (out.isEmpty()) {
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("productId", null);
+            line.put("name", cut(Optional.ofNullable(products).orElse("Commande PillTrack"), 250));
+            line.put("quantity", 1);
+            line.put("unitPrice", estimate);
+            out.add(line);
+        }
+        return out;
+    }
+
     private void customerOrders(Run run) {
         for (Map<String, String> o : run.in.rows("commandes-clients.csv")) {
             String number = o.get("Numéro");
@@ -1526,12 +1560,7 @@ public class PilltrackMigrationService {
             String status = customerOrderStatus(o.get("Statut"));
             Instant at = Optional.ofNullable(PilltrackArchive.instant(o.get("Date"), run.zone)).orElse(Instant.now());
             Instant notified = PilltrackArchive.instant(o.get("Client prévenu le"), run.zone);
-            Map<String, Object> line = new LinkedHashMap<>(); // même forme que CustomerOrder.Line
-            line.put("productId", null);
-            line.put("name", Optional.ofNullable(o.get("Produits")).orElse("Commande PillTrack"));
-            line.put("quantity", 1);
-            line.put("unitPrice", estimate);
-            String lines = json(List.of(line));
+            String lines = json(customerOrderLines(run, o.get("Produits"), estimate));
             jdbc.update("""
                     insert into customer_orders (id, tenant_id, number, customer_id, customer_name, phone, lines, total, deposit, status,
                                                  sale_id, notified_at, notes, cancel_reason, created_at, created_by, updated_at, legacy_ref)

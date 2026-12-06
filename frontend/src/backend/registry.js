@@ -38,15 +38,18 @@ export function declaredRoutes() {
 export function resolve(method, url) {
   const [path, search = ''] = url.split('?');
   const query = Object.fromEntries(new URLSearchParams(search));
+  // la route la plus précise l'emporte (le moins de paramètres), quel que soit l'ordre de déclaration :
+  // « /purchases/invoices » ne doit pas être prise pour « /purchases/:id » avec id = invoices
+  let best = null;
   for (const r of ROUTES) {
-    if (r.method !== method) continue;
+    if (r.method !== method || (best && r.keys.length >= best.r.keys.length)) continue;
     const m = path.match(r.rx);
-    if (!m) continue;
-    const params = {};
-    r.keys.forEach((k, i) => { params[k] = realId(decodeURIComponent(m[i + 1])); });
-    return { handler: r.handler, params, query, path };
+    if (m) best = { r, m };
   }
-  return null;
+  if (!best) return null;
+  const params = {};
+  best.r.keys.forEach((k, i) => { params[k] = realId(decodeURIComponent(best.m[i + 1])); });
+  return { handler: best.r.handler, params, query, path };
 }
 
 export async function dispatch(method, url, body) {
