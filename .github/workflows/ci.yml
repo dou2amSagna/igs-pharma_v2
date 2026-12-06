@@ -136,9 +136,21 @@ jobs:
           curl -fsS -X POST http://localhost:8095/api/v1/auth/login -H 'Content-Type: application/json' \
             -d '{"tenantCode":"PH-DEMO","username":"titulaire","password":"demo1234"}' | grep -q accessToken
 
+      - name: Sauvegarde de la base (dump chiffré, déchiffré puis restauré dans une base de contrôle)
+        run: |
+          set -e
+          docker compose exec -T backup sh -ec '
+            age-keygen -o /tmp/cle.txt 2>/dev/null
+            BACKUP_AGE_RECIPIENT=$(age-keygen -y /tmp/cle.txt) igs-backup --force
+            age -d -i /tmp/cle.txt -o /tmp/controle.dump "$(ls -1t /backups/*.dump.age | head -1)"
+            createdb igs_restore_ci
+            pg_restore -d igs_restore_ci /tmp/controle.dump
+            test "$(psql -tAd igs_restore_ci -c "select count(*) from sales")" -gt 0
+            dropdb igs_restore_ci'
+
       - name: Journaux
         if: failure()
-        run: docker compose logs --no-color --tail=400 api web
+        run: docker compose logs --no-color --tail=400 api web backup
 
       - name: Arrêt
         if: always()

@@ -31,6 +31,7 @@ class PilltrackMigrationIT extends IntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired com.igspharma.pos.SaleService sales;
     @Autowired com.igspharma.catalog.CatalogService catalog;
+    @Autowired com.igspharma.pos.CustomerOrderService customerOrders;
 
     private Tenant tenant;
 
@@ -179,6 +180,7 @@ class PilltrackMigrationIT extends IntegrationTest {
         f.put("commandes-clients.csv", """
                 "Numéro";"Date";"Client";"Téléphone";"Produits";"Estimation";"Acompte";"Statut";"Client prévenu le";"Dispensation";"Annulation"
                 "CC-2026-000001";"21/11/2026 14:10";"Client Un";"770000000";"TESTOL 500MG CP B/20 4 × 2";"3000";"3000";"Annulée";"";"";"Rupture fournisseur"
+                "CC-2026-000002";"22/11/2026 09:00";"Client Un";"770000000";"ARTICLE INCONNU 5 × 1";"2000";"0";"En attente";"";"";""
                 """);
         f.put("comptes-clients.csv", """
                 "Date";"Client";"Mouvement";"Montant";"Moyen";"Opérateur";"Dispensation, avoir ou commande";"Note";"Par"
@@ -241,7 +243,7 @@ class PilltrackMigrationIT extends IntegrationTest {
         assertThat(applied.result()).containsEntry("commandesFournisseurs", 2L).containsEntry("livraisonsBL", 1L)
                 .containsEntry("inventairesValides", 2L).containsEntry("inventairesAnnulesOuNonTermines", 1L)
                 .containsEntry("comptagesInventaire", 2L).containsEntry("ordonnancier", 1L).containsEntry("ordonnancesRattacheesAuxVentes", 2L)
-                .containsEntry("commandesClients", 1L).containsEntry("mouvementsComptesClients", 3L).containsEntry("paiementsFournisseurs", 1L);
+                .containsEntry("commandesClients", 2L).containsEntry("mouvementsComptesClients", 3L).containsEntry("paiementsFournisseurs", 1L);
         assertThat(count("select count(*) from purchase_orders where legacy_ref like 'pilltrack:%' and status = 'RECEIVED'")).isEqualTo(1);
         assertThat(count("select count(*) from purchase_orders where number = 'PT-CMD-2026-000002' and status = 'CANCELLED'")).isEqualTo(1);
         assertThat(count("""
@@ -263,6 +265,18 @@ class PilltrackMigrationIT extends IntegrationTest {
         assertThat(count("select count(*) from sales where number = 'PT-VT-2026-000001' and rx_required and prescriber = 'Dr Test'")).isEqualTo(1);
         assertThat(count("select last_value from document_sequences where doc_type = 'ORD' and year = 2026")).as("numéros du registre continués").isEqualTo(2);
         assertThat(count("select count(*) from customer_orders where number = 'PT-CC-2026-000001' and status = 'CANCELLED' and deposit = 3000")).isEqualTo(1);
+        assertThat(count("""
+                select count(*) from customer_orders o join products p on p.id = (o.lines -> 0 ->> 'productId')::uuid
+                where o.number = 'PT-CC-2026-000001' and p.internal_code = 'TESTOL4' and (o.lines -> 0 ->> 'quantity')::int = 2
+                """)).as("article de la commande client reconnu dans le libellé PillTrack").isEqualTo(1);
+        // libellé non reconnu : ligne sans article, la liste des commandes s'affiche quand même
+        assertThat(in(() -> customerOrders.list(false))).anySatisfy(o -> {
+            assertThat(o.number()).isEqualTo("PT-CC-2026-000002");
+            assertThat(o.lines()).singleElement().satisfies(l -> {
+                assertThat(l.productId()).isNull();
+                assertThat(l.available()).isFalse();
+            });
+        });
         assertThat(count("select count(*) from customers where name = 'Client Un'")).isEqualTo(1);
         assertThat(count("""
                 select sum(case when m.type in ('CHARGE', 'ADJUSTMENT') then m.amount else -m.amount end)
@@ -308,7 +322,7 @@ class PilltrackMigrationIT extends IntegrationTest {
                 .containsEntry("lotsAlignes", 1L).doesNotContainKey("articlesCrees")
                 .containsEntry("articlesModifiesDansIgsConserves", 1L).containsEntry("commandesDejaReprises", 2L)
                 .containsEntry("inventairesDejaRepris", 3L).containsEntry("ordonnancierDejaRepris", 1L)
-                .containsEntry("commandesClientsDejaReprises", 1L).containsEntry("mouvementsComptesClientsDejaRepris", 3L)
+                .containsEntry("commandesClientsDejaReprises", 2L).containsEntry("mouvementsComptesClientsDejaRepris", 3L)
                 .containsEntry("paiementsFournisseursDejaRepris", 1L).containsEntry("clientsExistants", 1L);
         assertThat(count("select count(*) from products where internal_code = 'SERINGT' and sale_price_box = 10000 and units_per_box = 100 and not unit_setup_required"))
                 .as("fiche revue dans IGS conservée au rejeu").isEqualTo(1);

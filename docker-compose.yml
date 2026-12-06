@@ -13,6 +13,7 @@
 #   s3       http://localhost:8333  (stockage compatible S3 : SeaweedFS)
 #   mailpit  http://localhost:8026  (boîte mail de test)
 #   web      http://localhost:8095  (front Vue compilé, nginx : relaie /api vers l'API)
+#   backup   sauvegarde de la base (volume backups ; chiffrée et copiée sur Google Drive en production)
 # =====================================================================
 name: igs-pharma
 
@@ -40,6 +41,41 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  backup:
+    # Sauvegarde de la base (deploy/backup, voir son README) : dump tous les BACKUP_EVERY_DAYS jours et à chaque
+    # déploiement, chiffré avec la clé publique age BACKUP_AGE_RECIPIENT et copié sur Google Drive si GDRIVE_TOKEN
+    # est renseigné (production) ; sinon copie dans le volume seulement (développement, CI, staging).
+    build:
+      context: ./deploy/backup
+    image: igs-pharma-backup:16
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${DB_NAME:-igs_pharma}
+      PGUSER: ${POSTGRES_SUPERUSER:-postgres}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
+      BACKUP_ENV_NAME: ${BACKUP_ENV_NAME:-local}
+      BACKUP_EVERY_DAYS: ${BACKUP_EVERY_DAYS:-2}
+      BACKUP_CRON: ${BACKUP_CRON:-30 2 * * *}
+      BACKUP_KEEP_LOCAL: ${BACKUP_KEEP_LOCAL:-7}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+      BACKUP_DRIVE_FOLDER: ${BACKUP_DRIVE_FOLDER:-IGS-Pharma-sauvegardes}
+      BACKUP_DRIVE_RETENTION_DAYS: ${BACKUP_DRIVE_RETENTION_DAYS:-90}
+      # jeton rclone de Google Drive (base64), saisi dans Coolify, jamais dans le dépôt
+      GDRIVE_TOKEN: ${GDRIVE_TOKEN:-}
+      TZ: UTC
+    volumes:
+      - backups:/backups
+    healthcheck:
+      test: ["CMD", "igs-backup-health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
 
   s3:
     # Stockage compatible S3 (SeaweedFS, Apache 2.0). Clés définies dans deploy/seaweedfs/s3.json,
@@ -140,3 +176,4 @@ services:
 volumes:
   pgdata:
   s3data:
+  backups:
