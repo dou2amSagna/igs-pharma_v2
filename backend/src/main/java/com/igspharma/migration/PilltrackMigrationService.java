@@ -412,17 +412,20 @@ public class PilltrackMigrationService {
             if (r.get("Catégorie") != null && NUMERIC.matcher(r.get("Catégorie")).matches()) {
                 run.grouped("Catégorie PillTrack exportée sous forme de code numérique : non reprise");
             }
+            // décision du titulaire (06/12/2026) : les taux de TVA de PillTrack sont conservés tels quels
             BigDecimal vat = Optional.ofNullable(decimal(r.get("TVA %"))).orElse(BigDecimal.ZERO);
-            if (vat.signum() != 0 && vat.compareTo(BigDecimal.valueOf(18)) != 0) {
-                run.grouped("Taux de TVA PillTrack non standard (" + vat.stripTrailingZeros().toPlainString()
-                        + " %) remplacé par 0 % (médicament exonéré) : à confirmer avec le comptable");
+            if (vat.signum() < 0 || vat.compareTo(BigDecimal.valueOf(100)) > 0) {
+                run.anomaly("Taux de TVA PillTrack invalide (" + vat + " %) remplacé par 0 % : « " + name + " »");
                 vat = BigDecimal.ZERO;
+            } else if (vat.signum() != 0 && vat.compareTo(BigDecimal.valueOf(18)) != 0) {
+                run.grouped("Taux de TVA PillTrack de " + vat.stripTrailingZeros().toPlainString() + " % conservé tel quel");
             }
             long purchase = Math.max(0, money(r.get("Prix d’achat")));
             long sale = Math.max(0, money(r.get("Prix public")));
             int upb = integer(r.get("Unités par boîte"));
             long unitPrice = money(r.get("Prix à l’unité"));
             Integer fix = code == null ? null : run.opt.unitFixes().get(code.toUpperCase(Locale.ROOT));
+            String unitSetup = null;
             if (fix != null) {
                 // boîte achetée entière mais vendue à l'unité au « prix public » PillTrack : détail activé
                 upb = fix;
@@ -432,8 +435,12 @@ public class PilltrackMigrationService {
             } else if (sale == 0) {
                 run.anomaly("Prix public absent : « " + name + " »");
             } else if (purchase >= 5 * sale) {
-                run.anomaly("Prix d'achat " + purchase + " pour un prix public " + sale + " : « " + name + " » (code " + code
-                        + ") semble vendu à l'unité d'une boîte ; si oui, relancer avec unitFixes=" + code + ":N (N unités par boîte)");
+                // stock repris en boîtes ; l'article est bloqué à la vente tant que le conditionnement n'est pas réglé
+                unitSetup = "Prix d'achat de la boîte " + purchase + " pour un prix public de " + sale
+                        + " : vérifier le nombre d'unités par boîte (et le prix à l'unité) avant de le vendre";
+                run.anomaly("Conditionnement à configurer avant la vente : « " + name + " » (code " + code + ", achat " + purchase
+                        + ", prix public " + sale + ") ; stock repris en boîtes");
+                run.count("articlesAConfigurerAvantVente", 1);
             } else if (purchase > sale) {
                 run.anomaly("Prix d'achat " + purchase + " > prix public " + sale + " : « " + name + " »");
             }
@@ -441,9 +448,9 @@ public class PilltrackMigrationService {
             int min = Math.max(0, integer(r.get("Seuil minimum")));
             int max = Math.max(0, integer(r.get("Stock maximum")));
             if (max == 0 && min > 0) {
-                // PillTrack laisse souvent le stock maximum vide ; IGS exige max ≥ min
-                run.grouped("Stock maximum absent dans PillTrack : fixé au double du seuil minimum (à ajuster)");
-                max = min * 2;
+                // PillTrack laisse souvent le stock maximum vide ; IGS exige max ≥ min (décision : 5 × le minimum)
+                run.grouped("Stock maximum absent dans PillTrack : fixé à 5 fois le seuil minimum");
+                max = min * 5;
             } else if (min > max) {
                 int t = min;
                 min = max;
@@ -490,6 +497,13 @@ public class PilltrackMigrationService {
             p.setLegacyRef(legacy);
             if (!yes(Optional.ofNullable(r.get("Actif")).orElse("oui"))) {
                 p.setStatus(ProductStatus.INACTIVE);
+            }
+            if (unitSetup != null && (creation || p.isUnitSetupRequired())) {
+                p.setUnitSetupRequired(true); // un article déjà revu par la pharmacie (rejeu) n'est pas rebloqué
+                p.setUnitSetupNote(cut(unitSetup, 300));
+            } else if (fix != null) {
+                p.setUnitSetupRequired(false);
+                p.setUnitSetupNote(null);
             }
             products.save(p);
             byLegacy.put(legacy, p.getId());

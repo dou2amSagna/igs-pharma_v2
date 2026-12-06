@@ -106,7 +106,9 @@ public final class CatalogDtos {
                                   int reorderMax, boolean trackStock, ProductStatus status,
                                   Map<String, Object> attributes, List<BarcodeDto> barcodes, UUID globalProductId,
                                   int completeness, List<String> missingFields, UUID imageMediaId,
-                                  StockSummary stock, Instant updatedAt, UUID mergedIntoId, String productFamily) {
+                                  StockSummary stock, Instant updatedAt, UUID mergedIntoId, String productFamily,
+                                  @Schema(description = "Conditionnement à vérifier : vente refusée tant que la fiche n'est pas enregistrée")
+                                  boolean unitSetupRequired, String unitSetupNote) {
     }
 
     public record PriceHistoryResponse(long purchasePriceBox, long salePriceBox, Long retailPrice, Instant changedAt,

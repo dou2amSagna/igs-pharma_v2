@@ -186,6 +186,14 @@ public class CatalogService {
                     "retailPrice", List.of(String.valueOf(oldRetail), String.valueOf(p.getRetailPrice()))));
         }
         updateCompleteness(p);
+        if (p.isUnitSetupRequired()) {
+            // fiche revue et enregistrée : le conditionnement est considéré comme vérifié, l'article redevient vendable
+            p.setUnitSetupRequired(false);
+            p.setUnitSetupNote(null);
+            products.save(p);
+            audit.record("PRODUCT_UNIT_SETUP_DONE", "Product", p.getId(), Map.of("name", p.getName(),
+                    "unitsPerBox", p.getUnitsPerBox(), "retail", p.isRetailEnabled()));
+        }
         audit.record("PRODUCT_UPDATED", "Product", p.getId(), Map.of("name", p.getName()));
         return toResponse(p);
     }
@@ -417,7 +425,8 @@ public class CatalogService {
                     p.getStatus(), p.getAttributes(),
                     codes.stream().map(c -> new BarcodeDto(c.getCodeType(), c.getCode())).toList(),
                     p.getGlobalProductId(), comp.score(), comp.missing(), p.getImageMediaId(),
-                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId(), p.getProductFamily()));
+                    summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId(), p.getProductFamily(),
+                    p.isUnitSetupRequired(), p.getUnitSetupNote()));
         }
         return out;
     }

@@ -64,7 +64,14 @@ const st = (await call('GET', `/api/v1/dashboard/stats?from=${new Date(Date.now(
 check('Statistiques : période précédente et carte jour × heure', st?.heatmap?.cells?.length === 7 && st?.deltas?.length === 10 && !!st?.previousFrom);
 
 // ------------------------------------------------------------------ lots bloqués
-const level = (await call('GET', '/api/v1/stock/levels?size=50', { token: t })).json?.content ?? [];
+// articles en stock (la démo de la CI est réduite : on cherche d'abord un article connu, puis page par page)
+let level = ((await call('GET', '/api/v1/stock/levels?size=50&q=' + encodeURIComponent('doliprane'), { token: t })).json?.content ?? [])
+  .filter((l) => l.boxes > 0);
+for (let page = 0; !level.length && page < 10; page++) {
+  const r = (await call('GET', `/api/v1/stock/levels?size=200&page=${page}`, { token: t })).json;
+  level = (r?.content ?? []).filter((l) => l.boxes > 0);
+  if (!r || page + 1 >= (r.totalPages ?? 0)) break;
+}
 let lot = null;
 for (const l of level) {
   const p = (await call('GET', `/api/v1/stock/products/${l.productId}`, { token: t })).json;

@@ -123,6 +123,11 @@ public class SaleService {
                 if (p.getStatus() != ProductStatus.ACTIVE) {
                     throw new ApiException(ErrorCode.PRODUCT_INACTIVE, "Article inactif : " + p.getName());
                 }
+                if (p.isUnitSetupRequired()) {
+                    // conditionnement douteux à la reprise : vendre fausserait le stock et la marge
+                    throw new ApiException(ErrorCode.PRODUCT_UNIT_SETUP_REQUIRED, "« " + p.getName()
+                            + " » : indiquez le nombre d'unités par boîte sur la fiche article (puis enregistrez) avant de le vendre");
+                }
                 prods.put(p.getId(), p);
                 l.setProductId(p.getId());
                 l.setLabel(r.mode() == SaleMode.UNIT && p.getRetailUnitLabel() != null

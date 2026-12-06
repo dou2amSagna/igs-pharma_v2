@@ -68,6 +68,8 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
     DrugSchedule: p.drugSchedule || 'NONE',
     Reimbursable: yn(p.socialList !== false),
     SocialList: yn(p.socialList),
+    // conditionnement à vérifier (reprise) : invendable tant que la fiche n'est pas revue et enregistrée
+    UnitSetupRequired: yn(p.unitSetupRequired), UnitSetupNote: p.unitSetupNote || '',
     UnitsPerBox: upb > 1 ? upb : 0,
     UnitName: p.retailEnabled ? (p.retailUnitLabel || 'unité') : '',
     UnitPrice: p.retailEnabled ? n(p.retailPrice) : 0,
