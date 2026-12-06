@@ -86,6 +86,8 @@
         <div class="field"><label>Mois de début de l'exercice comptable</label><input v-model="s.FiscalYearStartMonth" type="number" min="1" max="12"><div class="fHint">Sert au résultat de l'exercice et à la TVA (janvier par défaut).</div></div>
         <div class="fHint">Les photos et pièces jointes sont stockées sur le serveur (dossier backend/data/uploads).</div>
       </div></div>
+
+      <ReadingTypesCard />
     </div>
 
     <ArchivePanel style="margin-top:16px" />
@@ -101,6 +103,7 @@ import { ref, onMounted, h } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import ArchivePanel from '../components/ArchivePanel.vue';
+import ReadingTypesCard from '../components/ReadingTypesCard.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';

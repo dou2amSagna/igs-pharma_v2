@@ -52,71 +52,25 @@
     </template>
   </DataTable>
 
-  <!-- Ouverture : fond compté coupure par coupure, avec confirmation -->
-  <AppModal v-if="opening" title="Ouvrir ma caisse" icon="clock" @close="opening = null">
-    <p class="fHint" style="margin-top:0">Comptez le fond de caisse billet par billet, pièce par pièce.<template v-if="opening.drawer"> Il est resté <b>{{ m(opening.drawer.amount) }}</b> dans votre tiroir à la dernière clôture : le fond compté y sera comparé.</template></p>
-    <DenomGrid v-model="opening.d" :m="m" />
-    <div class="tRow grand" style="margin-top:10px"><span class="tl">Fond compté</span><span>{{ m(denomTotal(opening.d)) }}</span></div>
-    <p class="fHint words">{{ words(denomTotal(opening.d)) }}</p>
-    <div class="field"><label>Notes</label><input v-model="opening.notes" type="text"></div>
-    <template #footer><button class="btn primary" @click="doOpen"><AppIcon name="check" :size="15" />Ouvrir</button></template>
-  </AppModal>
-
-  <!-- Clôture à l'aveugle : le caissier compte sans voir l'attendu ; Wave, OM, carte préremplis -->
-  <AppModal v-if="closing" :title="'Clôturer ' + closing.shift.ShiftID" icon="clock" size="lg" @close="closing = null">
-    <p class="fHint" style="margin-top:0">Comptez votre tiroir coupure par coupure. {{ owner ? '' : 'Vous ne voyez pas l\'écart : le propriétaire, si.' }}</p>
-    <DenomGrid v-model="closing.d" :m="m" />
-    <div class="tRow grand" style="margin-top:10px"><span class="tl">Espèces comptées</span><span>{{ m(denomTotal(closing.d)) }}</span></div>
-    <p class="fHint words">{{ words(denomTotal(closing.d)) }}</p>
-    <div v-if="Object.keys(closing.electronic).length" class="fGrid" style="margin-top:10px">
-      <div v-for="(v, k) in closing.electronic" :key="k" class="field"><label>{{ k }} (prérempli avec les paiements)</label><input v-model.number="closing.electronic[k]" type="number" step="any"></div>
-    </div>
-    <template v-if="owner && closing.summary.expectedCash !== undefined">
-      <div class="sumChips" style="margin-top:12px">
-        <div class="sumChip">Factures<b>{{ closing.summary.billCount }}</b></div>
-        <div class="sumChip">Ventes<b>{{ m(closing.summary.totalSales) }}</b></div>
-        <div class="sumChip">Attendu<b>{{ m(closing.summary.expectedCash) }}</b></div>
-        <div class="sumChip">Écart<b :style="{ color: diff < 0 ? 'var(--danger)' : 'var(--price)' }">{{ m(diff) }}</b></div>
-      </div>
-    </template>
-    <div class="field"><label>Notes</label><input v-model="closing.notes" type="text"></div>
-    <template #footer><button class="btn primary" @click="doClose"><AppIcon name="check" :size="15" />Clôturer</button></template>
-  </AppModal>
-
-  <AppModal v-if="summary" :title="'Résumé - ' + summary.id" icon="clock" @close="summary = null">
-    <div v-for="(x, i) in summary.rows" :key="i" class="tRow"><span class="tl">{{ x[0] }}</span><b>{{ x[1] }}</b></div>
-    <template #footer><button class="btn primary" @click="printShiftSummary(summary.id, summary.user, summary.rows, session.settings, { sign: summary.closed })"><AppIcon name="print" :size="15" />{{ summary.closed ? 'Imprimer le ticket de clôture' : 'Imprimer' }}</button></template>
-  </AppModal>
+  <ShiftOpenModal v-if="opening" @close="opening = false" @opened="onOpened" />
+  <ShiftCloseModal v-if="closing" :shift="closing" @close="closing = null" @closed="onClosed" />
+  <ShiftSummaryModal v-if="summaryId" :id="summaryId" @close="summaryId = null" />
 </template>
 
 <script setup>
-import { ref, computed, onMounted, h } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
-import AppModal from '../components/AppModal.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
+import ShiftOpenModal from '../components/shifts/ShiftOpenModal.vue';
+import ShiftCloseModal from '../components/shifts/ShiftCloseModal.vue';
+import ShiftSummaryModal from '../components/shifts/ShiftSummaryModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { money, num, r2, fmtDate } from '../utils/format.js';
-import { printShiftSummary, numberToWords } from '../utils/print.js';
-
-const DENOMS = [10000, 5000, 2000, 1000, 500, 250, 200, 100, 50, 25, 10, 5];
-const denomTotal = (d) => DENOMS.reduce((a, k) => a + k * num(d[k]), 0);
-// grille de comptage : billets et pièces FCFA
-const DenomGrid = {
-  props: { modelValue: Object, m: Function },
-  emits: ['update:modelValue'],
-  setup(props, { emit }) {
-    return () => h('div', { class: 'denoms' }, DENOMS.map((k) => h('label', { class: 'denom' }, [
-      h('span', props.m(k)),
-      h('input', { type: 'number', min: 0, step: 1, value: props.modelValue[k] || '', placeholder: '0', onInput: (e) => emit('update:modelValue', { ...props.modelValue, [k]: e.target.value === '' ? '' : Math.max(0, Math.floor(Number(e.target.value))) }) }),
-      h('small', props.m(k * num(props.modelValue[k])))
-    ])));
-  }
-};
+import { money, num, fmtDate } from '../utils/format.js';
 
 const session = useSession();
 const pos = usePos();
@@ -124,15 +78,13 @@ const ui = useUi();
 const m = (v) => money(v, session.settings);
 const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
 const rows = ref(null);
-const closing = ref(null);
-const opening = ref(null);
-const summary = ref(null);
+const closing = ref(null); // session à clôturer, figée au clic
+const opening = ref(false);
+const summaryId = ref(null);
 const drawers = ref(null);
 const keepInDrawer = computed(() => String(session.settings.KeepCashInDrawer || '').toUpperCase() === 'YES');
-const words = (v) => (num(v) > 0 ? numberToWords(v) + ' francs CFA' : '');
 const corrText = (row) => { try { return JSON.parse(row.Corrections).map((c) => `${c.kind === 'count' ? 'Comptage' : 'Fond'} ${m(c.from)} → ${m(c.to)} par ${c.by} : ${c.reason}`).join('\n'); } catch (e) { return ''; } };
 const shift = computed(() => pos.openShift);
-const diff = computed(() => (closing.value && closing.value.summary.expectedCash !== undefined ? r2(denomTotal(closing.value.d) - closing.value.summary.expectedCash) : 0));
 const cols = computed(() => [
   { key: 'ShiftID', label: 'Session' }, { key: 'Username', label: 'Utilisateur' }, { key: 'OpeningTime', label: 'Ouverture', format: fmtDate },
   { key: 'ClosingTime', label: 'Clôture', format: fmtDate }, { key: 'OpeningCash', label: 'Fond', num: true, format: (v) => m(v) },
@@ -152,20 +104,8 @@ async function load() {
     if (!session.has('pos')) pos.openShift = r.rows.find((s) => s.Status === 'Open' && s.Username === session.user.username) || null;
   }
 }
-async function openShift() {
-  const x = keepInDrawer.value ? await api.get('/shifts/my-drawer').catch(() => null) : null;
-  opening.value = { d: {}, notes: '', drawer: x && x.drawer };
-}
-async function doOpen() {
-  const total = denomTotal(opening.value.d);
-  if (!(await ui.confirm('Ouvrir la caisse', `Fond de caisse compté : <b>${m(total)}</b><br><i>${words(total)}</i>. Confirmer ?`, 'Ouvrir'))) return;
-  const r = await ui.run('Ouverture...', () => api.post('/shifts/open', { denominations: opening.value.d, notes: opening.value.notes }));
-  if (r) {
-    opening.value = null; pos.openShift = r.shift;
-    ui.toast('Caisse ' + r.shift.ShiftID + ' ouverte.' + (r.openingGap ? ` Écart avec la dernière clôture : ${m(r.openingGap)}.` : ''));
-    load();
-  }
-}
+function openShift() { opening.value = true; }
+function onOpened() { opening.value = false; load(); }
 const MOVE_LABEL = { 'Retrait coffre': 'Retrait vers le coffre', Dépense: 'Dépense payée en espèces (Fonctionnement)', Apport: 'Apport de monnaie (pris dans le coffre)' };
 async function cashMove(type) {
   const f = await ui.form({
@@ -176,34 +116,8 @@ async function cashMove(type) {
   const ok = await ui.run('Enregistrement...', async () => { await api.post('/shifts/cash-movement', { type, amount: num(f.amount), reason: f.reason, notes: f.notes }); return true; });
   if (ok) ui.toast('Mouvement enregistré.');
 }
-async function openClose() {
-  const r = await ui.run('Préparation...', () => api.get('/shifts/' + encodeURIComponent(shift.value.ShiftID) + '/summary'));
-  if (r) closing.value = { ...r, d: {}, notes: '', electronic: { ...(r.summary.electronic || {}) } };
-}
-async function doClose() {
-  const total = denomTotal(closing.value.d);
-  if (!(await ui.confirm('Clôturer', `Espèces comptées : <b>${m(total)}</b><br><i>${words(total)}</i>.<br>${keepInDrawer.value ? 'Les espèces restent dans le tiroir.' : 'Le compté moins le fond d\'ouverture part au coffre.'} La clôture est définitive.`, 'Clôturer'))) return;
-  const id = closing.value.shift.ShiftID;
-  const r = await ui.run('Clôture...', () => api.post('/shifts/' + encodeURIComponent(id) + '/close', { denominations: closing.value.d, electronic: closing.value.electronic, notes: closing.value.notes }));
-  if (r) { closing.value = null; pos.openShift = null; ui.toast(r.blind ? 'Caisse clôturée : ' + m(r.counted) + ' comptés.' : `Caisse clôturée : écart ${m(r.difference)}.`); await load(); await notifyClose(id); if (owner.value) showSummary(id); }
-}
-/** Projet IGS : prévenir le propriétaire dès la clôture (WhatsApp ou SMS, numéro dans Paramètres). */
-async function notifyClose(id) {
-  const phone = String(session.settings.CloseNotifyPhone || '').replace(/[^\d]/g, '');
-  if (!phone) return;
-  let x;
-  try { x = await api.get('/shifts/' + encodeURIComponent(id) + '/summary'); } catch (e) { return; }
-  const sh = x.shift, sm = x.summary;
-  const lines = [`${session.settings.BusinessName} · clôture de caisse ${sh.ShiftID}`, `Caissier : ${sh.Username}`, `${fmtDate(sh.OpeningTime)} → ${fmtDate(sh.ClosingTime)}`, `Factures : ${sm.billCount}`];
-  if (!sm.blind) { (sm.byMode || []).forEach((b) => lines.push(`${b.mode} : ${m(b.total)}`)); lines.push(`Total ventes : ${m(sm.totalSales)}`, `Espèces attendues : ${m(sm.expectedCash)}`); }
-  lines.push(`Espèces comptées : ${m(sh.ActualCash)}`);
-  if (!sm.blind) lines.push(`Écart : ${m(sh.Difference)}`);
-  const text = encodeURIComponent(lines.join('\n'));
-  const ch = await ui.ask({ title: 'Prévenir le propriétaire', icon: 'whatsapp', message: 'Envoyer le résumé de la clôture au ' + session.settings.CloseNotifyPhone + ' ?',
-    buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'SMS', value: 'sms', cls: 'secondary' }, { label: 'WhatsApp', value: 'wa', cls: 'primary' }] });
-  if (ch === 'wa') window.open('https://wa.me/' + phone + '?text=' + text, '_blank', 'noopener');
-  if (ch === 'sms') window.location.href = 'sms:+' + phone + '?body=' + text;
-}
+function openClose() { closing.value = shift.value; }
+async function onClosed(id) { closing.value = null; await load(); if (owner.value) summaryId.value = id; }
 async function verify(row) {
   const notes = await ui.prompt('Caisse vérifiée', 'Note sur la vérification de l\'écart (facultatif)', '');
   if (notes === null) return;
@@ -237,35 +151,10 @@ async function cancelTake(t) {
   const ok = await ui.run('Annulation...', async () => { await api.post('/shifts/takeback/' + encodeURIComponent(t.TakeID) + '/cancel', { reason }); return true; });
   if (ok) load();
 }
-async function showSummary(id) {
-  const r = await ui.run('Chargement...', () => api.get('/shifts/' + encodeURIComponent(id) + '/summary'));
-  if (!r) return;
-  const s = r.shift, x = r.summary;
-  const out = [['Ouverture', fmtDate(s.OpeningTime) + ' par ' + s.Username], ['Clôture', fmtDate(s.ClosingTime) || '-'], ['Fond de caisse', m(s.OpeningCash)], ['Factures', x.billCount]];
-  if (!x.blind) {
-    out.push(...x.byMode.map((b) => ['Ventes ' + b.mode, m(b.total)]), ['Total ventes', m(x.totalSales)], ['Remboursements', m(x.refunds)], ['Acomptes / crédits (espèces)', m(x.cashOther)],
-      ['Apports', m(x.cashIn)], ['Retraits vers le coffre', m(x.cashOut)], ['Dépenses espèces', m(x.cashExpenses)], ...(x.supplierCash ? [['Fournisseurs payés du tiroir', m(x.supplierCash)]] : []), ['Espèces attendues', m(x.expectedCash)]);
-  }
-  (r.movements || []).forEach((mv) => out.push([mv.Type + ' · ' + mv.Reason, m(mv.Amount)]));
-  if (s.Status === 'Closed') {
-    out.push(['Espèces comptées', m(s.ActualCash)], ['En lettres', words(s.ActualCash)]);
-    if (s.OriginalClosing) out.push(['Comptage du caissier', m(s.OriginalClosing)]);
-    if (!x.blind) { out.push(['Écart', m(s.Difference)]); if (num(s.OpeningGap)) out.push(['Écart à l\'ouverture', m(s.OpeningGap)]); }
-    out.push(['Espèces', s.KeepInDrawer === 'YES' ? 'gardées dans le tiroir' : 'au coffre : ' + m(num(s.ActualCash) - num(s.OpeningCash))]);
-  }
-  summary.value = { id, user: s.Username, rows: out, closed: s.Status === 'Closed' };
-}
+function showSummary(id) { summaryId.value = id; }
 onMounted(async () => {
   await load();
   // arrivée depuis la caisse (« Ouvrir ma caisse ») : formulaire d'ouverture direct
   if (new URLSearchParams(location.search).get('open') === '1' && !pos.openShift && session.canWrite('shifts')) openShift();
 });
 </script>
-
-<style scoped>
-:deep(.denoms) { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
-:deep(.denom) { display: grid; gap: 3px; background: var(--softer); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; font-size: 12px; font-weight: 700; }
-:deep(.denom input) { padding: 6px 8px; font-size: 14px; font-weight: 800; }
-:deep(.denom small) { color: var(--muted); font-weight: 600; }
-.words { margin: 2px 0 6px; font-style: italic; text-align: right; }
-</style>

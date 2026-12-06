@@ -80,8 +80,15 @@ async function summaryOf(id) {
 }
 route('GET', '/shifts/:id/summary', async ({ params }) => summaryOf(shiftUuid(params.id)));
 
+// relevés de conservation à saisir à la clôture (températures, compteur Woyofal...) : types actifs, obligatoires en tête
+route('GET', '/shifts/reading-types', async () => ({
+  rows: (await java.get('/readings/types')).filter((t) => t.active).sort((a, b) => (b.requiredAtClose - a.requiredAtClose) || (a.sortOrder - b.sortOrder))
+}));
+
 route('POST', '/shifts/:id/close', async ({ params, body }) => {
-  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/close', { counts: await counts(body.denominations), readings: [], notes: body.notes || null, differenceReason: body.differenceReason || null });
+  const readings = (body.readings || []).filter((r) => r && r.typeCode && r.value !== '' && r.value !== null && r.value !== undefined && Number.isFinite(Number(r.value)))
+    .map((r) => ({ typeCode: r.typeCode, value: Number(r.value), comment: r.comment || null }));
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/close', { counts: await counts(body.denominations), readings, notes: body.notes || null, differenceReason: body.differenceReason || null });
   const x = shiftFromJava(s);
   return { blind: s.cashDifference === null || s.cashDifference === undefined, counted: s.countedCash, difference: s.cashDifference, shift: x };
 });

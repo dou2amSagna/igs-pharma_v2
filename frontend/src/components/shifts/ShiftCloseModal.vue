@@ -1,0 +1,170 @@
+<template>
+  <AppModal v-if="x && !done" :title="'Clôturer ' + shift.ShiftID" icon="clock" size="lg" @close="$emit('close')">
+    <p class="fHint" style="margin-top:0">Comptez votre tiroir coupure par coupure. {{ owner ? '' : 'Vous ne voyez pas l\'écart : le titulaire, si.' }}</p>
+    <DenomGrid v-model="d" :m="m" />
+    <div class="tRow grand" style="margin-top:10px"><span class="tl">Espèces comptées</span><span>{{ m(total) }}</span></div>
+    <p class="fHint words">{{ cashWords(total) }}</p>
+    <div v-if="Object.keys(electronic).length" class="fGrid" style="margin-top:10px">
+      <div v-for="(v, k) in electronic" :key="k" class="field"><label>{{ k }} (prérempli avec les paiements)</label><input v-model.number="electronic[k]" type="number" step="any"></div>
+    </div>
+
+    <!-- relevés de conservation demandés à la clôture (Paramètres → Relevés à la clôture) -->
+    <template v-if="types.length">
+      <h4 class="secT"><AppIcon name="alert" :size="14" />Relevés de conservation</h4>
+      <p class="fHint" style="margin:0 0 8px">Les relevés marqués * sont obligatoires pour clôturer. Une valeur hors plage prévient le titulaire.</p>
+      <div class="rGrid">
+        <div v-for="t in types" :key="t.code" class="field" style="margin:0">
+          <label :for="'rd-' + t.code">{{ t.label }}{{ t.requiredAtClose ? ' *' : '' }} <span class="unit">{{ rangeText(t) }}</span></label>
+          <input :id="'rd-' + t.code" v-model="readings[t.code]" type="number" step="any" inputmode="decimal" :class="{ outIn: isOut(t) }" :aria-invalid="isOut(t) ? 'true' : 'false'">
+          <div v-if="isOut(t)" class="fHint" style="color:var(--warn-ink)">Hors plage : le titulaire sera prévenu.</div>
+        </div>
+      </div>
+    </template>
+
+    <template v-if="owner && hasExpected">
+      <div class="sumChips" style="margin-top:12px">
+        <div class="sumChip">Factures<b>{{ x.summary.billCount }}</b></div>
+        <div class="sumChip">Ventes<b>{{ m(x.summary.totalSales) }}</b></div>
+        <div class="sumChip">Attendu<b>{{ m(x.summary.expectedCash) }}</b></div>
+        <div class="sumChip">Écart<b :style="{ color: diff < 0 ? 'var(--danger)' : 'var(--price)' }">{{ m(diff) }}</b></div>
+      </div>
+      <div v-if="diff !== 0" class="field"><label for="cl-reason">Justification de l'écart *</label><input id="cl-reason" v-model="reason" type="text" placeholder="Monnaie rendue en trop, erreur de saisie..."></div>
+    </template>
+    <div class="field"><label>Notes</label><input v-model="notes" type="text"></div>
+    <template #footer><button class="btn primary" :disabled="busy" @click="doClose"><AppIcon name="check" :size="15" />Clôturer</button></template>
+  </AppModal>
+</template>
+
+<script setup>
+// Clôture à l'aveugle : le caissier compte sans voir l'attendu ; relevés de conservation obligatoires ;
+// justification demandée par le serveur si le comptage ne correspond pas à l'attendu.
+import { ref, computed, onMounted } from 'vue';
+import AppModal from '../AppModal.vue';
+import AppIcon from '../AppIcon.vue';
+import DenomGrid from './DenomGrid.vue';
+import { useSession } from '../../stores/session.js';
+import { usePos } from '../../stores/pos.js';
+import { useUi } from '../../stores/ui.js';
+import { api } from '../../api.js';
+import { money, num, r2, fmtDate } from '../../utils/format.js';
+import { denomTotal, cashWords } from '../../utils/cash.js';
+
+const props = defineProps({ shift: { type: Object, required: true } });
+const emit = defineEmits(['close', 'closed']);
+const session = useSession();
+const pos = usePos();
+const ui = useUi();
+const m = (v) => money(v, session.settings);
+const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
+const x = ref(null);
+const types = ref([]);
+const d = ref({});
+const electronic = ref({});
+const readings = ref({});
+const notes = ref('');
+const reason = ref('');
+const busy = ref(false);
+const done = ref(false);
+const total = computed(() => denomTotal(d.value));
+const hasExpected = computed(() => !!x.value && x.value.summary.expectedCash !== undefined && x.value.summary.expectedCash !== null);
+const diff = computed(() => (hasExpected.value ? r2(total.value - num(x.value.summary.expectedCash)) : 0));
+const sid = () => encodeURIComponent(props.shift.ShiftID);
+
+const filled = (v) => v !== '' && v !== null && v !== undefined && !Number.isNaN(Number(v));
+const bound = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+function rangeText(t) {
+  const lo = bound(t.minValue), hi = bound(t.maxValue);
+  if (lo !== null && hi !== null) return `(${lo} à ${hi} ${t.unit})`;
+  if (lo !== null) return `(au moins ${lo} ${t.unit})`;
+  if (hi !== null) return `(au plus ${hi} ${t.unit})`;
+  return '(' + t.unit + ')';
+}
+function isOut(t) {
+  const v = readings.value[t.code];
+  if (!filled(v)) return false;
+  const lo = bound(t.minValue), hi = bound(t.maxValue);
+  return (lo !== null && Number(v) < lo) || (hi !== null && Number(v) > hi);
+}
+
+onMounted(async () => {
+  const r = await ui.run('Préparation de la clôture...', () => Promise.all([
+    api.get('/shifts/' + sid() + '/summary'),
+    api.get('/shifts/reading-types').catch(() => ({ rows: [] }))
+  ]));
+  if (!r) { emit('close'); return; }
+  x.value = r[0];
+  electronic.value = { ...(r[0].summary.electronic || {}) };
+  types.value = r[1].rows || [];
+});
+
+async function send(differenceReason) {
+  ui.loading(true, 'Clôture...');
+  try {
+    return await api.post('/shifts/' + sid() + '/close', {
+      denominations: d.value, electronic: electronic.value, notes: notes.value, differenceReason: differenceReason || null,
+      readings: types.value.filter((t) => filled(readings.value[t.code])).map((t) => ({ typeCode: t.code, value: Number(readings.value[t.code]) }))
+    });
+  } catch (e) {
+    // clôture à l'aveugle : le serveur signale un écart sans que le caissier en voie le montant
+    if (e && e.code === 'CASH_DIFFERENCE_REASON_REQUIRED' && !differenceReason) return 'reason';
+    ui.error(e);
+    return null;
+  } finally { ui.loading(false); }
+}
+
+async function doClose() {
+  const missing = types.value.filter((t) => t.requiredAtClose && !filled(readings.value[t.code]));
+  if (missing.length) { ui.toast('Relevé obligatoire à saisir : ' + missing.map((t) => t.label).join(', ') + '.', true); return; }
+  const ownerGap = owner.value && diff.value !== 0;
+  if (ownerGap && !reason.value.trim()) { ui.toast('Justifiez l\'écart de caisse avant de clôturer.', true); return; }
+  const keep = String(session.settings.KeepCashInDrawer || '').toUpperCase() === 'YES';
+  if (!(await ui.confirm('Clôturer', `Espèces comptées : <b>${m(total.value)}</b><br><i>${cashWords(total.value)}</i>.<br>${keep ? 'Les espèces restent dans le tiroir.' : 'Le compté moins le fond d\'ouverture part au coffre.'} La clôture est définitive.`, 'Clôturer'))) return;
+  busy.value = true;
+  try {
+    let r = await send(ownerGap ? reason.value.trim() : null);
+    if (r === 'reason') {
+      const f = await ui.form({
+        title: 'Écart de caisse', icon: 'alert', okLabel: 'Clôturer avec cet écart',
+        message: 'Le comptage ne correspond pas aux espèces attendues. Recomptez votre tiroir (bouton Annuler) ; si votre comptage est juste, expliquez l\'écart : le titulaire le vérifiera.',
+        fields: [{ key: 'reason', label: 'Justification de l\'écart *', required: true }]
+      });
+      if (!f || !String(f.reason || '').trim()) return;
+      r = await send(String(f.reason).trim());
+    }
+    if (!r || r === 'reason') return;
+    const id = props.shift.ShiftID;
+    done.value = true;
+    pos.openShift = null;
+    // clôture à l'aveugle : seul le titulaire voit l'écart (le serveur le renvoie à tous)
+    ui.toast(r.blind || !owner.value ? 'Caisse clôturée : ' + m(r.counted) + ' comptés.' : `Caisse clôturée : écart ${m(r.difference)}.`);
+    await notifyClose(id);
+    emit('closed', id);
+  } finally { busy.value = false; }
+}
+
+/** Prévenir le propriétaire dès la clôture (WhatsApp ou SMS, numéro dans Paramètres). */
+async function notifyClose(id) {
+  const phone = String(session.settings.CloseNotifyPhone || '').replace(/[^\d]/g, '');
+  if (!phone) return;
+  let r;
+  try { r = await api.get('/shifts/' + encodeURIComponent(id) + '/summary'); } catch (e) { return; }
+  const sh = r.shift, sm = r.summary;
+  const lines = [`${session.settings.BusinessName} · clôture de caisse ${sh.ShiftID}`, `Caissier : ${sh.Username}`, `${fmtDate(sh.OpeningTime)} → ${fmtDate(sh.ClosingTime)}`, `Factures : ${sm.billCount}`];
+  if (!sm.blind) { (sm.byMode || []).forEach((b) => lines.push(`${b.mode} : ${m(b.total)}`)); lines.push(`Total ventes : ${m(sm.totalSales)}`, `Espèces attendues : ${m(sm.expectedCash)}`); }
+  lines.push(`Espèces comptées : ${m(sh.ActualCash)}`);
+  if (!sm.blind) lines.push(`Écart : ${m(sh.Difference)}`);
+  const text = encodeURIComponent(lines.join('\n'));
+  const ch = await ui.ask({ title: 'Prévenir le propriétaire', icon: 'whatsapp', message: 'Envoyer le résumé de la clôture au ' + session.settings.CloseNotifyPhone + ' ?',
+    buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'SMS', value: 'sms', cls: 'secondary' }, { label: 'WhatsApp', value: 'wa', cls: 'primary' }] });
+  if (ch === 'wa') window.open('https://wa.me/' + phone + '?text=' + text, '_blank', 'noopener');
+  if (ch === 'sms') window.location.href = 'sms:+' + phone + '?body=' + text;
+}
+</script>
+
+<style scoped>
+.words { margin: 2px 0 6px; font-style: italic; text-align: right; }
+.secT { display: flex; align-items: center; gap: 6px; margin: 16px 0 4px; font-size: 13.5px; }
+.rGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.unit { font-weight: 500; color: var(--muted); }
+.outIn { border-color: var(--warnc, #d08a00) !important; box-shadow: 0 0 0 2px var(--warn-bg) inset; }
+</style>
