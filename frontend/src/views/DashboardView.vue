@@ -72,12 +72,13 @@ const kpis = computed(() => {
   const k = d.value.kpis;
   const near = session.settings.NearExpiryDays || 90;
   return [
-    { label: 'Ventes nettes', value: m(k.sales), color: 'var(--brand)', sub: k.orders + ' facture(s)' },
+    { label: 'Ventes nettes', value: m(k.sales), color: 'var(--brand)', sub: k.orders + ' facture(s)' + (k.refundAmount ? ' · brut ' + m(k.grossSales) : '') },
     { label: 'Panier moyen', value: m(k.avgBill), color: 'var(--accent2)' },
     { label: 'Remises', value: m(k.discounts), color: 'var(--warnc)' },
     { label: 'Taxes', value: m(k.tax), color: 'var(--accent)' },
     { label: 'Part tiers payant', value: m(k.insurerPart || 0), color: 'var(--infoc)', sub: 'reste dû par les assureurs ' + m(k.insurerBalance || 0) },
-    { label: 'Annul. / remb.', value: k.voids + ' / ' + k.refunds, color: 'var(--danger)', sub: 'remboursé ' + m(k.refundAmount) },
+    { label: 'Annulations', value: fmtNum(k.voids), color: 'var(--danger)', sub: m(k.voidedAmount) + ' exclus des ventes' },
+    { label: 'Remboursements', value: m(k.refundAmount), color: 'var(--danger)', sub: fmtNum(k.refunds) + ' avoir(s) déduit(s) des ventes' },
     { label: 'En attente', value: k.heldOrders, color: 'var(--warnc)' },
     { label: 'Comptoirs occupés', value: k.openTables, color: 'var(--accent2)' },
     { label: 'Stock bas', value: k.lowStockCount, color: k.lowStockCount ? 'var(--danger)' : 'var(--brand)' },

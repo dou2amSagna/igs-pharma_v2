@@ -7,6 +7,7 @@ import com.igspharma.catalog.domain.CatalogEnums.SaleMode;
 import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.tenant.TenantContext;
+import com.igspharma.dashboard.DashboardService;
 import com.igspharma.demo.DemoDataLoader;
 import com.igspharma.documents.PosDocumentService;
 import com.igspharma.iam.UserRepository;
@@ -54,6 +55,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PosFlowIT extends IntegrationTest {
 
     @Autowired TenantRepository tenants;
+    @Autowired DashboardService dashboard;
     @Autowired UserRepository users;
     @Autowired PermissionResolver permissionResolver;
     @Autowired JwtService jwtService;
@@ -248,6 +250,14 @@ class PosFlowIT extends IntegrationTest {
         assertThatThrownBy(() -> as(cashier, () -> sales.createReturn(s1.id(), new SaleDtos.ReturnRequest(
                 List.of(new SaleDtos.ReturnLineRequest(unitLine.id(), 1)), "Encore", "CASH", false,
                 approval(owner, SaleService.PERM_VOID)), cashier))).extracting("code").isEqualTo(ErrorCode.RETURN_EXCEEDS_SALE);
+
+        // Tableau de bord : l'avoir est déduit des ventes nettes ; l'annulation est comptée avec son montant
+        var k = as(owner, () -> dashboard.kpis(LocalDate.now().minusDays(1), LocalDate.now().plusDays(1)));
+        assertThat(k.refunds()).isGreaterThanOrEqualTo(1);
+        assertThat(k.refundAmount()).isGreaterThanOrEqualTo(3200);
+        assertThat(k.revenue()).isEqualTo(k.grossRevenue() - k.refundAmount());
+        assertThat(k.voided()).isGreaterThanOrEqualTo(1);
+        assertThat(k.voidedAmount()).isGreaterThanOrEqualTo(voided.total());
 
         // 9) Vente en attente puis encaissement ; sortie d'espèces
         var held = as(cashier, () -> sales.hold(sale(List.of(line(pid, SaleMode.UNIT, 1)), null, null), cashier));

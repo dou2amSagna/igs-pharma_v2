@@ -18,7 +18,7 @@
           <tr v-for="it in data.items" :key="it.BillItemID">
             <td>{{ it.ProductName }}<span v-if="it.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span></td>
             <td>{{ it.ExpiryDate ? fmtDate(it.ExpiryDate) : '-' }}</td>
-            <td class="num">{{ it.Qty }}</td><td class="num">{{ m(it.Price) }}</td><td class="num">{{ m(it.TaxAmount) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
+            <td class="num">{{ it.Qty }}<small v-if="num(it.ReturnedQty)" style="display:block;color:var(--danger);font-weight:700;white-space:nowrap">dont {{ it.ReturnedQty }} retourné(s)</small></td><td class="num">{{ m(it.Price) }}</td><td class="num">{{ m(it.TaxAmount) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
           </tr>
         </tbody>
       </table>

@@ -46,11 +46,28 @@ public class DashboardService {
      * @param variety    articles distincts vendus
      * @param prescriptions ventes sur ordonnance
      * @param paymentFees frais retenus par les opérateurs (Wave, Orange Money…)
+     * @param revenue    ventes nettes : ventes encaissées moins les avoirs (remboursements) faits sur la période ;
+     *                   les ventes annulées n'y sont jamais
+     * @param sales      factures encaissées, hors annulées et hors factures entièrement remboursées
+     * @param grossRevenue ventes encaissées avant déduction des avoirs
+     * @param refunds    avoirs (retours d'articles) faits sur la période, et leur montant {@code refundAmount}
+     * @param voidedAmount montant des ventes annulées sur la période ({@code voided} en donne le nombre)
      */
     public record Kpis(long revenue, long sales, long averageBasket, long grossMargin, long discounts, long payerAmount,
                        long creditGranted, long expenses, long purchases, long voided, long itemsSold, long variety,
-                       long prescriptions, long paymentFees) {
+                       long prescriptions, long paymentFees, long grossRevenue, long refunds, long refundAmount,
+                       long voidedAmount) {
     }
+
+    /**
+     * Marge perdue par un avoir : le montant remboursé, moins le coût des articles remis en stock (lignes de l'avoir,
+     * ou part du coût de la vente pour les avoirs repris sans lignes). Rien pour une vente hors officine (VISA).
+     */
+    private static final String REFUND_MARGIN = """
+            case when s.kind <> 'SALE' then 0 else cn.total - case when not cn.restocked then 0
+                 when jsonb_array_length(cn.lines) > 0 then coalesce((select sum(l.unit_cost * (x ->> 'quantity')::int)
+                      from jsonb_array_elements(cn.lines) x join sale_lines l on l.id = (x ->> 'saleLineId')::uuid), 0)
+                 when s.total > 0 then cn.total * s.cost_total / s.total else 0 end end""";
 
     public record Comparison(String label, Kpis kpis, BigDecimal revenueChangePct) {
     }
@@ -115,6 +132,13 @@ public class DashboardService {
                 """, rs -> {
             methods.put(rs.getString(1), rs.getLong(2));
         }, start(date, zone), start(date.plusDays(1), zone));
+        jdbc.query("""
+                select refund_method, sum(total) from credit_notes
+                where refund_method <> 'CUSTOMER_CREDIT' and created_at >= ? and created_at < ? group by 1
+                """, rs -> {
+            methods.merge(rs.getString(1), -rs.getLong(2), Long::sum);
+        }, start(date, zone), start(date.plusDays(1), zone));
+        methods.values().removeIf(v -> v <= 0); // un mode seulement remboursé ce jour n'a pas de part à afficher
         return new Overview(date, today, comparisons, sales.daily(date), methods, alerts(date));
     }
 
@@ -131,7 +155,10 @@ public class DashboardService {
         Timestamp a = start(from, zone);
         Timestamp b = start(to.plusDays(1), zone);
         Map<String, Object> s = jdbc.queryForMap("""
-                select coalesce(sum(total), 0) as revenue, count(*) as n,
+                select coalesce(sum(total), 0) as revenue,
+                       count(*) filter (where not exists (select 1 from sale_lines l where l.sale_id = sales.id)
+                                        or exists (select 1 from sale_lines l where l.sale_id = sales.id
+                                                   and l.returned_qty < l.quantity)) as n,
                        coalesce(sum(case when kind = 'SALE' then total - cost_total else 0 end), 0) as margin,
                        coalesce(sum(discount_total), 0) as discounts, coalesce(sum(payer_amount), 0) as payer
                 from sales where status = 'COMPLETED' and kind in ('SALE', 'VISA') and completed_at >= ? and completed_at < ?
@@ -140,8 +167,17 @@ public class DashboardService {
                 select coalesce(sum(p.amount), 0) from sale_payments p join sales s on s.id = p.sale_id
                 where s.status = 'COMPLETED' and p.method = 'CREDIT' and s.completed_at >= ? and s.completed_at < ?
                 """, Long.class, a, b);
-        long voided = jdbc.queryForObject("select count(*) from sales where status = 'VOIDED' and completed_at >= ? and completed_at < ?",
-                Long.class, a, b);
+        // annulations datées du jour de l'annulation ; avoirs du jour où ils sont faits (même règle que la comptabilité)
+        Map<String, Object> v = jdbc.queryForMap("""
+                select count(*) as n, coalesce(sum(total), 0) as amount from sales
+                where status = 'VOIDED' and kind in ('SALE', 'VISA')
+                  and coalesce(voided_at, completed_at) >= ? and coalesce(voided_at, completed_at) < ?
+                """, a, b);
+        Map<String, Object> r = jdbc.queryForMap("""
+                select count(*) as n, coalesce(sum(cn.total), 0) as amount, coalesce(sum(%s), 0) as margin
+                from credit_notes cn join sales s on s.id = cn.sale_id
+                where cn.created_at >= ? and cn.created_at < ?
+                """.formatted(REFUND_MARGIN), a, b);
         long expenses = jdbc.queryForObject("""
                 select coalesce(sum(amount), 0) from expenses where status = 'RECORDED' and expense_date between ? and ?
                 """, Long.class, Date.valueOf(from), Date.valueOf(to));
@@ -149,7 +185,7 @@ public class DashboardService {
                 select coalesce(sum(total_ttc), 0) from deliveries where status = 'VALIDATED' and delivered_on between ? and ?
                 """, Long.class, Date.valueOf(from), Date.valueOf(to));
         Map<String, Object> lines = jdbc.queryForMap("""
-                select coalesce(sum(l.quantity), 0) as items, count(distinct l.product_id) as variety
+                select coalesce(sum(l.quantity - l.returned_qty), 0) as items, count(distinct l.product_id) as variety
                 from sale_lines l join sales s on s.id = l.sale_id
                 where s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA') and s.completed_at >= ? and s.completed_at < ?
                 """, a, b);
@@ -161,12 +197,16 @@ public class DashboardService {
                 select coalesce(sum(p.fee_amount), 0) from sale_payments p join sales s on s.id = p.sale_id
                 where s.status = 'COMPLETED' and s.completed_at >= ? and s.completed_at < ?
                 """, Long.class, a, b);
-        long revenue = ((Number) s.get("revenue")).longValue();
+        long gross = ((Number) s.get("revenue")).longValue();
+        long refundAmount = ((Number) r.get("amount")).longValue();
+        long revenue = gross - refundAmount;
         long n = ((Number) s.get("n")).longValue();
-        return new Kpis(revenue, n, n == 0 ? 0 : revenue / n, ((Number) s.get("margin")).longValue(),
+        return new Kpis(revenue, n, n == 0 ? 0 : Math.max(0, revenue) / n,
+                ((Number) s.get("margin")).longValue() - ((Number) r.get("margin")).longValue(),
                 ((Number) s.get("discounts")).longValue(), ((Number) s.get("payer")).longValue(), credit, expenses,
-                purchases, voided, ((Number) lines.get("items")).longValue(), ((Number) lines.get("variety")).longValue(),
-                prescriptions, fees);
+                purchases, ((Number) v.get("n")).longValue(), ((Number) lines.get("items")).longValue(),
+                ((Number) lines.get("variety")).longValue(), prescriptions, fees, gross, ((Number) r.get("n")).longValue(),
+                refundAmount, ((Number) v.get("amount")).longValue());
     }
 
     @Transactional(readOnly = true)
@@ -220,15 +260,21 @@ public class DashboardService {
         };
         String fmt = g == Granularity.MONTH ? "YYYY-MM" : "YYYY-MM-DD";
         List<SeriesPoint> out = new ArrayList<>();
+        // ventes nettes : les avoirs sont déduits de la période où ils sont faits
         jdbc.query("""
-                select to_char(date_trunc(?, completed_at at time zone ?), ?) as p, sum(total), count(*),
-                       sum(case when kind = 'SALE' then total - cost_total else 0 end)
-                from sales where status = 'COMPLETED' and kind in ('SALE', 'VISA') and completed_at >= ? and completed_at < ?
-                group by 1 order by 1
-                """, rs -> {
+                select p, sum(rev), sum(n), sum(margin) from (
+                  select to_char(date_trunc(?, completed_at at time zone ?), ?) as p, total as rev, 1 as n,
+                         case when kind = 'SALE' then total - cost_total else 0 end as margin
+                  from sales where status = 'COMPLETED' and kind in ('SALE', 'VISA') and completed_at >= ? and completed_at < ?
+                  union all
+                  select to_char(date_trunc(?, cn.created_at at time zone ?), ?), -cn.total, 0, -(%s)
+                  from credit_notes cn join sales s on s.id = cn.sale_id where cn.created_at >= ? and cn.created_at < ?
+                ) t group by 1 order by 1
+                """.formatted(REFUND_MARGIN), rs -> {
             long n = rs.getLong(3);
-            out.add(new SeriesPoint(rs.getString(1), rs.getLong(2), n, rs.getLong(4), n == 0 ? 0 : rs.getLong(2) / n));
-        }, unit, zone.getId(), fmt, start(from, zone), start(to.plusDays(1), zone));
+            out.add(new SeriesPoint(rs.getString(1), rs.getLong(2), n, rs.getLong(4), n == 0 ? 0 : Math.max(0, rs.getLong(2)) / n));
+        }, unit, zone.getId(), fmt, start(from, zone), start(to.plusDays(1), zone),
+                unit, zone.getId(), fmt, start(from, zone), start(to.plusDays(1), zone));
         return out;
     }
 
@@ -246,8 +292,10 @@ public class DashboardService {
         List<TopProduct> out = new ArrayList<>();
         jdbc.query("""
                 select l.product_id, p.name,
-                       sum(case when l.mode = 'UNIT' then l.quantity::numeric / greatest(p.units_per_box, 1) else l.quantity end) as qty,
-                       sum(l.line_total) as revenue, sum(l.line_total - l.unit_cost * l.quantity) as margin,
+                       sum(case when l.mode = 'UNIT' then (l.quantity - l.returned_qty)::numeric / greatest(p.units_per_box, 1)
+                                else l.quantity - l.returned_qty end) as qty,
+                       sum(l.line_total * (l.quantity - l.returned_qty) / greatest(l.quantity, 1)) as revenue,
+                       sum((l.line_total - l.unit_cost * l.quantity) * (l.quantity - l.returned_qty) / greatest(l.quantity, 1)) as margin,
                        count(distinct l.sale_id) as n
                 from sale_lines l join sales s on s.id = l.sale_id join products p on p.id = l.product_id
                 where s.status = 'COMPLETED' and s.kind = 'SALE' and s.completed_at >= ? and s.completed_at < ?
@@ -266,13 +314,17 @@ public class DashboardService {
         ZoneId zone = zone();
         long[][] by = new long[24][2];
         jdbc.query("""
-                select extract(hour from completed_at at time zone ?)::int, count(*), sum(total)
-                from sales where status = 'COMPLETED' and kind in ('SALE', 'VISA') and completed_at >= ? and completed_at < ?
-                group by 1
+                select h, sum(n), sum(rev) from (
+                  select extract(hour from completed_at at time zone ?)::int as h, 1 as n, total as rev
+                  from sales where status = 'COMPLETED' and kind in ('SALE', 'VISA') and completed_at >= ? and completed_at < ?
+                  union all
+                  select extract(hour from created_at at time zone ?)::int, 0, -total
+                  from credit_notes where created_at >= ? and created_at < ?
+                ) t group by 1
                 """, rs -> {
             by[rs.getInt(1)][0] = rs.getLong(2);
             by[rs.getInt(1)][1] = rs.getLong(3);
-        }, zone.getId(), start(from, zone), start(to.plusDays(1), zone));
+        }, zone.getId(), start(from, zone), start(to.plusDays(1), zone), zone.getId(), start(from, zone), start(to.plusDays(1), zone));
         List<HourPoint> out = new ArrayList<>();
         for (int h = 0; h < 24; h++) {
             out.add(new HourPoint(h, by[h][0], by[h][1]));

@@ -15,7 +15,13 @@ route('GET', '/modules/bills', async ({ query }) => {
   if (query.status && STATUS[query.status]) q.status = STATUS[query.status];
   const pages = Math.ceil(Math.min(Number(query.limit) || 2000, 5000) / 100);
   const sales = await java.all('/sales', q, 100, pages);
-  let rows = sales.filter((s) => s.status !== 'HELD' && s.status !== 'QUOTE').map((s) => ({ ...saleFromJava(s, knownProducts()).bill, SelfCashed: 'NO' }));
+  const known = knownProducts();
+  let rows = sales.filter((s) => s.status !== 'HELD' && s.status !== 'QUOTE').map((s) => {
+    const x = saleFromJava(s, known);
+    // produits vendus : détail dépliable dans la liste, et texte pour la recherche et l'export
+    const lines = x.items.map((it) => ({ name: it.ProductName, qty: it.Qty, unit: it.UnitName, total: it.LineTotal, returned: it.ReturnedQty }));
+    return { ...x.bill, SelfCashed: 'NO', Lines: lines, Products: lines.map((l) => l.name + ' ×' + l.qty + (l.unit ? ' ' + l.unit : '')).join(' ; ') };
+  });
   if (query.status) rows = rows.filter((r) => r.Status === query.status);
   return { rows };
 });
