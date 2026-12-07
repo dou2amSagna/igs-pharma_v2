@@ -173,7 +173,7 @@ async function confirm() {
     rxVerified: needRx.value ? rx.verified : listed.value.length > 0, prescriptionRef: rx.ref
   });
   let r;
-  // prix modifié (ou remise) sans le droit : le serveur demande la validation d'un responsable (PIN), puis la vente repart
+  // remise au-delà du plafond (ou action réservée) : le serveur demande la validation d'un responsable (PIN), puis la vente repart
   for (let attempt = 0; attempt < 3 && !r; attempt++) {
     ui.loading(true, 'Enregistrement de la facture...');
     try {
@@ -182,7 +182,7 @@ async function confirm() {
       ui.loading(false);
       const perm = approvalNeeded(e);
       if (!perm) { ui.error(e); break; }
-      const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : (perm === 'price:write' ? pos.editedLines.length + ' prix modifié(s) dans le panier.' : ''));
+      const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : '');
       if (!a) break;
       pos.setApproval(perm, a.token, a.by);
     } finally {

@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -192,6 +193,37 @@ public class DashboardService {
                         e.getValue()[2], e.getValue()[3], e.getValue()[4]))
                 .sorted(Comparator.comparingLong(PaymentLine::net).reversed())
                 .toList();
+    }
+
+    /** Ligne vendue à un autre prix que le prix catalogue (prix modifié à la caisse). */
+    public record PriceOverrideLine(UUID saleId, String saleNumber, Instant soldAt, String status, String cashierName,
+                                    String customerName, UUID productId, String label, String mode, int quantity,
+                                    long listPrice, long unitPrice, long difference, String note) {
+    }
+
+    /** Prix modifiés à la caisse sur la période (ventes encaissées ou annulées), les plus récents d'abord. */
+    public List<PriceOverrideLine> priceOverrides(LocalDate from, LocalDate to) {
+        if (to.isBefore(from)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "La date de fin précède la date de début");
+        }
+        ZoneId zone = zone();
+        return jdbc.query("""
+                select s.id, s.number, s.completed_at, s.status, s.cashier_name, s.customer_name, l.product_id, l.label,
+                       l.mode, l.quantity, l.list_price, l.unit_price, l.price_note
+                from sale_lines l join sales s on s.id = l.sale_id
+                where l.list_price is not null and s.kind = 'SALE' and s.status in ('COMPLETED', 'VOIDED')
+                  and s.completed_at >= ? and s.completed_at < ?
+                order by s.completed_at desc, l.line_no
+                limit 1000
+                """, (rs, i) -> {
+            long list = rs.getLong(11);
+            long price = rs.getLong(12);
+            int qty = rs.getInt(10);
+            Timestamp at = rs.getTimestamp(3);
+            return new PriceOverrideLine(rs.getObject(1, UUID.class), rs.getString(2), at == null ? null : at.toInstant(),
+                    rs.getString(4), rs.getString(5), rs.getString(6), rs.getObject(7, UUID.class), rs.getString(8),
+                    rs.getString(9), qty, list, price, (price - list) * qty, rs.getString(13));
+        }, start(from, zone), start(to.plusDays(1), zone));
     }
 
     public Kpis kpis(LocalDate from, LocalDate to) {

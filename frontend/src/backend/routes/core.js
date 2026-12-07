@@ -3,6 +3,7 @@ import { route } from '../registry.js';
 import { java, registeredDeviceId, withToken, refreshToken } from '../http.js';
 import { permissionsFromMe, userFromMe } from '../permissions.js';
 import { settingsCache } from '../settings.js';
+import { dt } from '../mappers.js';
 
 // Assistance IGS (bouton WhatsApp, téléphone, mail) : réglée au déploiement du front
 const ENV = (import.meta.env || {});
@@ -94,6 +95,17 @@ route('POST', '/security/answer', async () => ({}));
 
 // Aide et support : coordonnées de l'assistance IGS (WhatsApp conservé) ; tickets non portés en v2
 route('GET', '/support/info', async () => ({ ...SUPPORT, categories: ['Caisse', 'Stock', 'Achats', 'Comptes', 'Autre'], priorities: ['Normale', 'Urgente'] }));
+/* Notifications du serveur pour l'utilisateur connecté (prix modifié en caisse, écart de caisse...) */
+route('GET', '/notifications/list', async () => {
+  const [page, count] = await Promise.all([java.get('/notifications', { size: 15 }), java.get('/notifications/unread-count')]);
+  return {
+    unread: Number(count && count.count) || 0,
+    rows: (page.content || []).map((n) => ({ id: n.id, type: n.messageType, title: n.title, body: n.body || '', link: n.link || '', read: !!n.readAt, at: dt(n.createdAt) }))
+  };
+});
+route('POST', '/notifications/read-all', async () => { await java.post('/notifications/read-all'); return {}; });
+route('POST', '/notifications/:id/read', async ({ params }) => { await java.post('/notifications/' + params.id + '/read'); return {}; });
+
 route('GET', '/support/unread', async () => {
   const r = await java.get('/notifications/unread-count').catch(() => null);
   return { unread: 0, notifications: r && typeof r === 'object' ? (r.count ?? r.unread ?? 0) : Number(r) || 0 };

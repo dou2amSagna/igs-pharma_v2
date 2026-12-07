@@ -150,7 +150,7 @@ export const PAY_FROM_JAVA = {
   CHEQUE: 'Chèque', TRANSFER: 'Virement', CREDIT: 'Crédit client', THIRD_PARTY: 'Tiers payant',
   CUSTOMER_CREDIT: 'Avoir sur le compte client', MIXED: 'Plusieurs modes'
 };
-const fmtAmount = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/ | /g, ' ');
+const fmtAmount = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ');
 /** « Wave 425 + Espèces 1 000 » : détail d'un paiement ou d'un remboursement par mode. */
 export const splitText = (parts) => (parts || []).filter((p) => Number(p.amount) > 0)
   .map((p) => (PAY_FROM_JAVA[p.method] || p.method) + ' ' + fmtAmount(p.amount)).join(' + ');

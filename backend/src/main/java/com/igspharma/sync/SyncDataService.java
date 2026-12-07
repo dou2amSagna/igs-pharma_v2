@@ -53,7 +53,8 @@ public class SyncDataService {
     }
 
     /** {@code next} : valeur de {@code since} à utiliser une fois toutes les pages reçues. */
-    public record CatalogPage(List<CatalogItem> items, int page, boolean hasMore, Instant next) {
+    /** totalPages : permet au poste de charger les pages suivantes en parallèle. */
+    public record CatalogPage(List<CatalogItem> items, int page, boolean hasMore, Instant next, int totalPages) {
     }
 
     public record Limits(BigDecimal maxDiscountPct, Long maxCreditAmount, Long maxOfflineAmount, int offlineMaxHours) {
@@ -92,7 +93,7 @@ public class SyncDataService {
         for (ProductResponse r : responses) {
             items.add(new CatalogItem(r, lots.getOrDefault(r.id(), List.of())));
         }
-        return new CatalogPage(items, page, p.hasNext(), next);
+        return new CatalogPage(items, page, p.hasNext(), next, p.getTotalPages());
     }
 
     @Transactional(readOnly = true)

@@ -96,6 +96,7 @@ public class SaleService {
     private final IdempotencyLocks idempotency;
     private final PaymentMethodService paymentMethods;
     private final RxRegisterService rxRegister;
+    private final com.igspharma.notification.NotificationService notifications;
 
     // ================================================================ calcul
 
@@ -281,7 +282,12 @@ public class SaleService {
         }
         // Prix modifié à la caisse : droit « Modifier les prix », sinon validation d'un responsable (PIN)
         List<SaleLine> repriced = d.lines().stream().filter(l -> l.getListPrice() != null).toList();
-        String priceApprover = repriced.isEmpty() ? null : approvals.check(seller, PERM_PRICE, tokens.get(PERM_PRICE));
+        // prix modifié à la caisse : réservé au droit « Modifier les prix » (pas de validation par PIN), le titulaire est prévenu
+        if (!repriced.isEmpty() && !seller.has(PERM_PRICE)) {
+            throw new ApiException(ErrorCode.FORBIDDEN,
+                    "Modification du prix réservée aux utilisateurs ayant le droit « Modifier les prix »",
+                    Map.of("permission", PERM_PRICE));
+        }
         // Ordonnance
         String rxCheckedBy = null;
         if (d.rxRequired() && kind == SaleKind.SALE) {
@@ -427,8 +433,7 @@ public class SaleService {
         }
         audit.record(kind == SaleKind.VISA ? "SALE_VISA_COMPLETED" : "SALE_COMPLETED", "Sale", s.getId(), details);
         if (!repriced.isEmpty()) {
-            String by = priceApprover == null ? seller.name() : seller.name() + " (validé par " + approverName(priceApprover) + ")";
-            audit.record("SALE_PRICE_OVERRIDE", "Sale", s.getId(), Map.of("number", s.getNumber(), "by", by,
+            audit.record("SALE_PRICE_OVERRIDE", "Sale", s.getId(), Map.of("number", s.getNumber(), "by", seller.name(),
                     "lines", repriced.stream().map(l -> {
                         Map<String, Object> x = new LinkedHashMap<>();
                         x.put("product", String.valueOf(l.getProductId()));
@@ -439,8 +444,29 @@ public class SaleService {
                         x.put("note", l.getPriceNote() == null ? "" : l.getPriceNote());
                         return x;
                     }).toList()));
+            notifyPriceOverride(s, repriced, seller);
         }
         return toResponse(s, d.lines(), saved);
+    }
+
+    private static String money(Long v) {
+        return v == null ? "-" : String.format(java.util.Locale.FRANCE, "%,d", v).replace('\u202f', ' ').replace('\u00a0', ' ') + " F";
+    }
+
+    /** Prix modifiés à la caisse : notification au(x) titulaire(s), sauf s'il a fait la vente lui-même. */
+    private void notifyPriceOverride(Sale s, List<SaleLine> repriced, SellerContext seller) {
+        String detail = repriced.stream().map(l -> l.getLabel() + " : " + money(l.getListPrice()) + " → " + money(l.getUnitPrice())
+                        + (l.getQuantity() > 1 ? " ×" + l.getQuantity() : "")
+                        + (l.getPriceNote() == null ? "" : " (" + l.getPriceNote() + ")"))
+                .collect(java.util.stream.Collectors.joining(" ; "));
+        String body = seller.name() + " · " + detail;
+        for (User u : users.findAll()) {
+            if (u.getStatus() == User.Status.ACTIVE && !u.getId().equals(seller.userId())
+                    && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
+                notifications.notifyUser(u.getId(), "PRICE_OVERRIDE", "Prix modifié en caisse · " + s.getNumber(),
+                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/dashboard#prix-modifies");
+            }
+        }
     }
 
     // ===================================================== attente / proforma

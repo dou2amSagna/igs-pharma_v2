@@ -38,6 +38,7 @@
 </template>
 
 <script setup>
+import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { ref, reactive, computed } from 'vue';
 import AppModal from './AppModal.vue';
 import AppIcon from './AppIcon.vue';
@@ -60,10 +61,11 @@ const LAYOUT = {
   'roll-40x30': { w: 40, h: 30 }, 'roll-50x25': { w: 50, h: 25 }, 'roll-58x40': { w: 58, h: 40 }
 };
 const perPage = computed(() => { const L = LAYOUT[fmt.value]; return L.cols ? L.cols * L.rows : 1; });
+// texte de recherche des articles calculé une fois par liste (sans accents, nom + code-barres + code)
+const index = computed(() => props.products.filter((p) => p.Status !== 'Inactive').map((p) => ({ p, k: fold([p.ProductName, p.Barcode, p.ProductCode].join(' ')) })));
 const shown = computed(() => {
-  const s = q.value.trim().toLowerCase();
-  const list = props.products.filter((p) => p.Status !== 'Inactive');
-  const hit = s ? list.filter((p) => [p.ProductName, p.Barcode, p.ProductCode].join(' ').toLowerCase().includes(s)) : list;
+  const words = searchWords(q.value);
+  const hit = words.length ? index.value.filter((x) => matchesAll(x.k, words)).map((x) => x.p) : index.value.map((x) => x.p);
   return [...hit].sort((a, b) => (num(qty[b.ProductID]) > 0) - (num(qty[a.ProductID]) > 0)).slice(0, 80);
 });
 const total = computed(() => Object.values(qty).reduce((a, v) => a + Math.max(0, Math.floor(num(v))), 0));

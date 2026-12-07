@@ -47,7 +47,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, toRaw, onBeforeUnmount } from 'vue';
+import { fold, searchWords, matchesAll, collator } from '../utils/search.js';
 import AppIcon from './AppIcon.vue';
 import { exportRows, exportCsv } from '../utils/excel.js';
 import { useUi } from '../stores/ui.js';
@@ -75,19 +76,47 @@ watch(() => props.rows, () => { if (page.value > pages.value) page.value = 1; })
 
 const display = (v) => (v === undefined || v === null ? '' : v);
 
-const filtered = computed(() => {
-  let rows = props.rows.slice();
-  const s = q.value.trim().toLowerCase();
-  if (s) rows = rows.filter((r) => props.columns.some((c) => String(r[c.key] ?? '').toLowerCase().includes(s)));
+/*
+ * Recherche rapide, même sur le catalogue complet (7 000 articles) : le texte de chaque ligne (toutes les colonnes, en
+ * minuscules et sans accents) est calculé une fois par jeu de lignes ; le tri ne se refait pas à chaque frappe ; sur
+ * une grande liste, la saisie est prise en compte après une courte pause. Chaque mot saisi doit se trouver dans la ligne.
+ */
+const query = ref('');
+let queryTimer = null;
+watch(q, (v) => {
+  clearTimeout(queryTimer);
+  if (!String(v).trim() || props.rows.length < 1500) { query.value = v; return; }
+  queryTimer = setTimeout(() => { query.value = v; }, 150);
+});
+onBeforeUnmount(() => clearTimeout(queryTimer));
+let hayCache = new WeakMap();
+watch([() => props.rows, () => props.columns], () => { hayCache = new WeakMap(); });
+function hayOf(r) {
+  const raw = toRaw(r);
+  let h = hayCache.get(raw);
+  if (h === undefined) {
+    h = props.columns.map((c) => fold(raw[c.key])).join('\u0001');
+    hayCache.set(raw, h);
+  }
+  return h;
+}
+const sorted = computed(() => {
+  const rows = props.rows.slice();
   if (sortKey.value) {
     const k = sortKey.value;
+    const d = dir.value;
     rows.sort((a, b) => {
       const x = a[k], y = b[k];
-      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir.value;
-      return String(x ?? '').localeCompare(String(y ?? ''), 'fr', { numeric: true }) * dir.value;
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * d;
+      return collator.compare(String(x ?? ''), String(y ?? '')) * d;
     });
   }
   return rows;
+});
+const filtered = computed(() => {
+  const words = searchWords(query.value);
+  if (!words.length) return sorted.value;
+  return sorted.value.filter((r) => matchesAll(hayOf(r), words));
 });
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / props.per)));
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * props.per, page.value * props.per));

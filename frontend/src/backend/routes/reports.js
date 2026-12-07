@@ -5,6 +5,7 @@ import { java } from '../http.js';
 import { saleFromJava, day, dt, PAY_FROM_JAVA } from '../mappers.js';
 import { knownProducts } from './pos.js';
 import { loadCatalog } from './catalog.js';
+import { priceOverrides } from './dashboard.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const startOf = (d) => new Date(d + 'T00:00:00').toISOString();
@@ -183,8 +184,13 @@ async function byZone(f, t) {
 }
 REPORTS.sales_by_zone = byZone;
 REPORTS.margins_zone = byZone;
+// prix modifiés à la caisse (droit « Modifier les prix ») : prix catalogue, prix vendu, écart et motif
+REPORTS.price_edits = async (from, to) => {
+  const rows = (await priceOverrides(from, to)).map((o) => ({ DateTime: o.DateTime, BillNo: o.BillNo, Cashier: o.Cashier, Product: o.Product, Unit: o.Unit, Qty: o.Qty, ListPrice: o.ListPrice, Price: o.Price, Difference: o.Difference, Reason: o.Reason, Status: o.Status }));
+  return table(rows, from, to, [['Lignes', rows.length], ['Écart total', sum(rows.filter((r) => r.Status !== 'Void'), 'Difference')]]);
+};
 // pas de stock négatif ni de prix modifié en caisse en v2 : ces contrôles sont vides par construction
-for (const k of ['out_of_stock_sales', 'price_edits', 'kot_report', 'table_sales']) REPORTS[k] = async (f, t) => ({ columns: ['Info'], rows: [], summary: [['Info', 'Sans objet sur IGS Pharma v2 : la vente sans stock et la modification du prix en caisse sont impossibles']], from: f, to: t });
+for (const k of ['out_of_stock_sales', 'kot_report', 'table_sales']) REPORTS[k] = async (f, t) => ({ columns: ['Info'], rows: [], summary: [['Info', 'Sans objet sur IGS Pharma v2 : la vente sans stock et la modification du prix en caisse sont impossibles']], from: f, to: t });
 
 // Rapports calculés par le serveur (agrégats SQL sur toute la période, sans limite de volume) :
 // colonnes typées (libellé et format) et export CSV / Excel côté serveur.

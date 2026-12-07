@@ -44,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -57,6 +58,7 @@ class PosFlowIT extends IntegrationTest {
 
     @Autowired TenantRepository tenants;
     @Autowired DashboardService dashboard;
+    @Autowired com.igspharma.notification.NotificationRepository notificationRepo;
     @Autowired UserRepository users;
     @Autowired PermissionResolver permissionResolver;
     @Autowired JwtService jwtService;
@@ -374,18 +376,22 @@ class PosFlowIT extends IntegrationTest {
         // Tiroir : 9 000 encaissés en espèces, 9 000 rendus en espèces
         assertThat(expectedCash(sessionId, owner)).isEqualTo(cashBefore);
 
-        // 3) Prix modifié à la caisse : le caissier n'a pas « Modifier les prix », un responsable valide (PIN)
+        // 3) Prix modifié à la caisse : réservé au droit « Modifier les prix », sans PIN ; le titulaire est prévenu
         var repriced = new SaleDtos.LineRequest(pid, null, SaleMode.BOX, 1, 4000L, null, null, "Prix étiquette");
         assertThatThrownBy(() -> as(cashier, () -> sales.complete(sale(List.of(repriced),
-                List.of(pay(PaymentMethod.CASH, 4000)), null), cashier))).extracting("code").isEqualTo(ErrorCode.APPROVAL_REQUIRED);
-        var approved = new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null, List.of(repriced), null, null, null,
-                null, null, null, null, null, List.of(pay(PaymentMethod.CASH, 4000)), null, null, null, null,
-                Map.of(SaleService.PERM_PRICE, approval(owner, SaleService.PERM_PRICE)), null);
-        var s4 = as(cashier, () -> sales.complete(approved, cashier));
+                List.of(pay(PaymentMethod.CASH, 4000)), null), cashier))).extracting("code").isEqualTo(ErrorCode.FORBIDDEN);
+        Set<String> withPrice = new HashSet<>(cashier.permissions());
+        withPrice.add(SaleService.PERM_PRICE);
+        SellerContext pricer = new SellerContext(cashier.userId(), cashier.name(), withPrice, "WEB", null);
+        long notifBefore = as(owner, () -> notificationRepo.countByUserIdAndReadAtIsNull(owner.userId()));
+        var s4 = as(pricer, () -> sales.complete(sale(List.of(repriced), List.of(pay(PaymentMethod.CASH, 4000)), null), pricer));
         assertThat(s4.total()).isEqualTo(4000);
         assertThat(s4.lines().get(0).unitPrice()).isEqualTo(4000);
         assertThat(s4.lines().get(0).listPrice()).isEqualTo(4500L);
         assertThat(s4.lines().get(0).priceNote()).isEqualTo("Prix étiquette");
+        assertThat(as(owner, () -> notificationRepo.countByUserIdAndReadAtIsNull(owner.userId()))).isEqualTo(notifBefore + 1);
+        assertThat(as(owner, () -> dashboard.priceOverrides(d1, d2))).anyMatch(o -> o.saleNumber().equals(s4.number())
+                && o.listPrice() == 4500 && o.unitPrice() == 4000 && o.difference() == -500 && "Prix étiquette".equals(o.note()));
         // le prix catalogue n'a pas changé ; le titulaire le change depuis la caisse (historique des prix)
         assertThat(as(owner, () -> catalog.get(pid)).salePriceBox()).isEqualTo(4500);
         var p = as(owner, () -> catalog.changeSalePrice(pid, new CatalogDtos.SalePriceRequest(4800L, null, "Hausse fournisseur")));

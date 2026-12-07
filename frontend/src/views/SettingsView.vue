@@ -49,9 +49,8 @@
         <Toggle v-model="s.AllowDiscount" label="Autoriser les remises" />
         <Toggle v-model="s.DiscountReasonRequired" label="Une remise demande un motif" />
         <Toggle v-model="s.CardPaymentEnabled" label="Paiement par carte bancaire (terminal à la caisse)" />
-        <div class="field"><label>Qui peut modifier un prix à la caisse</label>
-          <select v-model="s.PriceEditRoles"><option value="pharmacists">Administrateur, responsables et pharmaciens</option><option value="all">Tout le personnel de caisse</option><option value="none">Administrateur seulement</option></select>
-          <div class="fHint">Un prix modifié est tracé (rapport « Prix modifiés ») ; vendre sous le prix d'achat reste réservé à l'administrateur.</div></div>
+        <div class="field"><label>Modifier un prix à la caisse</label>
+          <div class="fHint">Réservé aux utilisateurs qui ont le droit « Modifier les prix » (Administration &gt; Utilisateurs, rôles et droits). Le motif est obligatoire, le prix catalogue reste sur la facture, le propriétaire reçoit une notification et chaque prix modifié figure au tableau de bord et dans le rapport « Prix modifiés en caisse ».</div></div>
         <div class="field"><label>Remise maximale caissier %</label><input v-model="s.MaxCashierDiscountPercent" type="number" min="0" max="100"><div class="fHint">Contrôlé par le serveur : au-delà, un responsable doit encaisser.</div></div>
         <Toggle v-model="s.RxVerificationEnabled" label="Contrôle d'ordonnance (Rx) à l'encaissement" />
         <div class="field"><label>Alerte de péremption (jours)</label><input v-model="s.NearExpiryDays" type="number" min="1"></div>

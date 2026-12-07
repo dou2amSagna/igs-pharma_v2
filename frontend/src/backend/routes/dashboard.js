@@ -1,7 +1,7 @@
 // Tableau de bord : indicateurs, graphiques, dernières factures, stock bas et péremptions.
 import { route } from '../registry.js';
 import { java } from '../http.js';
-import { saleFromJava, PAY_FROM_JAVA, day } from '../mappers.js';
+import { saleFromJava, PAY_FROM_JAVA, day, dt } from '../mappers.js';
 import { knownProducts } from './pos.js';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -89,4 +89,20 @@ route('GET', '/dashboard/today', async () => {
       })),
     refreshedAt: new Date().toISOString()
   };
+});
+
+/** Prix modifiés à la caisse (prix catalogue, prix vendu, écart, motif, vendeur) : tableau de bord et rapport. */
+export async function priceOverrides(from, to) {
+  const rows = await java.get('/dashboard/price-overrides', { from, to });
+  return rows.map((o) => ({
+    SaleID: o.saleId, BillNo: o.saleNumber, DateTime: dt(o.soldAt), Status: o.status === 'VOIDED' ? 'Void' : 'Completed',
+    Cashier: o.cashierName || '', CustomerName: o.customerName || '', ProductID: o.productId, Product: o.label,
+    Unit: o.mode === 'UNIT' ? 'détail' : 'boîte', Qty: o.quantity, ListPrice: o.listPrice, Price: o.unitPrice,
+    Difference: o.difference, Reason: o.note || ''
+  }));
+}
+
+route('GET', '/dashboard/price-overrides', async ({ query }) => {
+  const d = new Date().toISOString().slice(0, 10);
+  return { rows: await priceOverrides(query.fromDate || d, query.toDate || query.fromDate || d) };
 });

@@ -16,7 +16,7 @@ const emptyCart = () => ({
   received: '',
   // remise (motif), ordonnancier, proforma / commande client d'origine
   discountReason: '', patientName: '', patientAddress: '', prescriberId: '', prescriberName: '', rxDate: '', quoteId: '', custOrderId: '',
-  // validations d'un responsable (PIN) pour cette vente : { 'price:write': { token, by } }
+  // validations d'un responsable (PIN) pour cette vente, ex. remise au-delà du plafond : { 'pos:discount': { token, by } }
   approvals: {}
 });
 const lineKey = (productId, unit) => productId + '|' + (unit || 'box');
@@ -37,16 +37,8 @@ export const usePos = defineStore('pos', {
       const p = useSession().permissions || {};
       return !!p.admin || (p.javaPermissions || []).includes('price:write');
     },
-    /** Peut modifier un prix à la caisse : avec le droit, ou avec la validation d'un responsable (PIN) selon les Paramètres. */
-    canEditPrice() {
-      if (this.hasPricePerm) return true;
-      const session = useSession();
-      const role = session.user ? session.user.role : '';
-      const mode = session.settings.PriceEditRoles || 'pharmacists';
-      if (mode === 'none') return false;
-      if (['Admin', 'Manager', 'Pharmacist'].includes(role)) return true;
-      return mode === 'all';
-    },
+    /** Modifier un prix à la caisse : réservé au droit « Modifier les prix » (le serveur prévient le propriétaire). */
+    canEditPrice() { return this.hasPricePerm; },
     /** Lignes dont le prix a été modifié (bandeau du panier). */
     editedLines: (st) => st.cart.filter((c) => c.priceEdited),
     /** Index des articles par identifiant, refait quand la liste change (chargement, ajout). */
@@ -177,7 +169,7 @@ export const usePos = defineStore('pos', {
         this.setPrice(c.key, price, '');
       });
     },
-    /** Validation d'un responsable obtenue (jeton valable quelques minutes, demandé à nouveau à l'encaissement s'il a expiré). */
+    /** Validation d'un responsable obtenue (remise au-delà du plafond...) : jeton court, redemandé à l'encaissement s'il a expiré. */
     setApproval(permission, token, by) { this.approvals = { ...this.approvals, [permission]: { token, by } }; },
     /** Change le conditionnement d'une ligne (boîte entière ↔ plaquette / sachet / comprimé) en gardant la quantité saisie. */
     setUnit(key, unit) {
