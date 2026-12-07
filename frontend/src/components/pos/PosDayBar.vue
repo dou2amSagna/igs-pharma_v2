@@ -131,14 +131,14 @@ const chips = computed(() => {
 const kpis = computed(() => {
   const k = d.value.kpis, y = d.value.yesterday;
   return [
-    { label: 'Ventes nettes', value: m(k.sales), sub: y ? 'veille : ' + m(y.sales) + (y.changePct === null ? '' : ' · ' + signed(y.changePct)) : '' },
+    { label: 'Ventes nettes', value: m(k.sales), sub: (k.refundAmount ? 'brut ' + m(k.grossSales) + ' · ' : '') + (y ? 'veille : ' + m(y.sales) + (y.changePct === null ? '' : ' · ' + signed(y.changePct)) : '') },
     { label: 'Factures', value: fmtNum(k.orders), sub: y ? 'veille : ' + fmtNum(y.orders) : '' },
     { label: 'Panier moyen', value: m(k.avgBill), sub: y ? 'veille : ' + m(y.avgBill) : '' },
     { label: 'Marge brute', value: m(k.grossMargin), sub: k.sales ? Math.round((k.grossMargin / k.sales) * 100) + ' % des ventes' : '' },
-    { label: 'Articles vendus', value: fmtNum(k.itemsSold) },
     { label: 'Remises', value: m(k.discounts) },
     { label: 'Part tiers payant', value: m(k.insurerPart) },
-    { label: 'Annulations', value: fmtNum(k.voids) }
+    { label: 'Annulations', value: fmtNum(k.voids), sub: k.voids ? m(k.voidedAmount) + ' exclus' : '' },
+    { label: 'Remboursements', value: m(k.refundAmount), sub: k.refunds ? fmtNum(k.refunds) + ' avoir(s) déduit(s)' : '' }
   ];
 });
 const payTotal = computed(() => (d.value ? d.value.payments.reduce((a, p) => a + p.value, 0) : 0));

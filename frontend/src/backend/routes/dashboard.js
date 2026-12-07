@@ -35,8 +35,9 @@ route('GET', '/dashboard', async ({ query }) => {
   const pay = overview && overview.paymentMethods ? overview.paymentMethods : {};
   return {
     kpis: {
-      sales: k.revenue, orders: k.sales, avgBill: k.averageBasket, discounts: k.discounts, tax: 0, voids: k.voided,
-      refunds: 0, refundAmount: 0, heldOrders: (held || []).length, openTables: 0,
+      // ventes nettes = encaissé moins les avoirs de la période ; les annulations n'y sont jamais
+      sales: k.revenue, grossSales: k.grossRevenue ?? k.revenue, orders: k.sales, avgBill: k.averageBasket, discounts: k.discounts, tax: 0,
+      voids: k.voided, voidedAmount: k.voidedAmount || 0, refunds: k.refunds || 0, refundAmount: k.refundAmount || 0, heldOrders: (held || []).length, openTables: 0,
       lowStockCount: (low.totalElements ?? (low.content || []).length), nearExpiryCount: expiring.length, expiredCount: expired.length,
       insurerBalance: 0, insurerPart: k.payerAmount, grossMargin: k.grossMargin, itemsSold: k.itemsSold, variety: k.variety,
       prescriptions: k.prescriptions, paymentFees: k.paymentFees, expenses: k.expenses, purchases: k.purchases, creditGranted: k.creditGranted
@@ -70,8 +71,9 @@ route('GET', '/dashboard/today', async () => {
   return {
     date: d,
     kpis: {
-      sales: k.revenue || 0, orders: k.sales || 0, avgBill: k.averageBasket || 0, grossMargin: k.grossMargin || 0, discounts: k.discounts || 0,
-      insurerPart: k.payerAmount || 0, itemsSold: k.itemsSold || 0, voids: k.voided || 0, creditGranted: k.creditGranted || 0
+      sales: k.revenue || 0, grossSales: k.grossRevenue ?? k.revenue ?? 0, orders: k.sales || 0, avgBill: k.averageBasket || 0, grossMargin: k.grossMargin || 0,
+      discounts: k.discounts || 0, insurerPart: k.payerAmount || 0, itemsSold: k.itemsSold || 0, creditGranted: k.creditGranted || 0,
+      voids: k.voided || 0, voidedAmount: k.voidedAmount || 0, refunds: k.refunds || 0, refundAmount: k.refundAmount || 0
     },
     yesterday: prev ? { sales: prev.kpis.revenue, orders: prev.kpis.sales, avgBill: prev.kpis.averageBasket, changePct: pct } : null,
     payments: Object.entries(o.paymentMethods || {}).map(([mode, v]) => ({ label: PAY_FROM_JAVA[mode] || mode, value: Number(v) || 0 })).sort((a, b) => b.value - a.value),
