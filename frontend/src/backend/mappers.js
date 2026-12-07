@@ -147,8 +147,13 @@ export const PAY_TO_JAVA = {
 };
 export const PAY_FROM_JAVA = {
   CASH: 'Espèces', WAVE: 'Wave', ORANGE_MONEY: 'Orange Money', FREE_MONEY: 'Free Money', CARD: 'Carte bancaire',
-  CHEQUE: 'Chèque', TRANSFER: 'Virement', CREDIT: 'Crédit client', THIRD_PARTY: 'Tiers payant'
+  CHEQUE: 'Chèque', TRANSFER: 'Virement', CREDIT: 'Crédit client', THIRD_PARTY: 'Tiers payant',
+  CUSTOMER_CREDIT: 'Avoir sur le compte client', MIXED: 'Plusieurs modes'
 };
+const fmtAmount = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/ | /g, ' ');
+/** « Wave 425 + Espèces 1 000 » : détail d'un paiement ou d'un remboursement par mode. */
+export const splitText = (parts) => (parts || []).filter((p) => Number(p.amount) > 0)
+  .map((p) => (PAY_FROM_JAVA[p.method] || p.method) + ' ' + fmtAmount(p.amount)).join(' + ');
 export function payMethod(mode) {
   if (PAY_TO_JAVA[mode]) return PAY_TO_JAVA[mode];
   if (/cr[ée]dit/i.test(mode)) return 'CREDIT';
@@ -176,6 +181,9 @@ export function saleFromJava(s, productsById = {}) {
       BillItemID: l.id, BillID: s.id, ProductID: l.productId, ProductName: l.label, Category: p.Category || '',
       Qty: l.quantity, StockQty: stockQty, SaleUnit: l.mode === 'UNIT' ? 'unit' : 'box', UnitName: l.mode === 'UNIT' ? (p.UnitName || 'unité') : '',
       Price: n(l.unitPrice), ItemDiscount: n(l.discountAmount), TaxRate: n(l.vatRate), TaxAmount: 0, LineTotal: n(l.lineTotal),
+      // prix modifié à la caisse : prix catalogue au moment de la vente et motif
+      ListPrice: l.listPrice === null || l.listPrice === undefined ? null : n(l.listPrice), PriceEdited: yn(l.listPrice !== null && l.listPrice !== undefined),
+      PriceNote: l.priceNote || '',
       PrescriptionRequired: yn(l.rxRequired), ReturnedQty: n(l.returnedQty), LotsJSON: JSON.stringify(lots),
       BatchNo: lots.map((x) => x.lotNo).filter(Boolean).join(', '), ExpiryDate: lots.length ? lots[0].expiryDate : ''
     };
@@ -190,7 +198,9 @@ export function saleFromJava(s, productsById = {}) {
     TableNumber: '', CustomerID: s.customerId || '', CustomerName: s.customerName || 'Client de passage', Mobile: s.customerPhone || '',
     Cashier: s.cashierName || '', ShiftID: s.sessionId || '', Team: s.team || '', ItemCount: items.length, Subtotal: n(s.subtotal),
     DiscountAmount: n(s.discountTotal), TaxAmount: 0, ServiceCharge: 0, Tip: 0, GrandTotal: n(s.total), PaidAmount: n(s.paidAmount),
-    ChangeDue: n(s.changeAmount), PaymentMode: modes.length > 1 ? 'Combiné' : (modes[0] || ''), Status: refundStatus || STATUS[s.status] || s.status,
+    ChangeDue: n(s.changeAmount), PaymentMode: modes.length > 1 ? 'Combiné' : (modes[0] || ''),
+    // paiement combiné : part de chaque mode (« Wave 425 + Espèces 1 000 »)
+    PaymentDetail: modes.length > 1 ? splitText(s.payments || []) : '', Status: refundStatus || STATUS[s.status] || s.status,
     Kind: s.kind, RefundAmount: refunded, VoidRefundReason: s.voidReason || '', VoidedBy: s.voidedBy || '', RxVerified: yn(!!s.prescriptionCheckedBy),
     PrescriptionRef: s.prescriptionNumber || '', PrescriberName: s.prescriber || '', Notes: s.notes || '',
     InsurerID: s.payerId || '', CoverageRate: n(s.coveragePct), InsurerShare: n(s.payerAmount), PatientShare: n(s.patientAmount),

@@ -42,6 +42,10 @@ public class SaleLine extends TenantScoped {
     private int quantity;
     @Column(nullable = false)
     private long unitPrice;
+    /** Prix catalogue au moment de la vente quand le prix a été modifié à la caisse (null = prix catalogue). */
+    private Long listPrice;
+    /** Motif de la modification du prix. */
+    private String priceNote;
     @Column(nullable = false)
     private long discountAmount;
     @Column(nullable = false)

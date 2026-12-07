@@ -3,7 +3,7 @@
     <div class="sumChips">
       <div class="sumChip">Statut<b>{{ statusLabel(b.Status) }}</b></div>
       <div class="sumChip">Total<b>{{ m(b.GrandTotal) }}</b></div>
-      <div class="sumChip">Payé ({{ b.PaymentMode }})<b>{{ m(b.PaidAmount) }}</b></div>
+      <div class="sumChip">Payé ({{ b.PaymentDetail || b.PaymentMode }})<b>{{ m(b.PaidAmount) }}</b></div>
       <div v-if="num(b.RefundAmount)" class="sumChip">Remboursé<b>{{ m(b.RefundAmount) }}</b></div>
       <div class="sumChip">Caissier<b>{{ b.Cashier }}</b></div>
       <div v-if="num(b.InsurerShare)" class="sumChip">Tiers payant<b>{{ b.InsurerName }} {{ num(b.CoverageRate) }} %</b></div>
@@ -18,7 +18,7 @@
           <tr v-for="it in data.items" :key="it.BillItemID">
             <td>{{ it.ProductName }}<span v-if="it.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span></td>
             <td>{{ it.ExpiryDate ? fmtDate(it.ExpiryDate) : '-' }}</td>
-            <td class="num">{{ it.Qty }}<small v-if="num(it.ReturnedQty)" style="display:block;color:var(--danger);font-weight:700;white-space:nowrap">dont {{ it.ReturnedQty }} retourné(s)</small></td><td class="num">{{ m(it.Price) }}</td><td class="num">{{ m(it.TaxAmount) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
+            <td class="num">{{ it.Qty }}<small v-if="num(it.ReturnedQty)" style="display:block;color:var(--danger);font-weight:700;white-space:nowrap">dont {{ it.ReturnedQty }} retourné(s)</small></td><td class="num">{{ m(it.Price) }}<small v-if="it.PriceEdited === 'YES'" class="pEd" :title="it.PriceNote ? 'Motif : ' + it.PriceNote : ''">prix modifié · catalogue {{ m(it.ListPrice) }}</small></td><td class="num">{{ m(it.TaxAmount) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
           </tr>
         </tbody>
       </table>
@@ -27,6 +27,12 @@
       <h4 style="margin:13px 0 7px">Paiements</h4>
       <div v-for="p in data.payments" :key="p.PaymentID" class="tRow">
         <span class="tl">{{ p.PaymentMode }} ({{ statusLabel(p.Type) }}) {{ fmtDate(p.DateTime) }}{{ p.Reference ? ' · ' + p.Reference : '' }}</span><b>{{ m(p.Amount) }}</b>
+      </div>
+    </template>
+    <template v-if="(data.creditNotes || []).length">
+      <h4 style="margin:13px 0 7px">Remboursements (avoirs)</h4>
+      <div v-for="c in data.creditNotes" :key="c.Number" class="tRow">
+        <span class="tl">{{ c.Number }} · {{ fmtDate(c.DateTime) }} · {{ c.Detail }}<small v-if="c.Reason" style="display:block;color:var(--muted)">{{ c.Reason }}{{ c.By ? ' · ' + c.By : '' }}</small></span><b>{{ m(c.Total) }}</b>
       </div>
     </template>
     <p v-if="b.VoidRefundReason" class="fHint" style="margin-top:10px">Motif : {{ b.VoidRefundReason }}</p>
@@ -58,3 +64,7 @@ onMounted(async () => {
   if (r) data.value = r; else emit('close');
 });
 </script>
+
+<style scoped>
+.pEd { display: block; color: var(--warn-ink); font-weight: 700; font-size: 10.5px; white-space: nowrap; }
+</style>

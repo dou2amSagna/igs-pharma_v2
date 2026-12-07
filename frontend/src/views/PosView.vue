@@ -87,14 +87,23 @@
       <div v-if="pos.custOrderId" class="hint" style="padding:6px 16px 0">Commande client : <b>{{ pos.custOrderId }}</b> (l'acompte est déduit à l'encaissement)</div>
       <div class="cartCols"><span>Article</span><span style="text-align:center">Qté</span><span style="text-align:right">Montant</span></div>
       <div class="cartItems">
-        <div v-if="!pos.cart.length" class="empty"><div class="eIc"><AppIcon name="cart" :size="32" /></div>Panier vide.<br><small>Touchez un produit pour l'ajouter.</small></div>
+        <div v-if="!pos.cart.length" class="empty"><div class="eIc"><AppIcon name="cart" :size="32" /></div>Panier vide.<br><small>Touchez un produit pour l'ajouter.</small><small v-if="pos.canEditPrice" class="eTip"><AppIcon name="edit" :size="11" /> Le prix d'une ligne se modifie avec son bouton crayon.</small></div>
         <div v-for="c in pos.cart" :key="c.key" class="cartRow">
           <button class="del" title="Retirer" @click="pos.removeLine(c.key)"><AppIcon name="trash" :size="15" /></button>
           <div class="cn" :title="c.name">{{ c.name }}<select v-if="(PK[c.productId] || []).length" class="unitSel" :value="c.unit || 'box'" title="Vendre à la boîte, à la plaquette, au sachet…" @click.stop @change="pos.setUnit(c.key, $event.target.value)"><option value="box">boîte · {{ m(boxPrice(c.productId)) }}</option><option v-for="u in PK[c.productId]" :key="u.key" :value="u.key">{{ u.name }} · {{ m(u.price) }}</option></select><span v-else-if="c.unit && c.unit !== 'box'" class="pill lime" style="margin-left:4px">{{ c.unitName }}</span><span v-if="yes(c.prescriptionRequired)" class="tag-rx">Rx</span><span v-if="c.drugList" class="tag-rx" style="background:var(--danger)">Liste {{ c.drugList }}</span>
+            <span class="pRow">
+              <button v-if="pos.canEditPrice" type="button" class="pBtn" :class="{ on: c.priceEdited }" :aria-label="'Modifier le prix de ' + c.name + ', actuellement ' + m(c.price) + (c.unitName ? ' le ' + c.unitName : ' la boîte')" title="Modifier le prix" @click.stop="editLine(c)"><AppIcon name="edit" :size="11" />{{ m(c.price) }}<span v-if="c.unitName" class="pU">/{{ c.unitName }}</span></button>
+              <span v-else class="pBtn off" title="Modification du prix réservée (Paramètres > Caisse)"><AppIcon name="lock" :size="10" />{{ m(c.price) }}</span>
+              <template v-if="c.priceEdited">
+                <s class="pOld" :title="'Prix catalogue : ' + m(c.listPrice)"><span class="srOnly">prix catalogue </span>{{ m(c.listPrice) }}</s>
+                <span class="pTag">Prix modifié</span>
+                <button type="button" class="pUndo" :aria-label="'Rétablir le prix catalogue de ' + c.name" title="Rétablir le prix catalogue" @click.stop="pos.resetPrice(c.key)"><AppIcon name="refresh" :size="10" />Rétablir</button>
+              </template>
+            </span>
+            <small v-if="c.priceEdited && c.priceNote" class="edited">Motif : {{ c.priceNote }}</small>
             <small v-if="lotsOfLine(c)" style="color:var(--muted)">{{ lotsOfLine(c) }}</small>
             <small v-if="c.outOfStock" style="color:var(--warn-ink)">Vendu hors stock (stock logiciel 0)</small>
             <small v-if="pos.countingLots[c.productId]" style="color:var(--warn-ink)">⚠ Lot en cours d'inventaire · prévenez {{ pos.countingLots[c.productId].counter }}</small>
-            <small v-if="c.priceEdited" class="edited">Prix modifié : {{ m(c.price) }} (catalogue {{ m(c.listPrice) }})</small>
             <small v-if="num(c.itemDiscount)">Remise ligne : {{ m(c.itemDiscount) }}</small>
             <small v-if="pos.insurerId && !c.reimbursable" style="color:var(--warn-ink)">Non pris en charge</small></div>
           <div class="qtyCtl">
@@ -102,8 +111,15 @@
             <span class="qv">{{ c.qty }}</span>
             <button @click="pos.setQty(c.key, 1)"><AppIcon name="plus" :size="12" /></button>
           </div>
-          <div class="lp" title="Toucher pour modifier le prix ou faire une remise" @click="editLine(c)">{{ m(c.qty * c.price - num(c.itemDiscount)) }}</div>
+          <button type="button" class="lp" :class="{ edited: c.priceEdited }" :aria-label="'Montant de la ligne ' + m(c.qty * c.price - num(c.itemDiscount)) + ' : modifier le prix ou la remise'" title="Modifier le prix ou faire une remise" @click="editLine(c)">{{ m(c.qty * c.price - num(c.itemDiscount)) }}<AppIcon name="edit" :size="10" class="lpIc" /></button>
         </div>
+      </div>
+      <div v-if="pos.editedLines.length" class="priceNotice" role="status">
+        <AppIcon name="edit" :size="14" />
+        <span><b>{{ pos.editedLines.length }} prix modifié{{ pos.editedLines.length > 1 ? 's' : '' }}</b> ·
+          <template v-if="pos.hasPricePerm">tracé{{ pos.editedLines.length > 1 ? 's' : '' }} sur la facture et dans le journal</template>
+          <template v-else-if="pos.approvals['price:write']">validé par {{ pos.approvals['price:write'].by }}</template>
+          <template v-else>validation d'un responsable demandée à l'encaissement</template></span>
       </div>
       <div class="cartTotals">
         <div v-if="yes(s.AllowDiscount)" class="tRow">
@@ -165,7 +181,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch, shallowRef, markRaw, toRaw } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import ProductImage from '../components/ProductImage.vue';
 import ProductModal from '../components/ProductModal.vue';
@@ -186,6 +202,7 @@ import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { useOffline } from '../stores/offline.js';
 import { printQuote } from '../utils/print.js';
+import { askApproval } from '../utils/approval.js';
 import { packLevels, unitInfo, describeStock } from '../utils/packaging.js';
 import { money, num, yes, fmtNum, fmtDate, daysUntil, r2 } from '../utils/format.js';
 
@@ -257,20 +274,51 @@ onMounted(async () => {
   document.addEventListener('keydown', onKey);
 });
 onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
-watch(() => pos.search, () => { limit.value = 60; });
+/*
+ * Recherche rapide : chaque article a son texte de recherche calculé une fois par chargement du catalogue (minuscules,
+ * sans accents, nom + DCI + code + code-barres + laboratoire...), hors réactivité. Une frappe ne parcourt plus que des
+ * chaînes simples (quelques ms pour 7 000 articles) au lieu de relire chaque champ de chaque article. La saisie est
+ * prise en compte après une courte pause (120 ms) ; Entrée (code-barres) agit tout de suite.
+ */
+const fold = (v) => String(v ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const SEARCH_FIELDS = ['ProductName', 'DCI', 'ProductCode', 'Barcode', 'Brand', 'Category', 'SubCategory', 'SizeVolume'];
+const searchIndex = shallowRef([]);
+let codeIndex = new Map();
+watch([() => pos.products, () => pos.products.length], () => {
+  const codes = new Map();
+  searchIndex.value = markRaw(pos.products.map((p) => {
+    const r = toRaw(p);
+    [r.Barcode, r.ProductCode].forEach((c) => { const k = String(c || '').trim().toLowerCase(); if (k && !codes.has(k)) codes.set(k, p); });
+    return { p, cat: r.Category, hay: fold(SEARCH_FIELDS.map((k) => r[k] || '').join(' ')) };
+  }));
+  codeIndex = codes;
+}, { immediate: true });
+const query = ref(String(pos.search || '').trim());
+let queryTimer = null;
+watch(() => pos.search, (v) => {
+  limit.value = 60;
+  clearTimeout(queryTimer);
+  const q = String(v || '').trim();
+  if (!q) { query.value = ''; return; }
+  queryTimer = setTimeout(() => { query.value = q; }, 120);
+});
+onBeforeUnmount(() => clearTimeout(queryTimer));
 
 const orderTypes = computed(() => session.listOpts('Order Type', ['Vente directe', 'Comptoir', 'Livraison', 'Retrait']));
 const catButtons = computed(() => [{ CategoryName: 'Tous', Icon: 'layers' }, ...pos.categories]);
 const visible = computed(() => {
-  const q = String(pos.search || '').toLowerCase().trim();
-  return pos.products.filter((p) => {
-    if (pos.category !== 'Tous' && p.Category !== pos.category) return false;
-    if (!q) return true;
-    // recherche mot par mot, dans n'importe quel ordre (« aclav 1g » trouve « ACLAV SACHET 1G/125MG »)
-    const hay = ['ProductName', 'ProductCode', 'Barcode', 'Category', 'Brand', 'SubCategory', 'SizeVolume'].map((f) => String(p[f] || '').toLowerCase()).join(' ');
-    return q.split(/\s+/).every((w) => hay.includes(w));
+  // recherche mot par mot, dans n'importe quel ordre et sans accents (« aclav 1g » trouve « ACLAV SACHET 1G/125MG »)
+  const words = fold(query.value).split(/s+/).filter(Boolean);
+  const cat = pos.category;
+  const out = [];
+  for (const x of searchIndex.value) {
+    if (cat !== 'Tous' && x.cat !== cat) continue;
+    if (words.length && !words.every((w) => x.hay.includes(w))) continue;
+    out.push(x.p);
+  }
   // articles en stock d'abord : le catalogue de base compte des milliers d'articles jamais reçus
-  }).sort((a, b) => (num(b.CurrentStock) > 0) - (num(a.CurrentStock) > 0));
+  const inStock = (p) => num(toRaw(p).CurrentStock) > 0;
+  return out.sort((a, b) => inStock(b) - inStock(a));
 });
 const shownProducts = computed(() => visible.value.slice(0, limit.value));
 const taxLabel = computed(() => {
@@ -298,8 +346,8 @@ function fefo(p) {
   return { lotNo: l.LotNo || 'sans n°', exp: l.ExpiryDate ? l.ExpiryDate.slice(5, 7) + '/' + l.ExpiryDate.slice(2, 4) : '', rest: l.rest, restTxt: packLevels(p).length ? describeStock(p, l.rest) : fmtNum(l.rest), more: lots.length - i - 1, cls: d !== null && d <= 90 ? 'near' : '',
     title: 'Lots dans l\'ordre FEFO :\n' + lots.slice(i).map((x) => `${x.ExpiryDate ? 'Exp. ' + x.ExpiryDate : 'sans date'} · reste ${packLevels(p).length ? describeStock(p, x.rest) : fmtNum(x.rest)}`).join('\n') };
 }
-// calculé une fois par changement de panier ou de catalogue
-const F = computed(() => Object.fromEntries(pos.products.map((p) => [p.ProductID, fefo(p)])));
+// lot FEFO des seuls articles affichés (pas des milliers du catalogue) : recalculé au changement de panier ou d'affichage
+const F = computed(() => Object.fromEntries(shownProducts.value.map((p) => [p.ProductID, fefo(p)])));
 /** Ligne du panier : lots pris (FEFO) et ce qui reste dans le lot en cours. */
 function lotsOfLine(c) {
   const p = pos.product(c.productId);
@@ -322,7 +370,10 @@ function expiry(p) {
 function barcodeHit() {
   const q = String(pos.search || '').trim().toLowerCase();
   if (!q) return;
-  const hit = pos.products.find((p) => String(p.Barcode).toLowerCase() === q || String(p.ProductCode).toLowerCase() === q);
+  // Entrée : pas d'attente de la pause de saisie
+  clearTimeout(queryTimer);
+  query.value = String(pos.search || '').trim();
+  const hit = codeIndex.get(q);
   if (hit) { pos.addToCart(hit.ProductID); pos.search = ''; searchEl.value && searchEl.value.focus(); }
   else if (visible.value.length === 1) { pos.addToCart(visible.value[0].ProductID); pos.search = ''; }
 }
@@ -332,18 +383,53 @@ async function refresh() {
 }
 
 
-/** Toucher le montant d'une ligne : modifier le prix unitaire (si autorisé) et/ou la remise de la ligne. */
+const PRICE_REASONS = ['Prix étiquette', 'Prix négocié', 'Geste commercial', 'Erreur de prix catalogue', 'Alignement sur la concurrence'];
+const SCOPE_SALE = 'Cette vente seulement';
+const SCOPE_CATALOG = 'Cette vente et la fiche article (nouveau prix catalogue)';
+
+/**
+ * Modifier le prix d'une ligne (et/ou sa remise). Le prix modifié vaut pour cette vente : le prix catalogue reste sur la
+ * ligne, le motif et le valideur sont tracés. Sans le droit « Modifier les prix », un responsable valide avec son PIN.
+ * Avec le droit, le nouveau prix peut aussi être enregistré sur la fiche article (historique des prix).
+ */
 async function editLine(c) {
+  const priceOk = pos.canEditPrice && (off.online || pos.hasPricePerm);
+  const unitLabel = c.unitName || 'boîte';
   const fields = [];
-  if (pos.canEditPrice) fields.push({ key: 'price', label: 'Prix unitaire', type: 'number', value: c.price, hint: 'Prix catalogue : ' + m(c.listPrice) + '. Le prix modifié est tracé (rapport « Prix modifiés »).' });
+  if (priceOk) {
+    fields.push({ key: 'price', label: 'Prix unitaire (' + unitLabel + ')', type: 'number', value: c.price,
+      hint: 'Prix catalogue : ' + m(c.listPrice) + (pos.hasPricePerm ? '' : ' · validation d\'un responsable (PIN) si le prix change') });
+    fields.push({ key: 'note', label: 'Motif du prix modifié', value: c.priceNote || '', options: PRICE_REASONS, placeholder: 'Ex. prix étiquette' });
+    if (pos.hasPricePerm && off.online && (!c.unit || c.unit === 'box' || c.unit === 'L1')) fields.push({ key: 'scope', label: 'Appliquer à', type: 'select', value: SCOPE_SALE, options: [SCOPE_SALE, SCOPE_CATALOG] });
+  }
   if (yes(s.value.AllowDiscount)) fields.push({ key: 'disc', label: 'Remise sur la ligne (montant)', type: 'number', value: c.itemDiscount || 0 });
-  if (!fields.length) { ui.toast('Modification du prix et remises non autorisées.', true); return; }
-  const f = await ui.form({ title: c.name, icon: 'edit', okLabel: 'Appliquer', fields, message: `Quantité ${c.qty}` + (pos.canEditPrice ? '' : ' · modification du prix réservée aux pharmaciens et responsables') });
+  if (!fields.length) { ui.toast(pos.canEditPrice ? 'Hors ligne : seul un utilisateur ayant le droit « Modifier les prix » peut changer un prix.' : 'Modification du prix et remises non autorisées.', true); return; }
+  const why = !pos.canEditPrice ? ' · modification du prix réservée (Paramètres)' : !priceOk ? ' · hors ligne : prix modifiable seulement avec le droit « Modifier les prix »' : '';
+  const f = await ui.form({ title: c.name, icon: 'edit', okLabel: 'Appliquer', fields, message: 'Quantité ' + fmtNum(c.qty) + ' ' + unitLabel + (c.qty > 1 ? 's' : '') + why });
   if (!f) return;
-  if (f.price !== undefined) {
-    const np = r2(f.price);
-    if (!(np >= 0)) { ui.toast('Prix invalide.', true); return; }
-    pos.setPrice(c.key, np);
+  if (f.price !== undefined && String(f.price).trim() !== '') {
+    const np = Math.round(num(f.price));
+    if (!(np >= 0) || String(f.price).trim() === '' || Number.isNaN(Number(f.price))) { ui.toast('Prix invalide.', true); return; }
+    const note = String(f.note || '').trim();
+    const toCatalog = f.scope === SCOPE_CATALOG;
+    if (Math.abs(np - num(c.listPrice)) > 0.001) {
+      if (!note) { ui.toast('Indiquez le motif du prix modifié (il figure dans le journal et le rapport « Prix modifiés »).', true); return; }
+      if (toCatalog) {
+        const r = await ui.run('Nouveau prix de l\'article...', () => api.put('/products/' + encodeURIComponent(c.productId) + '/sale-price', { price: np, unit: c.unit || 'box', reason: note }));
+        if (!r) return;
+        pos.applyCatalogPrice(c.productId, c.unit || 'box', np);
+        ui.toast('Nouveau prix catalogue de ' + c.name + ' : ' + m(np) + '.');
+      } else {
+        if (!pos.hasPricePerm && !pos.approvals['price:write']) {
+          const a = await askApproval('price:write', c.name + ' : ' + m(c.listPrice) + ' → ' + m(np) + ' (' + note + ').');
+          if (!a) return;
+          pos.setApproval('price:write', a.token, a.by);
+        }
+        pos.setPrice(c.key, np, note);
+      }
+    } else {
+      pos.setPrice(c.key, np, '');
+    }
   }
   if (f.disc !== undefined) {
     const n = r2(f.disc);
@@ -423,6 +509,25 @@ const onKey = (e) => {
 </script>
 
 <style scoped>
+/* prix d'une ligne : bouton visible (crayon), prix catalogue barré, badge et retour au prix catalogue */
+.pRow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
+.pBtn { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 1px 7px; border: 1px dashed var(--line2); border-radius: 7px; background: var(--card); color: var(--ink); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.pBtn:hover, .pBtn:focus-visible { border-style: solid; border-color: var(--price); color: var(--price); }
+.pBtn.on { border-style: solid; border-color: var(--warn-ink); color: var(--warn-ink); background: var(--warn-bg); }
+.pBtn.off { cursor: default; color: var(--muted); border-style: solid; }
+.pU { font-weight: 500; color: var(--muted); }
+.pOld { font-size: 10.5px; color: var(--muted); }
+.pTag { padding: 1px 6px; border-radius: 999px; background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-ink); font-size: 9.5px; font-weight: 800; letter-spacing: .2px; text-transform: uppercase; }
+.pUndo { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; padding: 0 6px; border: none; border-radius: 6px; background: none; color: var(--brand); font: inherit; font-size: 10.5px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.pUndo:hover, .pUndo:focus-visible { background: var(--softer); }
+.cartRow .lp { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; border: none; background: none; padding: 4px 2px; border-radius: 7px; font: inherit; font-weight: 700; font-size: 13px; color: inherit; }
+.cartRow .lp:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.cartRow .lp.edited { color: var(--warn-ink); }
+.lpIc { opacity: .45; flex: none; }
+.cartRow .lp:hover .lpIc, .cartRow .lp:focus-visible .lpIc { opacity: 1; }
+.priceNotice { display: flex; align-items: center; gap: 7px; margin: 6px 12px 0; padding: 6px 10px; border-radius: 9px; background: var(--warn-bg); border: 1px solid var(--warn-ink); color: var(--ink); font-size: 11.5px; }
+.priceNotice :deep(svg) { color: var(--warn-ink); flex: none; }
+.eTip { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 6px; color: var(--muted); }
 .tp select { width: auto; max-width: 190px; padding: 5px 7px; border-radius: 8px; font-size: 12.5px; }
 .edited { color: var(--infoc) !important; font-weight: 700 !important; }
 .cashBox { background: var(--softer); border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px; margin-top: 8px; display: grid; gap: 7px; }

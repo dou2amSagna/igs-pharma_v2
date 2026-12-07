@@ -39,6 +39,15 @@ route('POST', '/auth/staff-login', async () => {
   throw new Error('Sur IGS Pharma v2, chaque employé se connecte avec l\'identifiant pharmacie, son identifiant et son mot de passe (onglet Officine).');
 });
 
+/**
+ * Validation d'un responsable pour une action sensible (prix modifié, remise, annulation) : identifiant + PIN du
+ * responsable, qui doit lui-même avoir le droit demandé. Renvoie un jeton à joindre à la vente (valable quelques minutes).
+ */
+route('POST', '/auth/approval', async ({ body }) => {
+  const r = await java.post('/auth/approvals', { username: String(body.username || '').trim(), pin: String(body.pin || ''), permission: body.permission });
+  return { token: r.approvalToken, approverName: r.approverName, expiresAt: r.expiresAt };
+});
+
 route('POST', '/auth/logout', async () => { await java.post('/auth/logout', {}, { noRefresh: true }).catch(() => {}); return {}; });
 
 route('GET', '/auth/me', async () => {

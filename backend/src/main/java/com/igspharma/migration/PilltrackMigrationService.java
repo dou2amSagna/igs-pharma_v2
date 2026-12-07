@@ -1003,8 +1003,8 @@ public class PilltrackMigrationService {
             long cost = money(a.get("Coût remis en stock"));
             int n = jdbc.update("""
                     insert into credit_notes (id, tenant_id, number, sale_id, reason, total, refund_method, restocked, lines, created_by,
-                                              created_at, legacy_ref)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, '[]'::jsonb, ?, ?, ?)
+                                              created_at, legacy_ref, refund_split)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, '[]'::jsonb, ?, ?, ?, '[]'::jsonb)
                     on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
                     """, UUID.randomUUID(), run.tenantId, cut("PT-" + number, 30), saleId, cut(Optional.ofNullable(a.get("Motif")).orElse("Retour"), 300),
                     Math.max(0, money(a.get("Total TTC"))), Optional.ofNullable(method(run, a.get("Remboursé par"))).orElse("CASH"), cost > 0,

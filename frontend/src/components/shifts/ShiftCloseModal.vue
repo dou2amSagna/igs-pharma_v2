@@ -150,7 +150,7 @@ async function notifyClose(id) {
   try { r = await api.get('/shifts/' + encodeURIComponent(id) + '/summary'); } catch (e) { return; }
   const sh = r.shift, sm = r.summary;
   const lines = [`${session.settings.BusinessName} · clôture de caisse ${sh.ShiftID}`, `Caissier : ${sh.Username}`, `${fmtDate(sh.OpeningTime)} → ${fmtDate(sh.ClosingTime)}`, `Factures : ${sm.billCount}`];
-  if (!sm.blind) { (sm.byMode || []).forEach((b) => lines.push(`${b.mode} : ${m(b.total)}`)); lines.push(`Total ventes : ${m(sm.totalSales)}`, `Espèces attendues : ${m(sm.expectedCash)}`); }
+  if (!sm.blind) { (sm.byMode || []).forEach((b) => lines.push(`${b.mode} : ${m(b.net ?? b.total)}${b.refunded ? ` (dont ${m(b.refunded)} remboursé)` : ''}`)); if (sm.refunds) lines.push(`Remboursements : ${m(sm.refunds)}`); lines.push(`Total ventes : ${m(sm.totalSales)}`, `Espèces attendues : ${m(sm.expectedCash)}`); }
   lines.push(`Espèces comptées : ${m(sh.ActualCash)}`);
   if (!sm.blind) lines.push(`Écart : ${m(sh.Difference)}`);
   const text = encodeURIComponent(lines.join('\n'));

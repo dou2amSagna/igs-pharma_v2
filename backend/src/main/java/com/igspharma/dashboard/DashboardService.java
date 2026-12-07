@@ -8,6 +8,7 @@ import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SaleService;
+import com.igspharma.pos.domain.CreditNote;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,6 +27,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,8 +80,24 @@ public class DashboardService {
     }
 
     @Schema(description = "Compte rendu journalier (CRJ) avec comparaisons et alertes")
+    /**
+     * @param paymentMethods net encaissé par mode (encaissé moins remboursé)
+     * @param payments       détail par mode : encaissé, remboursé, net
+     */
     public record Overview(LocalDate date, Kpis today, List<Comparison> comparisons, SaleDtos.DailySummary teams,
-                           Map<String, Long> paymentMethods, Alerts alerts) {
+                           Map<String, Long> paymentMethods, Alerts alerts, List<PaymentLine> payments) {
+    }
+
+    /**
+     * Encaissements d'un mode sur une période : ventes encaissées (hors annulées) et remboursements des avoirs faits
+     * sur la période, répartis par mode. CREDIT = ventes à crédit (les avoirs gardés sur le compte du client y sont
+     * déduits) ; THIRD_PARTY = part du tiers payant. La somme des nets égale les ventes nettes.
+     *
+     * @param sales  ventes ayant un paiement dans ce mode
+     * @param refunds avoirs ayant une part remboursée dans ce mode
+     */
+    @Schema(description = "Encaissé, remboursé et net d'un mode de paiement sur une période")
+    public record PaymentLine(String method, long received, long refunded, long net, long sales, long refunds, long fees) {
     }
 
     public record SeriesPoint(String period, long revenue, long sales, long grossMargin, long averageBasket) {
@@ -123,23 +141,10 @@ public class DashboardService {
                 compare("Veille", today, date.minusDays(1)),
                 compare("Même jour la semaine dernière", today, date.minusWeeks(1)),
                 compare("Même jour l'an dernier", today, date.minusYears(1)));
-        ZoneId zone = zone();
+        List<PaymentLine> payments = payments(date, date);
         Map<String, Long> methods = new LinkedHashMap<>();
-        jdbc.query("""
-                select p.method, sum(p.amount) from sale_payments p join sales s on s.id = p.sale_id
-                where s.status = 'COMPLETED' and s.completed_at >= ? and s.completed_at < ?
-                group by p.method order by 2 desc
-                """, rs -> {
-            methods.put(rs.getString(1), rs.getLong(2));
-        }, start(date, zone), start(date.plusDays(1), zone));
-        jdbc.query("""
-                select refund_method, sum(total) from credit_notes
-                where refund_method <> 'CUSTOMER_CREDIT' and created_at >= ? and created_at < ? group by 1
-                """, rs -> {
-            methods.merge(rs.getString(1), -rs.getLong(2), Long::sum);
-        }, start(date, zone), start(date.plusDays(1), zone));
-        methods.values().removeIf(v -> v <= 0); // un mode seulement remboursé ce jour n'a pas de part à afficher
-        return new Overview(date, today, comparisons, sales.daily(date), methods, alerts(date));
+        payments.forEach(p -> methods.put(p.method(), p.net()));
+        return new Overview(date, today, comparisons, sales.daily(date), methods, alerts(date), payments);
     }
 
     private Comparison compare(String label, Kpis current, LocalDate other) {
@@ -150,6 +155,45 @@ public class DashboardService {
     }
 
     @Transactional(readOnly = true)
+    /** Encaissements par mode sur une période (voir {@link PaymentLine}), du plus gros net au plus petit. */
+    public List<PaymentLine> payments(LocalDate from, LocalDate to) {
+        if (to.isBefore(from)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "La date de fin précède la date de début");
+        }
+        ZoneId zone = zone();
+        Timestamp a = start(from, zone);
+        Timestamp b = start(to.plusDays(1), zone);
+        Map<String, long[]> by = new LinkedHashMap<>(); // received, refunded, sales, refunds, fees
+        jdbc.query("""
+                select p.method, sum(p.amount), count(distinct s.id), coalesce(sum(p.fee_amount), 0)
+                from sale_payments p join sales s on s.id = p.sale_id
+                where s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA') and s.completed_at >= ? and s.completed_at < ?
+                group by 1
+                """, rs -> {
+            long[] v = by.computeIfAbsent(rs.getString(1), k -> new long[5]);
+            v[0] += rs.getLong(2);
+            v[2] += rs.getLong(3);
+            v[4] += rs.getLong(4);
+        }, a, b);
+        // avoirs : chaque part va à son mode ; un avoir gardé sur le compte du client diminue le crédit client
+        jdbc.query("""
+                select case when x ->> 'method' = 'CUSTOMER_CREDIT' then 'CREDIT' else x ->> 'method' end,
+                       sum((x ->> 'amount')::bigint), count(distinct cn.id)
+                from credit_notes cn cross join lateral jsonb_array_elements(%s) x
+                where cn.created_at >= ? and cn.created_at < ?
+                group by 1
+                """.formatted(CreditNote.SPLIT_SQL), rs -> {
+            long[] v = by.computeIfAbsent(rs.getString(1), k -> new long[5]);
+            v[1] += rs.getLong(2);
+            v[3] += rs.getLong(3);
+        }, a, b);
+        return by.entrySet().stream()
+                .map(e -> new PaymentLine(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[0] - e.getValue()[1],
+                        e.getValue()[2], e.getValue()[3], e.getValue()[4]))
+                .sorted(Comparator.comparingLong(PaymentLine::net).reversed())
+                .toList();
+    }
+
     public Kpis kpis(LocalDate from, LocalDate to) {
         ZoneId zone = zone();
         Timestamp a = start(from, zone);

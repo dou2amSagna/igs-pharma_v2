@@ -9,6 +9,20 @@
     </div>
   </PageHead>
   <div v-if="!rows" class="skel" style="height:380px"></div>
+  <!-- encaissements par mode sur la période : même calcul que le tableau de bord et la caisse -->
+  <section v-if="rows && pay && pay.length" class="payBand" aria-label="Encaissements par mode de paiement sur la période">
+    <div v-for="p in pay" :key="p.method" class="payCard">
+      <span class="pcL"><PayModeIcon :mode="p.label" :size="16" />{{ p.label }}</span>
+      <b class="pcV">{{ money(p.net, session.settings) }}</b>
+      <small v-if="p.refunded">encaissé {{ money(p.received, session.settings) }} · remboursé {{ money(p.refunded, session.settings) }}</small>
+      <small v-else>{{ fmtNum(p.sales) }} vente(s)</small>
+    </div>
+    <div class="payCard tot">
+      <span class="pcL">Total net</span>
+      <b class="pcV">{{ money(payTotal, session.settings) }}</b>
+      <small>{{ periodLabel }}</small>
+    </div>
+  </section>
   <div v-if="rows && selfCount && session.permissions.seesRevenue !== false" class="selfNote"><AppIcon name="alert" :size="15" />{{ selfCount }} vente(s) préparée(s) et encaissée(s) par la même personne sur la période. <button class="btn ghost sm" @click="onlySelf = !onlySelf">{{ onlySelf ? 'Tout afficher' : 'Les afficher' }}</button></div>
   <DataTable v-if="rows" :rows="shownRows" :columns="cols" export-name="Factures" empty-icon="bill" row-key="BillID" search-placeholder="Facture, client, produit...">
     <template #cell-BillNo="{ value }"><b>{{ value }}</b></template>
@@ -32,6 +46,7 @@
       </div>
     </template>
     <template #cell-GrandTotal="{ value }"><b>{{ money(value, session.settings) }}</b></template>
+    <template #cell-PaymentMode="{ row }">{{ row.PaymentMode }}<small v-if="row.PaymentDetail" class="payDet">{{ row.PaymentDetail }}</small></template>
     <template #cell-Status="{ value }"><StatusPill :status="value" /></template>
     <template #cell-RxVerified="{ value }"><span v-if="value === 'YES'" class="tag-rx">Rx</span></template>
     <template #cell-SelfCashed="{ row }"><span v-if="row.SelfCashed === 'YES'" class="selfTag" title="Panier préparé et encaissé par la même personne (pharmacien qui encaisse aussi)">Préparée et encaissée par {{ row.Cashier }}</span><span v-else-if="row.PreparedBy && row.PreparedBy !== row.Cashier" style="font-size:12px;color:var(--muted)">{{ row.PreparedBy }}</span></template>
@@ -53,6 +68,7 @@ import AppIcon from '../components/AppIcon.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
 import BillViewModal from '../components/BillViewModal.vue';
+import PayModeIcon from '../components/PayModeIcon.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -81,9 +97,19 @@ const shortProducts = (row) => (row.Lines || []).slice(0, 2).map((l) => cut(l.na
 const selfCount = computed(() => (rows.value || []).filter((r) => r.SelfCashed === 'YES').length);
 const shownRows = computed(() => (onlySelf.value ? rows.value.filter((r) => r.SelfCashed === 'YES') : rows.value));
 
+// encaissements par mode (profils qui voient le chiffre d'affaires) : net = encaissé moins remboursé
+const pay = ref(null);
+const payTotal = computed(() => (pay.value || []).reduce((a, p) => a + p.net, 0));
+const dmy = (d) => String(d).slice(8, 10) + '/' + String(d).slice(5, 7);
+const periodLabel = computed(() => (from.value === to.value ? 'le ' + dmy(from.value) : 'du ' + dmy(from.value) + ' au ' + dmy(to.value)));
+async function loadPay() {
+  if (session.permissions.seesRevenue === false) { pay.value = null; return; }
+  try { pay.value = (await api.get('/bills/payments', { fromDate: from.value, toDate: to.value })).rows.filter((p) => p.received || p.refunded); } catch (e) { pay.value = null; }
+}
 async function load() {
   const r = await ui.run('Chargement...', () => api.get('/modules/bills', { fromDate: from.value, toDate: to.value, status: status.value, limit: 2000 }));
   if (r) rows.value = r.rows;
+  loadPay();
 }
 async function voidBill(b) {
   const reasons = session.listOpts('Void Reason', ['Erreur de saisie']);
@@ -96,28 +122,41 @@ async function voidBill(b) {
   const ok = await ui.run('Annulation...', () => api.post('/bills/' + encodeURIComponent(b.BillID) + '/void', { reason: f.reason }));
   if (ok) { ui.toast('Facture annulée.'); pos.invalidate(); load(); }
 }
+// rembourser : par défaut comme le client a payé (paiement combiné : chaque mode récupère sa part), ou par un mode choisi
+const ORIGINAL = 'Comme le client a payé';
+const KEEP = 'Avoir gardé sur le compte du client';
 async function refund(b) {
   const reasons = session.listOpts('Refund Reason', ['Produit retourné']);
   const remaining = (num(b.InsurerShare) > 0 ? num(b.PatientShare) : num(b.GrandTotal)) - num(b.RefundAmount);
+  const paidWith = b.PaymentDetail || b.PaymentMode;
+  const modes = [ORIGINAL, 'Espèces', 'Wave', 'Orange Money', 'Free Money', 'Carte bancaire', ...(b.CustomerID ? [KEEP] : [])];
   const f = await ui.form({
     title: 'Rembourser ' + b.BillNo, icon: 'wallet', okLabel: 'Rembourser',
-    message: 'Reste remboursable : <b>' + money(remaining, session.settings) + '</b>',
+    message: 'Reste remboursable : <b>' + money(remaining, session.settings) + '</b><br>Payé : <b>' + paidWith + '</b>',
     fields: [
       { key: 'amount', label: 'Montant (vide = totalité)', type: 'number', value: '' },
+      { key: 'method', label: 'Rembourser par', type: 'select', value: ORIGINAL, options: modes, hint: b.PaymentDetail ? '« ' + ORIGINAL + ' » rend à chaque mode sa part (' + b.PaymentDetail + ').' : '' },
       { key: 'reason', label: 'Motif *', value: reasons[0], options: reasons, required: true },
-      { key: 'restock', label: 'Remettre les articles en stock ?', type: 'select', value: 'Oui', options: ['Oui', 'Non'] },
-      ...(b.CustomerID ? [{ key: 'by', label: 'Remboursé par', type: 'select', value: 'Argent rendu au client', options: ['Argent rendu au client', 'Gardé en avoir sur le compte du client'] }] : [])
+      { key: 'restock', label: 'Remettre les articles en stock ?', type: 'select', value: 'Oui', options: ['Oui', 'Non'] }
     ]
   });
   if (!f) return;
-  const ok = await ui.run('Remboursement...', () => api.post('/bills/' + encodeURIComponent(b.BillID) + '/refund', { amount: f.amount, reason: f.reason, restock: f.restock === 'Oui', keepAsCredit: f.by === 'Gardé en avoir sur le compte du client' }));
-  if (ok) { ui.toast('Remboursement enregistré.'); pos.invalidate(); load(); }
+  const method = f.method === ORIGINAL ? 'ORIGINAL' : f.method === KEEP ? 'CUSTOMER_CREDIT' : f.method;
+  const r = await ui.run('Remboursement...', () => api.post('/bills/' + encodeURIComponent(b.BillID) + '/refund', { amount: f.amount, reason: f.reason, restock: f.restock === 'Oui', method }));
+  if (r) { ui.toast('Avoir ' + r.creditNote.number + ' : ' + money(r.creditNote.total, session.settings) + ' remboursé (' + r.creditNote.detail + ').'); pos.invalidate(); load(); }
 }
 onMounted(load);
 </script>
 
 <style scoped>
 .selfTag { font-size: 11.5px; font-weight: 700; color: #8A4B00; background: #FDF0D5; border-radius: 99px; padding: 2px 8px; white-space: nowrap; }
+.payBand { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.payCard { display: grid; gap: 2px; min-width: 150px; padding: 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.payCard.tot { border-color: var(--brand); background: var(--softer); }
+.pcL { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); }
+.pcV { font-family: 'Sora', sans-serif; font-size: 16px; color: var(--ink); }
+.payCard small { font-size: 11px; color: var(--muted); }
+.payDet { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .prods { min-width: 220px; max-width: 340px; white-space: normal; font-size: 12.5px; line-height: 1.35; }
 .pShort { color: var(--ink); }
 .lnk { background: none; border: none; padding: 0 0 0 6px; color: var(--price); font-weight: 700; font-size: 12px; cursor: pointer; white-space: nowrap; }

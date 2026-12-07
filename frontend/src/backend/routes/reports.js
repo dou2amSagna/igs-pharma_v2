@@ -2,7 +2,7 @@
 // Format attendu par l'écran : { columns, rows, summary: [[libellé, valeur]], from, to }.
 import { route, dispatch } from '../registry.js';
 import { java } from '../http.js';
-import { saleFromJava, day, dt } from '../mappers.js';
+import { saleFromJava, day, dt, PAY_FROM_JAVA } from '../mappers.js';
 import { knownProducts } from './pos.js';
 import { loadCatalog } from './catalog.js';
 
@@ -58,10 +58,12 @@ const REPORTS = {
     return table(rows, from, to, [['Ventes', sum(rows, 'Sales')]]);
   },
   async payment_mode(from, to) {
-    const sales = await salesOf(from, to);
-    const pays = sales.flatMap((x) => x.payments);
-    const rows = Object.entries(by(pays, (p) => p.PaymentMode)).map(([m, xs]) => ({ PaymentMode: m, Count: xs.length, Amount: sum(xs, 'Amount') })).sort((a, b) => b.Amount - a.Amount);
-    return table(rows, from, to, [['Encaissé', sum(rows, 'Amount')], ['Frais Wave / OM', sum(pays, 'FeeAmount')]]);
+    // même calcul que le tableau de bord, les factures et la caisse : encaissé moins remboursé (avoirs répartis par mode)
+    const pays = await java.get('/dashboard/payments', { from, to });
+    const rows = pays.filter((p) => p.received || p.refunded).map((p) => ({
+      PaymentMode: PAY_FROM_JAVA[p.method] || p.method, Count: p.sales, Amount: p.received, RefundAmount: p.refunded, NetSales: p.net, _fees: p.fees
+    }));
+    return table(rows, from, to, [['Encaissé', sum(rows, 'Amount')], ['Remboursé', sum(rows, 'RefundAmount')], ['Net', sum(rows, 'NetSales')], ['Frais Wave / OM', sum(rows, '_fees')]]);
   },
   async discounts(from, to) {
     const sales = await salesOf(from, to);

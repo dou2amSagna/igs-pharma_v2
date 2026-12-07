@@ -156,3 +156,15 @@ route('GET', '/refcatalog', async ({ query }) => {
     })
   };
 });
+
+/**
+ * Nouveau prix de vente de l'article depuis la caisse (droit « Modifier les prix ») : boîte ou détail (plaquette...).
+ * Le serveur garde l'historique des prix et trace le changement (source « caisse », motif).
+ */
+route('PUT', '/products/:id/sale-price', async ({ params, body }) => {
+  const box = !body.unit || body.unit === 'box';
+  const price = Math.round(Number(body.price));
+  if (!(price >= 0)) throw new Error('Prix invalide.');
+  const p = await java.put('/catalog/products/' + params.id + '/price', { salePriceBox: box ? price : null, retailPrice: box ? null : price, reason: String(body.reason || '').trim().slice(0, 200) || null });
+  return { product: { ProductID: p.id, SellingPrice: p.salePriceBox, UnitPrice: p.retailPrice || 0 } };
+});

@@ -94,10 +94,9 @@ public class StatsService {
             max[0] = Math.max(max[0], cells[d][h]);
         }, zone.getId(), zone.getId(), a, b);
 
-        List<Slice> payments = slices("""
-                select p.method, coalesce(sum(p.amount), 0), count(*) from sale_payments p join sales s on s.id = p.sale_id
-                where %s group by 1 order by 2 desc
-                """.formatted(sold), a, b);
+        // net par mode : encaissé moins remboursé (avoirs répartis par mode), comme le tableau de bord et la caisse
+        List<Slice> payments = dashboard.payments(from, to).stream().filter(p -> p.net() != 0)
+                .map(p -> new Slice(p.method(), p.net(), p.sales())).toList();
         List<Slice> categories = slices("""
                 select coalesce(c.name, 'Sans catégorie'), coalesce(sum(l.line_total), 0), count(distinct s.id)
                 from sale_lines l join sales s on s.id = l.sale_id left join products p on p.id = l.product_id

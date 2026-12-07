@@ -22,6 +22,7 @@ import com.igspharma.pos.ReadingService;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SaleService;
 import com.igspharma.pos.SellerContext;
+import com.igspharma.pos.domain.CreditNote;
 import com.igspharma.pos.domain.PosEnums.AccountType;
 import com.igspharma.pos.domain.PosEnums.PaymentMethod;
 import com.igspharma.pos.domain.PosEnums.SaleKind;
@@ -310,6 +311,86 @@ class PosFlowIT extends IntegrationTest {
         assertThat(daily.global().sales()).isGreaterThanOrEqualTo(5);
         assertThat(daily.global().visaSales()).isGreaterThanOrEqualTo(1);
         assertThat(daily.teams()).extracting(SaleDtos.TeamSummary::team).contains("MATIN");
+    }
+
+    private static long net(List<DashboardService.PaymentLine> ps, String method) {
+        return ps.stream().filter(p -> p.method().equals(method)).mapToLong(DashboardService.PaymentLine::net).sum();
+    }
+
+    private static long refunded(List<DashboardService.PaymentLine> ps, String method) {
+        return ps.stream().filter(p -> p.method().equals(method)).mapToLong(DashboardService.PaymentLine::refunded).sum();
+    }
+
+    private long expectedCash(UUID sessionId, SellerContext owner) {
+        return ((Number) as(owner, () -> sessions.report(sessionId, owner)).live().get("expectedCash")).longValue();
+    }
+
+    @Test
+    void combinedPaymentRefundSplitAndPriceOverride() {
+        SellerContext cashier = seller("caissier");
+        SellerContext owner = seller("titulaire");
+        UUID pid = product("POS-MIX", false); // boîte à 4 500
+        ensureSession(cashier);
+        UUID sessionId = as(cashier, () -> sessions.current(cashier)).id();
+        LocalDate d1 = LocalDate.now().minusDays(1);
+        LocalDate d2 = LocalDate.now().plusDays(1);
+        var before = as(owner, () -> dashboard.payments(d1, d2));
+        long cashBefore = expectedCash(sessionId, owner);
+
+        // 1) Vente combinée (1 500 Wave + 3 000 espèces) entièrement remboursée « comme le client a payé »
+        var s1 = as(cashier, () -> sales.complete(sale(List.of(line(pid, SaleMode.BOX, 1)),
+                List.of(pay(PaymentMethod.WAVE, 1500), pay(PaymentMethod.CASH, 3000)), null), cashier));
+        var n1 = as(cashier, () -> sales.createReturn(s1.id(), new SaleDtos.ReturnRequest(
+                List.of(new SaleDtos.ReturnLineRequest(s1.lines().get(0).id(), 1)), "Retour client", null, true,
+                approval(owner, SaleService.PERM_VOID)), cashier));
+        assertThat(n1.total()).isEqualTo(4500);
+        assertThat(n1.refundMethod()).isEqualTo(CreditNote.MIXED);
+        assertThat(n1.refunds()).containsExactlyInAnyOrder(new CreditNote.Refund("CASH", 3000), new CreditNote.Refund("WAVE", 1500));
+
+        // 2) Retour en deux fois : chaque avoir suit ce qui reste à rendre dans chaque mode
+        var s2 = as(cashier, () -> sales.complete(sale(List.of(line(pid, SaleMode.BOX, 2)),
+                List.of(pay(PaymentMethod.WAVE, 3000), pay(PaymentMethod.CASH, 6000)), null), cashier));
+        var n2 = as(cashier, () -> sales.createReturn(s2.id(), new SaleDtos.ReturnRequest(
+                List.of(new SaleDtos.ReturnLineRequest(s2.lines().get(0).id(), 1)), "Retour", "ORIGINAL", true,
+                approval(owner, SaleService.PERM_VOID)), cashier));
+        assertThat(n2.refunds()).containsExactlyInAnyOrder(new CreditNote.Refund("CASH", 3000), new CreditNote.Refund("WAVE", 1500));
+        // répartition à la main : doit égaler le montant de l'avoir
+        assertThatThrownBy(() -> as(cashier, () -> sales.createReturn(s2.id(), new SaleDtos.ReturnRequest(
+                List.of(new SaleDtos.ReturnLineRequest(s2.lines().get(0).id(), 1)), "Retour", null, true,
+                approval(owner, SaleService.PERM_VOID), List.of(new SaleDtos.RefundPart("WAVE", 1000))), cashier)))
+                .extracting("code").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        var n3 = as(cashier, () -> sales.createReturn(s2.id(), new SaleDtos.ReturnRequest(
+                List.of(new SaleDtos.ReturnLineRequest(s2.lines().get(0).id(), 1)), "Retour", null, true,
+                approval(owner, SaleService.PERM_VOID), List.of(new SaleDtos.RefundPart("WAVE", 1500),
+                        new SaleDtos.RefundPart("CASH", 3000))), cashier));
+        assertThat(n3.refunds()).hasSize(2);
+
+        // Encaissements par mode : chaque vente remboursée ne laisse rien, ni en Wave ni en espèces
+        var after = as(owner, () -> dashboard.payments(d1, d2));
+        assertThat(net(after, "WAVE")).isEqualTo(net(before, "WAVE"));
+        assertThat(net(after, "CASH")).isEqualTo(net(before, "CASH"));
+        assertThat(refunded(after, "WAVE") - refunded(before, "WAVE")).isEqualTo(4500);
+        assertThat(refunded(after, "CASH") - refunded(before, "CASH")).isEqualTo(9000);
+        // Tiroir : 9 000 encaissés en espèces, 9 000 rendus en espèces
+        assertThat(expectedCash(sessionId, owner)).isEqualTo(cashBefore);
+
+        // 3) Prix modifié à la caisse : le caissier n'a pas « Modifier les prix », un responsable valide (PIN)
+        var repriced = new SaleDtos.LineRequest(pid, null, SaleMode.BOX, 1, 4000L, null, null, "Prix étiquette");
+        assertThatThrownBy(() -> as(cashier, () -> sales.complete(sale(List.of(repriced),
+                List.of(pay(PaymentMethod.CASH, 4000)), null), cashier))).extracting("code").isEqualTo(ErrorCode.APPROVAL_REQUIRED);
+        var approved = new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null, List.of(repriced), null, null, null,
+                null, null, null, null, null, List.of(pay(PaymentMethod.CASH, 4000)), null, null, null, null,
+                Map.of(SaleService.PERM_PRICE, approval(owner, SaleService.PERM_PRICE)), null);
+        var s4 = as(cashier, () -> sales.complete(approved, cashier));
+        assertThat(s4.total()).isEqualTo(4000);
+        assertThat(s4.lines().get(0).unitPrice()).isEqualTo(4000);
+        assertThat(s4.lines().get(0).listPrice()).isEqualTo(4500L);
+        assertThat(s4.lines().get(0).priceNote()).isEqualTo("Prix étiquette");
+        // le prix catalogue n'a pas changé ; le titulaire le change depuis la caisse (historique des prix)
+        assertThat(as(owner, () -> catalog.get(pid)).salePriceBox()).isEqualTo(4500);
+        var p = as(owner, () -> catalog.changeSalePrice(pid, new CatalogDtos.SalePriceRequest(4800L, null, "Hausse fournisseur")));
+        assertThat(p.salePriceBox()).isEqualTo(4800);
+        assertThat(as(owner, () -> catalog.priceHistory(pid))).anyMatch(h -> h.salePriceBox() == 4800);
     }
 
     @Test

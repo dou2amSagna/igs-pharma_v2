@@ -70,12 +70,13 @@ route('GET', '/pos/bootstrap', async () => {
 async function saleRequest(p, extra = {}) {
   const items = p.items || [];
   if (!items.length) throw new Error('Le panier est vide.');
-  const edited = items.find((i) => i.priceEdited);
-  if (edited) throw new Error('Le prix d\'un article ne se modifie pas à la caisse sur IGS Pharma v2 : corrigez le prix sur la fiche produit.');
   const lines = items.map((i) => {
     const unit = !i.unit || i.unit === 'box' ? 'BOX' : 'UNIT';
     if (unit === 'UNIT' && String(i.unit) !== 'L1' && String(i.unit) !== 'unit') throw new Error('Un seul niveau de détail (plaquette, sachet…) est géré par article.');
-    return { productId: i.productId, mode: unit, quantity: Math.round(Number(i.qty)), discountAmount: Math.round(Number(i.itemDiscount) || 0) || null };
+    // prix modifié à la caisse : le serveur garde le prix catalogue sur la ligne et contrôle le droit (ou la validation PIN)
+    const edited = !!i.priceEdited;
+    return { productId: i.productId, mode: unit, quantity: Math.round(Number(i.qty)), discountAmount: Math.round(Number(i.itemDiscount) || 0) || null,
+      unitPrice: edited ? Math.round(Number(i.price) || 0) : null, priceNote: edited ? String(i.priceNote || '').trim().slice(0, 200) || null : null };
   });
   let memberId = null;
   if (p.insurerId) {
@@ -109,6 +110,7 @@ async function saleRequest(p, extra = {}) {
     notes: [p.notes, p.discountReason ? 'Motif de remise : ' + p.discountReason : ''].filter(Boolean).join(' — ') || null,
     heldSaleId: p.sourceOrderId || null,
     quoteId: QUOTE_IDS[p.quoteId] || p.quoteId || null,
+    approvals: p.approvals && Object.keys(p.approvals).length ? p.approvals : null,
     ...extra
   };
 }

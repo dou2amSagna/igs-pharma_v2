@@ -158,6 +158,42 @@ public class CatalogService {
     }
 
     /**
+     * Nouveau prix de vente depuis la caisse (droit price:write) : prix de la boîte et/ou de l'unité de détail,
+     * historique des prix et journal d'audit avec le motif. Les ventes déjà faites ne changent pas.
+     */
+    @Transactional
+    public ProductResponse changeSalePrice(UUID id, CatalogDtos.SalePriceRequest req) {
+        Product p = load(id);
+        long oldSale = p.getSalePriceBox();
+        Long oldRetail = p.getRetailPrice();
+        if (req.salePriceBox() == null && req.retailPrice() == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Indiquez le nouveau prix");
+        }
+        if (req.retailPrice() != null && !p.isRetailEnabled()) {
+            throw new ApiException(ErrorCode.RETAIL_NOT_ENABLED, "Vente au détail non activée : " + p.getName());
+        }
+        if (req.salePriceBox() != null) {
+            p.setSalePriceBox(req.salePriceBox());
+        }
+        if (req.retailPrice() != null) {
+            p.setRetailPrice(req.retailPrice());
+        }
+        if (oldSale == p.getSalePriceBox() && Objects.equals(oldRetail, p.getRetailPrice())) {
+            return toResponse(p);
+        }
+        products.save(p);
+        recordPrice(p);
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("name", p.getName());
+        details.put("salePriceBox", List.of(oldSale, p.getSalePriceBox()));
+        details.put("retailPrice", List.of(String.valueOf(oldRetail), String.valueOf(p.getRetailPrice())));
+        details.put("source", "caisse");
+        details.put("reason", req.reason() == null ? "" : req.reason().trim());
+        audit.record("PRODUCT_PRICE_CHANGED", "Product", p.getId(), details);
+        return toResponse(p);
+    }
+
+    /**
      * @param allowPriceChange false si l'appelant n'a pas le droit {@code price:write} : toute
      *                         modification de prix est alors refusée.
      */
