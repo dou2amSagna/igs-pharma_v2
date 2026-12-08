@@ -30,7 +30,8 @@ onMounted(async () => {
   const s = r.shift, x = r.summary;
   const out = [['Ouverture', fmtDate(s.OpeningTime) + ' par ' + s.Username], ['Clôture', fmtDate(s.ClosingTime) || '-'], ['Fond de caisse', m(s.OpeningCash)], ['Factures', x.billCount]];
   if (!x.blind) {
-    out.push(...x.byMode.map((b) => ['Ventes ' + b.mode, m(b.total)]), ['Total ventes', m(x.totalSales)], ['Remboursements', m(x.refunds)], ['Acomptes / crédits (espèces)', m(x.cashOther)],
+    out.push(...x.byMode.map((b) => ['Ventes ' + b.mode, b.refunded ? m(b.total) + ' − ' + m(b.refunded) + ' remboursé = ' + m(b.net) : m(b.total)]), ['Total ventes', m(x.totalSales)],
+      ['Remboursements', m(x.refunds) + ((x.refundsByMode || []).length > 1 ? ' (' + x.refundsByMode.map((r) => r.mode + ' ' + m(r.total)).join(' + ') + ')' : (x.refundsByMode || []).length ? ' (' + x.refundsByMode[0].mode + ')' : '')], ['Acomptes / crédits (espèces)', m(x.cashOther)],
       ['Apports', m(x.cashIn)], ['Retraits vers le coffre', m(x.cashOut)], ['Dépenses espèces', m(x.cashExpenses)], ...(x.supplierCash ? [['Fournisseurs payés du tiroir', m(x.supplierCash)]] : []), ['Espèces attendues', m(x.expectedCash)]);
   }
   (r.movements || []).forEach((mv) => out.push([mv.Type + ' · ' + mv.Reason, m(mv.Amount)]));

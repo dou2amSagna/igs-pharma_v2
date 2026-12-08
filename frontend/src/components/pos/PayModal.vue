@@ -87,6 +87,7 @@ import { useSession } from '../../stores/session.js';
 import { useUi } from '../../stores/ui.js';
 import { useOffline } from '../../stores/offline.js';
 import { api } from '../../api.js';
+import { askApproval, approvalNeeded } from '../../utils/approval.js';
 import { money, num, r2, yes, CASH_MODE } from '../../utils/format.js';
 
 const AVOIR = 'Avoir client';
@@ -167,10 +168,27 @@ async function confirm() {
     return;
   }
   busy.value = true;
-  const r = await ui.run('Enregistrement de la facture...', () => api.post('/sales', pos.payload({
+  const body = () => pos.payload({
     payments: lines.value.filter((l) => Number(l.amount) > 0), sourceOrderId: pos.sourceOrderId,
     rxVerified: needRx.value ? rx.verified : listed.value.length > 0, prescriptionRef: rx.ref
-  })));
+  });
+  let r;
+  // remise au-delà du plafond (ou action réservée) : le serveur demande la validation d'un responsable (PIN), puis la vente repart
+  for (let attempt = 0; attempt < 3 && !r; attempt++) {
+    ui.loading(true, 'Enregistrement de la facture...');
+    try {
+      r = await api.post('/sales', body());
+    } catch (e) {
+      ui.loading(false);
+      const perm = approvalNeeded(e);
+      if (!perm) { ui.error(e); break; }
+      const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : '');
+      if (!a) break;
+      pos.setApproval(perm, a.token, a.by);
+    } finally {
+      ui.loading(false);
+    }
+  }
   busy.value = false;
   if (r) emit('paid', r);
 }

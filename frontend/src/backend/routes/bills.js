@@ -1,7 +1,7 @@
 // Factures : liste par période, détail, annulation, remboursement (retour d'articles -> avoir).
 import { route } from '../registry.js';
 import { java } from '../http.js';
-import { saleFromJava, payMethod } from '../mappers.js';
+import { saleFromJava, payMethod, PAY_FROM_JAVA, splitText, dt } from '../mappers.js';
 import { knownProducts } from './pos.js';
 
 const startOf = (d) => new Date(d + 'T00:00:00').toISOString();
@@ -19,14 +19,34 @@ route('GET', '/modules/bills', async ({ query }) => {
   let rows = sales.filter((s) => s.status !== 'HELD' && s.status !== 'QUOTE').map((s) => {
     const x = saleFromJava(s, known);
     // produits vendus : détail dépliable dans la liste, et texte pour la recherche et l'export
-    const lines = x.items.map((it) => ({ name: it.ProductName, qty: it.Qty, unit: it.UnitName, total: it.LineTotal, returned: it.ReturnedQty }));
+    const lines = x.items.map((it) => ({ name: it.ProductName, qty: it.Qty, unit: it.UnitName, total: it.LineTotal, returned: it.ReturnedQty, price: it.Price, listPrice: it.ListPrice }));
     return { ...x.bill, SelfCashed: 'NO', Lines: lines, Products: lines.map((l) => l.name + ' ×' + l.qty + (l.unit ? ' ' + l.unit : '')).join(' ; ') };
   });
   if (query.status) rows = rows.filter((r) => r.Status === query.status);
   return { rows };
 });
 
-route('GET', '/bills/:id', async ({ params }) => saleFromJava(await java.get('/sales/' + params.id), knownProducts()));
+route('GET', '/bills/:id', async ({ params }) => {
+  const [s, notes] = await Promise.all([java.get('/sales/' + params.id), java.get('/sales/' + params.id + '/credit-notes').catch(() => [])]);
+  const out = saleFromJava(s, knownProducts());
+  // avoirs de la facture : montant et répartition du remboursement par mode
+  out.creditNotes = (notes || []).map((c) => ({
+    Number: c.number, DateTime: dt(c.createdAt), Total: c.total, Reason: c.reason || '', By: c.createdBy || '',
+    Detail: splitText(c.refunds && c.refunds.length ? c.refunds : [{ method: c.refundMethod, amount: c.total }])
+  }));
+  return out;
+});
+
+/**
+ * Encaissements par mode sur une période (même calcul que le tableau de bord et la caisse) : encaissé, remboursé
+ * (avoirs répartis par mode) et net. Réservé aux profils qui voient le chiffre d'affaires.
+ */
+route('GET', '/bills/payments', async ({ query }) => {
+  const rows = await java.get('/dashboard/payments', { from: query.fromDate, to: query.toDate });
+  return {
+    rows: rows.map((p) => ({ method: p.method, label: PAY_FROM_JAVA[p.method] || p.method, received: p.received, refunded: p.refunded, net: p.net, sales: p.sales, refunds: p.refunds, fees: p.fees }))
+  };
+});
 
 route('POST', '/bills/:id/void', async ({ params, body }) => {
   await java.post('/sales/' + params.id + '/void', { reason: String(body.reason || '').trim() || 'Annulation', approvalToken: body.approvalToken || null });
@@ -58,8 +78,9 @@ route('POST', '/bills/:id/refund', async ({ params, body }) => {
       throw new Error('Sur IGS Pharma v2, on rembourse des articles entiers : le montant doit correspondre à des articles de la facture (' + options + '). Laissez le montant vide pour tout rembourser.');
     }
   }
-  const cash = (s.payments || []).find((p) => p.method !== 'CREDIT' && p.method !== 'THIRD_PARTY');
-  const refundMethod = body.keepAsCredit ? 'CUSTOMER_CREDIT' : (cash ? cash.method : payMethod('Espèces'));
+  // par défaut : remboursé comme le client a payé (le serveur répartit sur les modes encaissés : espèces, Wave...)
+  const m = String(body.method || 'ORIGINAL');
+  const refundMethod = body.keepAsCredit || m === 'CUSTOMER_CREDIT' ? 'CUSTOMER_CREDIT' : m === 'ORIGINAL' ? 'ORIGINAL' : payMethod(m);
   const cn = await java.post('/sales/' + params.id + '/returns', { lines, reason: String(body.reason || 'Produit retourné'), refundMethod, restock: body.restock !== false, approvalToken: body.approvalToken || null });
-  return { creditNote: { number: cn.number, total: cn.total } };
+  return { creditNote: { number: cn.number, total: cn.total, detail: splitText(cn.refunds && cn.refunds.length ? cn.refunds : [{ method: cn.refundMethod, amount: cn.total }]) } };
 });

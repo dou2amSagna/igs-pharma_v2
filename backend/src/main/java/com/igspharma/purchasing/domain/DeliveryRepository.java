@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 public interface DeliveryRepository extends JpaRepository<Delivery, UUID> {
@@ -23,4 +24,7 @@ public interface DeliveryRepository extends JpaRepository<Delivery, UUID> {
 
     boolean existsBySupplierIdAndSupplierReferenceIgnoreCaseAndStatusNot(UUID supplierId, String reference,
                                                                         PurchasingEnums.DeliveryStatus status);
+
+    List<Delivery> findBySupplierIdAndSupplierReferenceIgnoreCaseAndStatusNot(UUID supplierId, String reference,
+                                                                            PurchasingEnums.DeliveryStatus status);
 }

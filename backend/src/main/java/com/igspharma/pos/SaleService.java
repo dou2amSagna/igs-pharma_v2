@@ -71,6 +71,8 @@ import java.util.stream.Collectors;
 public class SaleService {
 
     public static final String PERM_DISCOUNT = "pos:discount";
+    /** Modifier un prix (catalogue, et prix d'une ligne à la caisse). */
+    public static final String PERM_PRICE = "price:write";
     public static final String PERM_VOID = "pos:void";
     public static final String PERM_VISA = "sale:visa";
     public static final String PERM_RX = "rx:validate";
@@ -94,6 +96,7 @@ public class SaleService {
     private final IdempotencyLocks idempotency;
     private final PaymentMethodService paymentMethods;
     private final RxRegisterService rxRegister;
+    private final com.igspharma.notification.NotificationService notifications;
 
     // ================================================================ calcul
 
@@ -144,6 +147,11 @@ public class SaleService {
                     unitPrice = p.getSalePriceBox();
                 }
                 if (kind == SaleKind.VISA && r.unitPrice() != null) {
+                    unitPrice = r.unitPrice();
+                } else if (r.unitPrice() != null && r.unitPrice() != unitPrice) {
+                    // prix modifié à la caisse : prix catalogue gardé sur la ligne, droit contrôlé à l'encaissement
+                    l.setListPrice(unitPrice);
+                    l.setPriceNote(r.priceNote() == null || r.priceNote().isBlank() ? null : r.priceNote().trim());
                     unitPrice = r.unitPrice();
                 }
             } else {
@@ -271,6 +279,14 @@ public class SaleService {
                 }
                 discountApprover = approvals.require(tokens.get(PERM_DISCOUNT), PERM_DISCOUNT).approverId();
             }
+        }
+        // Prix modifié à la caisse : droit « Modifier les prix », sinon validation d'un responsable (PIN)
+        List<SaleLine> repriced = d.lines().stream().filter(l -> l.getListPrice() != null).toList();
+        // prix modifié à la caisse : réservé au droit « Modifier les prix » (pas de validation par PIN), le titulaire est prévenu
+        if (!repriced.isEmpty() && !seller.has(PERM_PRICE)) {
+            throw new ApiException(ErrorCode.FORBIDDEN,
+                    "Modification du prix réservée aux utilisateurs ayant le droit « Modifier les prix »",
+                    Map.of("permission", PERM_PRICE));
         }
         // Ordonnance
         String rxCheckedBy = null;
@@ -416,7 +432,41 @@ public class SaleService {
             details.put("rxRegister", rxRegisterNumber);
         }
         audit.record(kind == SaleKind.VISA ? "SALE_VISA_COMPLETED" : "SALE_COMPLETED", "Sale", s.getId(), details);
+        if (!repriced.isEmpty()) {
+            audit.record("SALE_PRICE_OVERRIDE", "Sale", s.getId(), Map.of("number", s.getNumber(), "by", seller.name(),
+                    "lines", repriced.stream().map(l -> {
+                        Map<String, Object> x = new LinkedHashMap<>();
+                        x.put("product", String.valueOf(l.getProductId()));
+                        x.put("label", l.getLabel());
+                        x.put("catalogPrice", l.getListPrice());
+                        x.put("price", l.getUnitPrice());
+                        x.put("quantity", l.getQuantity());
+                        x.put("note", l.getPriceNote() == null ? "" : l.getPriceNote());
+                        return x;
+                    }).toList()));
+            notifyPriceOverride(s, repriced, seller);
+        }
         return toResponse(s, d.lines(), saved);
+    }
+
+    private static String money(Long v) {
+        return v == null ? "-" : String.format(java.util.Locale.FRANCE, "%,d", v).replace('\u202f', ' ').replace('\u00a0', ' ') + " F";
+    }
+
+    /** Prix modifiés à la caisse : notification au(x) titulaire(s), sauf s'il a fait la vente lui-même. */
+    private void notifyPriceOverride(Sale s, List<SaleLine> repriced, SellerContext seller) {
+        String detail = repriced.stream().map(l -> l.getLabel() + " : " + money(l.getListPrice()) + " → " + money(l.getUnitPrice())
+                        + (l.getQuantity() > 1 ? " ×" + l.getQuantity() : "")
+                        + (l.getPriceNote() == null ? "" : " (" + l.getPriceNote() + ")"))
+                .collect(java.util.stream.Collectors.joining(" ; "));
+        String body = seller.name() + " · " + detail;
+        for (User u : users.findAll()) {
+            if (u.getStatus() == User.Status.ACTIVE && !u.getId().equals(seller.userId())
+                    && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
+                notifications.notifyUser(u.getId(), "PRICE_OVERRIDE", "Prix modifié en caisse · " + s.getNumber(),
+                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/dashboard#prix-modifies");
+            }
+        }
     }
 
     // ===================================================== attente / proforma
@@ -543,7 +593,70 @@ public class SaleService {
         return get(id);
     }
 
-    /** Avoir : retour partiel ou total, remboursement (espèces dans la session courante) ou crédit client. */
+    /** Mode de remboursement par défaut : comme le client a payé (réparti sur les modes encaissés). */
+    public static final String REFUND_ORIGINAL = "ORIGINAL";
+    public static final String CUSTOMER_CREDIT = "CUSTOMER_CREDIT";
+
+    /** Mode accepté pour rembourser : un moyen d'encaissement (pas CREDIT ni THIRD_PARTY) ou CUSTOMER_CREDIT. */
+    private static String refundMethod(String raw) {
+        String m = raw == null ? "" : raw.trim().toUpperCase();
+        if (CUSTOMER_CREDIT.equals(m)) {
+            return m;
+        }
+        try {
+            PaymentMethod pm = PaymentMethod.valueOf(m);
+            if (pm != PaymentMethod.CREDIT && pm != PaymentMethod.THIRD_PARTY) {
+                return pm.name();
+            }
+        } catch (IllegalArgumentException e) {
+            // message ci-dessous
+        }
+        throw new ApiException(ErrorCode.VALIDATION_FAILED, "Mode de remboursement invalide : " + raw);
+    }
+
+    /**
+     * Remboursement « comme le client a payé » : le montant est réparti sur les modes encaissés (espèces, Wave, Orange
+     * Money…, la part à crédit revient sur le compte du client) au prorata de ce qui reste à rembourser sur chacun,
+     * après les avoirs déjà faits. Le reste d'arrondi va au mode le plus important.
+     */
+    List<CreditNote.Refund> originalSplit(Sale s, long total) {
+        Map<String, Long> left = new LinkedHashMap<>();
+        for (SalePayment p : payments.findBySaleId(s.getId())) {
+            if (p.getMethod() == PaymentMethod.THIRD_PARTY || p.getAmount() <= 0) {
+                continue;
+            }
+            left.merge(p.getMethod() == PaymentMethod.CREDIT ? CUSTOMER_CREDIT : p.getMethod().name(), p.getAmount(), Long::sum);
+        }
+        for (CreditNote c : creditNotes.findBySaleId(s.getId())) {
+            for (CreditNote.Refund r : c.refunds()) {
+                left.computeIfPresent(r.method(), (k, v) -> v - r.amount());
+            }
+        }
+        left.replaceAll((k, v) -> Math.max(0, v));
+        left.values().removeIf(v -> v == 0);
+        if (left.isEmpty()) {
+            // vente sans paiement exploitable (reprise, part entièrement prise en charge…) : remboursé en espèces
+            return total == 0 ? List.of() : List.of(new CreditNote.Refund(PaymentMethod.CASH.name(), total));
+        }
+        long avail = left.values().stream().mapToLong(Long::longValue).sum();
+        String biggest = left.entrySet().stream().max(Map.Entry.comparingByValue()).orElseThrow().getKey();
+        Map<String, Long> parts = new LinkedHashMap<>();
+        long given = 0;
+        for (Map.Entry<String, Long> e : left.entrySet()) {
+            long part = Math.min(e.getValue(), BigDecimal.valueOf(total).multiply(BigDecimal.valueOf(e.getValue()))
+                    .divide(BigDecimal.valueOf(avail), 0, RoundingMode.FLOOR).longValue());
+            parts.put(e.getKey(), part);
+            given += part;
+        }
+        parts.merge(biggest, total - given, Long::sum);
+        List<CreditNote.Refund> out = new ArrayList<>();
+        parts.entrySet().stream().filter(e -> e.getValue() > 0)
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .forEach(e -> out.add(new CreditNote.Refund(e.getKey(), e.getValue())));
+        return out;
+    }
+
+    /** Avoir : retour partiel ou total, remboursé comme le client a payé, par un mode choisi, ou en crédit client. */
     @Transactional
     public SaleDtos.CreditNoteResponse createReturn(UUID saleId, SaleDtos.ReturnRequest req, SellerContext seller) {
         Sale s = load(saleId);
@@ -551,24 +664,13 @@ public class SaleService {
             throw new ApiException(ErrorCode.SALE_STATE, "Retour impossible sur cette vente");
         }
         String approver = approvals.check(seller, PERM_VOID, req.approvalToken());
-        String method = req.refundMethod().trim().toUpperCase();
-        UUID sessionId = null;
-        if (!"CUSTOMER_CREDIT".equals(method)) {
-            PaymentMethod pm;
-            try {
-                pm = PaymentMethod.valueOf(method);
-            } catch (IllegalArgumentException e) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Mode de remboursement invalide : " + method);
-            }
-            if (pm == PaymentMethod.CREDIT || pm == PaymentMethod.THIRD_PARTY) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Mode de remboursement invalide : " + method);
-            }
-            if (pm == PaymentMethod.CASH) {
-                sessionId = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN)
-                        .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED)).getId();
-            }
-        } else if (s.getCustomerId() == null) {
-            throw new ApiException(ErrorCode.CUSTOMER_REQUIRED, "Crédit sur compte : la vente doit avoir un client");
+        String asked = req.refundMethod() == null || req.refundMethod().isBlank() ? REFUND_ORIGINAL
+                : req.refundMethod().trim().toUpperCase();
+        if (!REFUND_ORIGINAL.equals(asked)) {
+            refundMethod(asked);
+        }
+        if (req.refunds() != null) {
+            req.refunds().forEach(r -> refundMethod(r.method()));
         }
         Map<UUID, SaleLine> byId = lines.findBySaleIdOrderByLineNo(saleId).stream()
                 .collect(Collectors.toMap(SaleLine::getId, l -> l));
@@ -596,24 +698,53 @@ public class SaleService {
             lines.save(l);
             noteLines.add(new CreditNote.Line(l.getId(), l.getProductId(), l.getLabel(), l.getMode(), r.quantity(), amount));
         }
+        // Répartition du remboursement par mode
+        List<CreditNote.Refund> split;
+        if (req.refunds() != null && !req.refunds().isEmpty()) {
+            Map<String, Long> m = new LinkedHashMap<>();
+            req.refunds().stream().filter(r -> r.amount() > 0).forEach(r -> m.merge(refundMethod(r.method()), r.amount(), Long::sum));
+            long sum = m.values().stream().mapToLong(Long::longValue).sum();
+            if (sum != total) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "La répartition du remboursement (" + sum
+                        + ") ne correspond pas au montant de l'avoir (" + total + ")",
+                        GlobalExceptionHandler.details("total", total, "split", sum));
+            }
+            split = m.entrySet().stream().map(e -> new CreditNote.Refund(e.getKey(), e.getValue())).toList();
+        } else if (REFUND_ORIGINAL.equals(asked)) {
+            split = originalSplit(s, total);
+        } else {
+            split = total == 0 ? List.of() : List.of(new CreditNote.Refund(asked, total));
+        }
+        long cashOut = split.stream().filter(r -> PaymentMethod.CASH.name().equals(r.method())).mapToLong(CreditNote.Refund::amount).sum();
+        long toAccount = split.stream().filter(r -> CUSTOMER_CREDIT.equals(r.method())).mapToLong(CreditNote.Refund::amount).sum();
+        if (toAccount > 0 && s.getCustomerId() == null) {
+            throw new ApiException(ErrorCode.CUSTOMER_REQUIRED, "Crédit sur compte : la vente doit avoir un client");
+        }
+        // espèces rendues : sortie du tiroir de la session ouverte (obligatoire) ; autres modes rattachés si une session est ouverte
+        Optional<CashSession> open = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN);
+        if (cashOut > 0 && open.isEmpty()) {
+            throw new ApiException(ErrorCode.CASH_SESSION_REQUIRED);
+        }
         CreditNote cn = new CreditNote();
         cn.setId(UUID.randomUUID());
         cn.setNumber(number);
         cn.setSaleId(saleId);
-        cn.setSessionId(sessionId);
+        cn.setSessionId(open.map(CashSession::getId).orElse(null));
         cn.setReason(req.reason());
         cn.setTotal(total);
-        cn.setRefundMethod(method);
+        cn.setRefundSplit(new ArrayList<>(split));
+        cn.setRefundMethod(split.size() == 1 ? split.get(0).method() : split.isEmpty() ? asked : CreditNote.MIXED);
         cn.setRestocked(req.restock());
         cn.setLines(noteLines);
         cn.setCreatedBy(approver == null ? seller.name() : seller.name() + " (validé par " + approverName(approver) + ")");
         creditNotes.save(cn);
-        if ("CUSTOMER_CREDIT".equals(method)) {
-            accounts.movement(AccountType.CUSTOMER, s.getCustomerId(), AccountMovementType.CREDIT, total,
-                    method, number, saleId, null, "Avoir " + number);
+        if (toAccount > 0) {
+            accounts.movement(AccountType.CUSTOMER, s.getCustomerId(), AccountMovementType.CREDIT, toAccount,
+                    CUSTOMER_CREDIT, number, saleId, null, "Avoir " + number);
         }
         audit.record("CREDIT_NOTE_CREATED", "CreditNote", cn.getId(), Map.of("number", number, "sale", s.getNumber(),
-                "total", total, "refundMethod", method, "restock", req.restock()));
+                "total", total, "refundMethod", cn.getRefundMethod(), "refunds", split.stream()
+                        .map(r -> r.method() + " " + r.amount()).toList(), "restock", req.restock()));
         return toCreditNote(cn, s.getNumber());
     }
 
@@ -801,13 +932,15 @@ public class SaleService {
                 s.getValidUntil(), s.getCreatedAt(), s.getCompletedAt(),
                 ls.stream().map(l -> new SaleDtos.LineResponse(l.getId(), l.getLineNo(), l.getProductId(), l.getLabel(),
                         SaleMode.valueOf(l.getMode()), l.getQuantity(), l.getUnitPrice(), l.getDiscountAmount(),
-                        l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations())).toList(),
+                        l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations(),
+                        l.getListPrice(), l.getPriceNote())).toList(),
                 ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
                 s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null);
     }
 
     private static SaleDtos.CreditNoteResponse toCreditNote(CreditNote c, String saleNumber) {
         return new SaleDtos.CreditNoteResponse(c.getId(), c.getNumber(), c.getSaleId(), saleNumber, c.getReason(),
-                c.getTotal(), c.getRefundMethod(), c.isRestocked(), c.getLines(), c.getCreatedBy(), c.getCreatedAt());
+                c.getTotal(), c.getRefundMethod(), c.isRestocked(), c.getLines(), c.getCreatedBy(), c.getCreatedAt(),
+                c.refunds());
     }
 }

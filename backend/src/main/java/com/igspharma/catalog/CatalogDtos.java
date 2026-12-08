@@ -117,4 +117,10 @@ public final class CatalogDtos {
 
     public record StatusRequest(@NotNull ProductStatus status) {
     }
+
+    @Schema(description = "Nouveau prix de vente (boîte et/ou unité de détail) décidé à la caisse")
+    public record SalePriceRequest(@jakarta.validation.constraints.Min(0) Long salePriceBox,
+                                   @jakarta.validation.constraints.Min(0) Long retailPrice,
+                                   @jakarta.validation.constraints.Size(max = 200) String reason) {
+    }
 }

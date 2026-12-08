@@ -97,14 +97,19 @@ public class AccountingEntries {
     }
 
     private void creditNotes(Out out, Timestamp tf, Timestamp tt, Map<String, String> p) {
+        // un avoir remboursé par plusieurs modes (espèces + Wave…) : une ligne de remboursement par mode
         jdbc.query("""
-                select cn.number, (cn.created_at at time zone 'Africa/Dakar')::date, cn.total, cn.refund_method, s.number
-                from credit_notes cn join sales s on s.id = cn.sale_id where cn.created_at >= ? and cn.created_at < ?""", rs -> {
+                select cn.number, (cn.created_at at time zone 'Africa/Dakar')::date, cn.total, %s::text, s.number
+                from credit_notes cn join sales s on s.id = cn.sale_id where cn.created_at >= ? and cn.created_at < ?"""
+                .formatted(com.igspharma.pos.domain.CreditNote.SPLIT_SQL), rs -> {
             Piece pc = new Piece(rs2date(rs, 2), rs.getString(1));
-            String m = rs.getString(4);
-            String acc = "CUSTOMER_CREDIT".equals(m) ? p.get("customers") : method(p, m);
             pc.add(p.get("sales"), "", "Avoir " + rs.getString(1) + " sur " + rs.getString(5), rs.getLong(3), 0);
-            pc.add(acc, "", "Remboursement " + rs.getString(1), 0, rs.getLong(3));
+            for (Map<String, Object> part : refundParts(rs.getString(4))) {
+                String m = String.valueOf(part.get("method"));
+                long amount = ((Number) part.get("amount")).longValue();
+                String acc = "CUSTOMER_CREDIT".equals(m) ? p.get("customers") : method(p, m);
+                pc.add(acc, "", "Remboursement " + rs.getString(1) + ("MIXED".equals(m) ? "" : " (" + methodLabel(m) + ")"), 0, amount);
+            }
             pc.flush(out, "VT", p);
         }, tf, tt);
     }
@@ -358,6 +363,17 @@ public class AccountingEntries {
                     : kind.contains("coffre") ? p.get("Coffre") : p.get("Banque"));
         });
         return m;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /** Détail jsonb d'un remboursement : [{"method": "WAVE", "amount": 425}, …]. */
+    static List<Map<String, Object>> refundParts(String json) {
+        try {
+            return JSON.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() { });
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("Détail de remboursement illisible", e);
+        }
     }
 
     static String method(Map<String, String> p, String method) {

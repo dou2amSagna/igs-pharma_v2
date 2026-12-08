@@ -472,6 +472,19 @@ public class TreasuryService {
         return transactions.save(t);
     }
 
+    /**
+     * Compte d'un règlement par chèque ou virement : celui choisi, sinon le compte principal (le seul compte actif,
+     * ou le premier par ordre alphabétique).
+     */
+    public BankAccount accountOrDefault(UUID id) {
+        if (id != null) {
+            return account(id);
+        }
+        return accounts.findAllByOrderByName().stream().filter(BankAccount::isActive).findFirst()
+                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, "Aucun compte bancaire actif : créez-le "
+                        + "dans Finance → Comptes, ou choisissez un autre moyen de paiement"));
+    }
+
     public BankAccount account(UUID id) {
         return accounts.findById(id).orElseThrow(() -> ApiException.notFound("Compte bancaire"));
     }

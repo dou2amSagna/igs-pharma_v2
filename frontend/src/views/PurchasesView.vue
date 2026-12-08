@@ -31,8 +31,11 @@
     <template #cell-Total="{ value }"><b>{{ m(value) }}</b></template>
     <template #cell-PaidAmount="{ value }">{{ m(value) }}</template>
     <template #cell-PaymentStatus="{ value }"><StatusPill :status="value" /></template>
+    <template #cell-InvoiceNo="{ value }"><span v-if="value">{{ value }}</span><span v-else class="fHint">non renseigné</span></template>
+    <template #cell-Status="{ row }"><span v-if="row.PendingLines" class="pill warn" title="Lignes enregistrées sans péremption valide : hors stock jusqu'à leur complétion">À compléter ({{ row.PendingLines }})</span><span v-else class="pill ok">En stock</span></template>
     <template #actions="{ row }">
       <button class="rowBtn" title="Détail" @click="view(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
+      <button v-if="session.canWrite('purchases')" class="rowBtn" :title="row.PendingLines ? 'Modifier / compléter les lignes en attente' : 'Modifier (n° de facture, notes)'" @click="edit(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="row.PaymentStatus !== 'Paid' && session.canWrite('purchases')" class="rowBtn" title="Enregistrer un paiement" @click="pay(row)"><AppIcon name="wallet" :size="14" /></button>
     </template>
   </DataTable>
@@ -56,10 +59,12 @@
     <div class="sumChips">
       <div class="sumChip">Fournisseur<b>{{ detail.purchase.SupplierName }}</b></div><div class="sumChip">Total<b>{{ m(detail.purchase.Total) }}</b></div>
       <div class="sumChip">Payé<b>{{ m(detail.purchase.PaidAmount) }}</b></div><div class="sumChip">Statut<b>{{ statusLabel(detail.purchase.PaymentStatus) }}</b></div>
+      <div class="sumChip">N° facture<b>{{ detail.purchase.InvoiceNo || '—' }}</b></div>
     </div>
+    <p v-if="detail.purchase.PendingLines" class="fHint" style="margin:8px 0">{{ detail.purchase.PendingLines }} ligne(s) en attente de complétion : elles n'entreront en stock qu'une fois la péremption renseignée (bouton Modifier).</p>
     <div class="tScroll"><table class="dt">
-      <thead><tr><th>Produit</th><th class="num">Qté</th><th>Unité</th><th class="num">Qté stock</th><th>Péremption</th><th class="num">P.U.</th><th class="num">Total</th></tr></thead>
-      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }}</td><td class="num">{{ it.Qty }}</td><td>{{ it.PurchaseUnit }}</td><td class="num">{{ it.StockQty }}</td><td>{{ fmtDate(it.ExpiryDate) }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td></tr></tbody>
+      <thead><tr><th>Produit</th><th class="num">Qté</th><th>Unité</th><th class="num">Qté stock</th><th>Lot</th><th>Péremption</th><th class="num">P.U.</th><th class="num">Total</th></tr></thead>
+      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span></td><td class="num">{{ it.Qty }}</td><td>{{ it.PurchaseUnit }}</td><td class="num">{{ it.StockQty }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td></tr></tbody>
     </table></div>
   </AppModal>
 
@@ -76,20 +81,45 @@
       </template>
     </div>
     <h4 style="margin:14px 0 8px">Lignes</h4>
-    <div v-for="(ln, i) in form.lines" :key="i" class="fGrid" style="grid-template-columns:2.4fr .7fr .9fr .6fr 1fr .9fr auto;align-items:end;margin-bottom:8px">
+    <div v-for="(ln, i) in form.lines" :key="i" class="fGrid" style="grid-template-columns:2.2fr .6fr .9fr .5fr .8fr 1fr .9fr auto;align-items:end;margin-bottom:8px">
       <div class="field" style="margin:0"><label v-if="i === 0">Produit</label><ComboBox v-model="ln.name" :options="productOpts" :free="false" @pick="(o) => pickProduct(ln, o.row)" /></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Qté</label><input v-model.number="ln.qty" type="number" step="any" min="0"></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Prix / unité achat</label><input v-model.number="ln.rate" type="number" step="any" min="0"></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Taxe %</label><input v-model.number="ln.taxRate" type="number" step="any" min="0"></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Péremption</label><input v-model="ln.expiryDate" type="date"></div>
+      <div class="field" style="margin:0"><label v-if="i === 0">Lot</label><input v-model="ln.batchNo" type="text"></div>
+      <div class="field" style="margin:0"><label v-if="i === 0">Péremption</label><input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" :class="'exp-' + (expiryState(ln.expiryDate) || 'none')" :title="expiryHint(ln.expiryDate)"></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Total ligne</label><input :value="m(lineTotal(ln))" readonly></div>
       <button class="rowBtn del" :disabled="form.lines.length === 1" @click="form.lines.splice(i, 1)"><AppIcon name="trash" :size="14" /></button>
+      <div v-if="ln.productId && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint" style="grid-column:1/-1;margin-top:-4px">{{ expiryHint(ln.expiryDate) }} — la ligne sera enregistrée en attente de complétion, hors stock.</div>
       <div v-if="ln.factor > 1" class="hint" style="grid-column:1/-1;margin-top:-4px">→ {{ fmtNum(num(ln.qty) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
     </div>
     <button class="btn secondary sm" @click="form.lines.push(blankLine())"><AppIcon name="plus" :size="13" />Ajouter une ligne</button>
     <div class="tRow grand" style="margin-top:12px"><span class="tl">Total de l'achat</span><span>{{ m(total) }}</span></div>
     <div class="field"><label>Notes</label><input v-model="form.notes" type="text"></div>
     <template #footer><button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer l'achat</button></template>
+  </AppModal>
+
+  <AppModal v-if="editing" :title="'Modifier l\'achat ' + editing.purchase.PurchaseID" icon="edit" size="lg" @close="editing = null">
+    <div class="sumChips">
+      <div class="sumChip">Fournisseur<b>{{ editing.purchase.SupplierName }}</b></div><div class="sumChip">Date<b>{{ fmtDate(editing.purchase.Date) }}</b></div>
+      <div class="sumChip">Total<b>{{ m(editing.purchase.Total) }}</b></div>
+    </div>
+    <div class="fGrid" style="margin-top:12px">
+      <div class="field"><label>N° facture fournisseur</label><input v-model="editing.invoiceNo" type="text"></div>
+      <div class="field"><label>Notes</label><input v-model="editing.notes" type="text"></div>
+    </div>
+    <template v-if="editing.lines.length">
+      <h4 style="margin:14px 0 4px">Lignes en attente de complétion</h4>
+      <p class="fHint" style="margin:0 0 8px">Renseignez une péremption valide : la ligne est alors validée et son stock mis à jour. Une ligne laissée vide reste en attente.</p>
+      <div v-for="ln in editing.lines" :key="ln.lineId" class="fGrid" style="grid-template-columns:2.2fr .6fr .9fr 1fr;align-items:end;margin-bottom:8px">
+        <div class="field" style="margin:0"><label>Produit</label><input :value="ln.name" readonly></div>
+        <div class="field" style="margin:0"><label>Qté</label><input :value="ln.qty" readonly></div>
+        <div class="field" style="margin:0"><label>Lot</label><input v-model="ln.batchNo" type="text"></div>
+        <div class="field" style="margin:0"><label>Péremption</label><input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" :class="'exp-' + (expiryState(ln.expiryDate) || 'none')" :title="expiryHint(ln.expiryDate)"></div>
+        <div v-if="ln.expiryDate && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint" style="grid-column:1/-1;margin-top:-4px">{{ expiryHint(ln.expiryDate) }}</div>
+      </div>
+    </template>
+    <template #footer><button class="btn primary" @click="saveEdit"><AppIcon name="check" :size="15" />Enregistrer</button></template>
   </AppModal>
 </template>
 
@@ -105,7 +135,7 @@ import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { money, num, r2, fmtNum, fmtDate, statusLabel, todayStr } from '../utils/format.js';
+import { money, num, r2, fmtNum, fmtDate, statusLabel, todayStr, parseExpiry, expiryState } from '../utils/format.js';
 
 const PAY_MODES = ['Virement', 'Chèque', 'Wave', 'Orange Money', 'Espèces (coffre)', 'Espèces (tiroir de caisse)'];
 const INV_FILTERS = [['due', 'À payer'], ['late', 'En retard'], ['paid', 'Payées'], ['all', 'Toutes']];
@@ -116,6 +146,7 @@ const m = (v) => money(v, session.settings);
 const rows = ref(null);
 const detail = ref(null);
 const form = ref(null);
+const editing = ref(null);
 const suppliers = ref([]);
 const tab = ref('in');
 const inv = ref(null);
@@ -132,8 +163,16 @@ const invCols = [
 const cols = [
   { key: 'PurchaseID', label: 'Achat' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
   { key: 'InvoiceNo', label: 'Facture' }, { key: 'Total', label: 'Total', num: true }, { key: 'PaidAmount', label: 'Payé', num: true },
-  { key: 'PaymentStatus', label: 'Statut' }, { key: 'CreatedBy', label: 'Par' }
+  { key: 'PaymentStatus', label: 'Statut' }, { key: 'Status', label: 'Réception' }, { key: 'CreatedBy', label: 'Par' }
 ];
+/** Explication de l'état d'une péremption saisie (MM/AAAA, JJ/MM/AAAA…). */
+function expiryHint(v) {
+  const st = expiryState(v);
+  if (st === 'ok') return 'Péremption : ' + fmtDate(parseExpiry(v));
+  if (st === 'past') return 'Péremption déjà passée (' + fmtDate(parseExpiry(v)) + ')';
+  if (st === 'bad') return 'Date illisible : saisissez MM/AAAA ou JJ/MM/AAAA';
+  return 'Péremption à renseigner (MM/AAAA ou JJ/MM/AAAA)';
+}
 const supplierOpts = computed(() => suppliers.value.filter((s) => s.Status === 'Active').map((s) => ({ label: s.SupplierName, row: s })));
 const productOpts = computed(() => pos.products.map((p) => ({ label: p.ProductName, row: p })));
 const blankLine = () => ({ productId: '', name: '', qty: '', rate: '', taxRate: 0, factor: 1, batchNo: '', expiryDate: '' });
@@ -197,10 +236,43 @@ function pickProduct(ln, p) {
 async function save() {
   const f = form.value;
   if (!f.supplierId) { ui.toast('Choisissez un fournisseur dans la liste.', true); return; }
-  const items = f.lines.filter((l) => l.productId && num(l.qty) > 0).map((l) => ({ productId: l.productId, qty: num(l.qty), rate: num(l.rate), taxRate: num(l.taxRate), conversionFactor: l.factor, batchNo: l.batchNo, expiryDate: l.expiryDate }));
-  if (!items.length) { ui.toast('Ajoutez au moins une ligne avec une quantité.', true); return; }
-  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: f.invoiceNo, paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, items }));
-  if (r) { ui.toast('Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.'); form.value = null; pos.invalidate(); pos.products = []; load(); }
+  const typed = f.lines.filter((l) => (l.name || '').trim() || num(l.qty) > 0);
+  const unpicked = typed.find((l) => !l.productId);
+  if (unpicked) { ui.toast('Choisissez le produit dans la liste pour la ligne « ' + (unpicked.name || 'sans produit') + ' ».', true); return; }
+  const kept = f.lines.filter((l) => l.productId && num(l.qty) > 0);
+  if (!kept.length) { ui.toast('Ajoutez au moins une ligne avec une quantité.', true); return; }
+  const items = kept.map((l) => ({ productId: l.productId, productName: l.name, qty: num(l.qty), rate: num(l.rate), taxRate: num(l.taxRate), conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(), expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null }));
+  const waiting = kept.filter((l) => expiryState(l.expiryDate) !== 'ok');
+  if (waiting.length) {
+    const go = await ui.confirm('Lignes sans péremption valide', waiting.length + ' ligne(s) sans date de péremption valide (' + waiting.map((l) => l.name).join(', ') + ') : elles seront enregistrées en attente de complétion et n\'entreront en stock qu\'une fois complétées (bouton Modifier du tableau). Les autres lignes entrent en stock tout de suite.', 'Enregistrer quand même');
+    if (!go) return;
+  }
+  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, items }));
+  if (r) {
+    ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
+    form.value = null; pos.invalidate(); pos.products = []; load();
+  }
+}
+async function edit(row) {
+  const r = await ui.run('Chargement...', () => api.get('/purchases/' + encodeURIComponent(row.PurchaseID)));
+  if (!r) return;
+  editing.value = {
+    id: row.PurchaseID, purchase: r.purchase, invoiceNo: r.purchase.InvoiceNo || '', notes: r.purchase.Notes || '',
+    lines: r.items.filter((it) => it.Pending).map((it) => ({ lineId: it.PurchaseItemID, name: it.ProductName, qty: it.Qty, batchNo: it.BatchNo || '', expiryDate: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '', orig: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '' }))
+  };
+}
+async function saveEdit() {
+  const e = editing.value;
+  // une ligne dont la péremption n'a pas été retouchée reste simplement en attente
+  const bad = e.lines.filter((l) => String(l.expiryDate || '').trim() && l.expiryDate !== l.orig && expiryState(l.expiryDate) !== 'ok');
+  if (bad.length) { ui.toast(bad[0].name + ' : ' + expiryHint(bad[0].expiryDate) + '. Corrigez-la ou videz le champ pour laisser la ligne en attente.', true); return; }
+  const lines = e.lines.filter((l) => expiryState(l.expiryDate) === 'ok').map((l) => ({ lineId: l.lineId, batchNo: (l.batchNo || '').trim(), expiryDate: parseExpiry(l.expiryDate) }));
+  const r = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(e.id) + '/update', { invoiceNo: (e.invoiceNo || '').trim(), notes: e.notes, lines }));
+  if (!r) return;
+  ui.toast(r.completed ? r.completed + ' ligne(s) validée(s), stock mis à jour.' + (r.pendingLines ? ' ' + r.pendingLines + ' ligne(s) encore en attente.' : '') : 'Achat modifié.');
+  editing.value = null;
+  if (r.completed) { pos.invalidate(); pos.products = []; }
+  load();
 }
 async function pay(p) {
   await loadAccounts();
@@ -223,4 +295,8 @@ onMounted(load);
 .seg { display: flex; gap: 6px; flex-wrap: wrap; }
 .seg button { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 10px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
 .seg button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+input.exp-ok { border-color: var(--ok-ink, #1a7f37); }
+input.exp-past, input.exp-bad { border-color: var(--bad-ink, #c62828); }
+input.exp-none { border-color: var(--warn-ink, #b26a00); }
+.expHint { color: var(--warn-ink, #b26a00); }
 </style>

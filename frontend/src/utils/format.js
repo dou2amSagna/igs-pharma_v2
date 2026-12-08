@@ -29,6 +29,39 @@ export function daysUntil(dateStr) {
   const now = new Date();
   return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
 }
+/**
+ * Date de péremption saisie comme sur la boîte : « 12/2027 », « 12/27 », « 31/12/2027 », « 2027-12 », « 2027-12-31 »
+ * (séparateurs / - . ou espace). Mois seul : dernier jour du mois (usage en pharmacie). Renvoie AAAA-MM-JJ, ou '' si
+ * la saisie est vide ou illisible.
+ */
+export function parseExpiry(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return '';
+  const p = s.split(/[\/.\-\s]+/).filter(Boolean).map((x) => x.replace(/\D/g, ''));
+  if (p.some((x) => !x)) return '';
+  let y; let m; let d = 0;
+  const year = (x) => (x.length === 2 ? 2000 + Number(x) : x.length === 4 ? Number(x) : NaN);
+  if (p.length === 3 && p[0].length === 4) [y, m, d] = [Number(p[0]), Number(p[1]), Number(p[2])];
+  else if (p.length === 3) [d, m, y] = [Number(p[0]), Number(p[1]), year(p[2])];
+  else if (p.length === 2 && p[0].length === 4) [y, m] = [Number(p[0]), Number(p[1])];
+  else if (p.length === 2) [m, y] = [Number(p[0]), year(p[1])];
+  else if (p.length === 1 && /^\d{6}$/.test(p[0])) [m, y] = [Number(p[0].slice(0, 2)), Number(p[0].slice(2))];
+  else if (p.length === 1 && /^\d{8}$/.test(p[0])) [d, m, y] = [Number(p[0].slice(0, 2)), Number(p[0].slice(2, 4)), Number(p[0].slice(4))];
+  else return '';
+  if (!Number.isInteger(y) || y < 2000 || y > 2100 || !(m >= 1 && m <= 12)) return '';
+  const last = new Date(y, m, 0).getDate();
+  if (!d) d = last;
+  if (d < 1 || d > last) return '';
+  return `${y}-${pad(m)}-${pad(d)}`;
+}
+/** État d'une péremption saisie : '' (à renseigner), 'bad' (illisible), 'past' (déjà passée), 'ok'. */
+export function expiryState(v) {
+  if (!String(v == null ? '' : v).trim()) return '';
+  const iso = parseExpiry(v);
+  if (!iso) return 'bad';
+  return iso < todayStr() ? 'past' : 'ok';
+}
+
 export function fmtDate(s) {
   if (!s) return '';
   const [d, t] = String(s).split(' ');

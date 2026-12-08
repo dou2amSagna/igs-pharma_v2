@@ -46,7 +46,34 @@
         </tbody>
       </table></div></div>
     </div>
+    <!-- prix modifiés à la caisse : le propriétaire est prévenu de chacun ; détail et motif ici -->
+    <section id="prix-modifies" class="card mt14" aria-labelledby="pm-title" tabindex="-1">
+      <div class="cardHead pmHead">
+        <h3 id="pm-title">Prix modifiés en caisse</h3>
+        <span v-if="po" class="pmSum">{{ po.length }} ligne{{ po.length > 1 ? 's' : '' }}<template v-if="po.length"> · écart <b :class="poGap < 0 ? 'neg' : 'pos'">{{ signed(poGap) }}</b></template></span>
+      </div>
+      <div v-if="!po" class="cardBody"><div class="skel" style="height:60px"></div></div>
+      <div v-else-if="!po.length" class="cardBody"><div class="empty">Aucun prix modifié en caisse sur la période.</div></div>
+      <div v-else class="tScroll"><table class="dt">
+        <caption class="srOnly">Prix modifiés en caisse du {{ fmtDate(from) }} au {{ fmtDate(to) }}</caption>
+        <thead><tr><th scope="col">Date</th><th scope="col">Facture</th><th scope="col">Article</th><th scope="col" class="num">Qté</th><th scope="col" class="num">Prix catalogue</th><th scope="col" class="num">Prix vendu</th><th scope="col" class="num">Écart</th><th scope="col">Motif</th><th scope="col">Vendeur</th></tr></thead>
+        <tbody>
+          <tr v-for="(o, i) in po" :key="o.SaleID + '-' + i" :class="{ voided: o.Status === 'Void' }">
+            <td>{{ fmtDate(o.DateTime) }}</td>
+            <td><button type="button" class="linkBtn" :aria-label="'Voir la facture ' + o.BillNo" @click="viewId = o.SaleID">{{ o.BillNo }}</button><small v-if="o.Status === 'Void'" class="pill bad" style="margin-left:4px">annulée</small></td>
+            <td><b>{{ o.Product }}</b><small v-if="o.Unit === 'détail'" style="color:var(--muted)"> (détail)</small></td>
+            <td class="num">{{ fmtNum(o.Qty) }}</td>
+            <td class="num"><s style="color:var(--muted)">{{ m(o.ListPrice) }}</s></td>
+            <td class="num"><b>{{ m(o.Price) }}</b></td>
+            <td class="num"><b :class="o.Difference < 0 ? 'neg' : 'pos'">{{ signed(o.Difference) }}</b></td>
+            <td>{{ o.Reason || '-' }}</td>
+            <td>{{ o.Cashier }}</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
   </template>
+  <BillViewModal v-if="viewId" :bill-id="viewId" @close="viewId = ''" />
 </template>
 
 <script setup>
@@ -54,6 +81,8 @@ import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import StatusPill from '../components/StatusPill.vue';
+import BillViewModal from '../components/BillViewModal.vue';
+import { useRoute } from 'vue-router';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
@@ -109,11 +138,39 @@ async function draw() {
   mk(cTop.value, { type: 'bar', data: { labels: c.topProducts.map((x) => x.label), datasets: [{ data: c.topProducts.map((x) => x.value), backgroundColor: css('--c3'), borderRadius: 5 }] }, options: { ...opt, indexAxis: 'y', scales: { x: ax, y: { grid: { display: false }, ticks: { color: tick } } } } });
   mk(cCat.value, { type: 'bar', data: { labels: c.categorySales.map((x) => x.label), datasets: [{ data: c.categorySales.map((x) => x.value), backgroundColor: css('--c2'), borderRadius: 5 }] }, options: opt });
 }
+// prix modifiés en caisse sur la période (lien des notifications : /dashboard#prix-modifies)
+const route = useRoute();
+const po = ref(null);
+const viewId = ref('');
+const poGap = computed(() => (po.value || []).filter((o) => o.Status !== 'Void').reduce((a, o) => a + o.Difference, 0));
+const signed = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + m(Math.abs(v));
+async function loadPo() {
+  try { po.value = (await api.get('/dashboard/price-overrides', { fromDate: from.value, toDate: to.value })).rows; } catch (e) { po.value = []; }
+  if (route.hash === '#prix-modifies') { await nextTick(); const el = document.getElementById('prix-modifies'); if (el) {
+    // ne fait défiler que la zone de contenu (scrollIntoView déplacerait aussi la page et couperait le menu)
+    const main = el.closest('main');
+    const box = main || document.scrollingElement;
+    const top0 = main ? main.getBoundingClientRect().top : 0;
+    box.scrollTo({ top: box.scrollTop + el.getBoundingClientRect().top - top0 - 12, behavior: 'smooth' });
+    el.focus({ preventScroll: true });
+  } }
+}
 async function load() {
   const r = await ui.run('Chargement du tableau de bord...', () => api.get('/dashboard', { fromDate: from.value, toDate: to.value }));
-  if (r) { d.value = r; draw(); }
+  if (r) { d.value = r; draw(); loadPo(); }
 }
 const onTheme = () => draw();
 onMounted(() => { load(); window.addEventListener('themechange', onTheme); });
 onBeforeUnmount(() => { destroy(); window.removeEventListener('themechange', onTheme); });
 </script>
+
+<style scoped>
+.mt14 { margin-top: 14px; }
+.pmHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pmSum { font-size: 12px; color: var(--muted); }
+.neg { color: var(--danger); }
+.pos { color: var(--ok-ink); }
+.linkBtn { border: none; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--brand); text-decoration: underline; cursor: pointer; }
+tr.voided td { opacity: .6; }
+#prix-modifies:focus { outline: none; }
+</style>

@@ -36,12 +36,14 @@ public class ApprovalService {
         try {
             jwt = decoder.decode(token);
         } catch (JwtException e) {
-            throw new ApiException(ErrorCode.APPROVAL_INVALID);
+            throw new ApiException(ErrorCode.APPROVAL_INVALID, ErrorCode.APPROVAL_INVALID.defaultMessage(),
+                    java.util.Map.of("permission", permission));
         }
         String tid = jwt.getClaimAsString(Claims.TENANT_ID);
         if (!permission.equals(jwt.getClaimAsString("perm")) || tid == null
                 || !tid.equals(String.valueOf(TenantContext.tenantId()))) {
-            throw new ApiException(ErrorCode.APPROVAL_INVALID);
+            throw new ApiException(ErrorCode.APPROVAL_INVALID, ErrorCode.APPROVAL_INVALID.defaultMessage(),
+                    java.util.Map.of("permission", permission));
         }
         return new Approval(jwt.getSubject(), permission);
     }

@@ -1,7 +1,7 @@
 // Tableau de bord : indicateurs, graphiques, dernières factures, stock bas et péremptions.
 import { route } from '../registry.js';
 import { java } from '../http.js';
-import { saleFromJava, PAY_FROM_JAVA, day } from '../mappers.js';
+import { saleFromJava, PAY_FROM_JAVA, day, dt } from '../mappers.js';
 import { knownProducts } from './pos.js';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -14,7 +14,7 @@ route('GET', '/dashboard', async ({ query }) => {
   const from = query.fromDate || today();
   const to = query.toDate || today();
   const week = addDays(to, -6);
-  const [k, series, hourly, top, recent, low, expiring, expired, held, overview] = await Promise.all([
+  const [k, series, hourly, top, recent, low, expiring, expired, held, pays] = await Promise.all([
     java.get('/dashboard/kpis', { from, to }),
     safe(java.get('/dashboard/series', { from: week, to, granularity: 'DAY' }), []),
     safe(java.get('/dashboard/hourly', { from, to }), []),
@@ -24,7 +24,8 @@ route('GET', '/dashboard', async ({ query }) => {
     safe(java.get('/stock/alerts/expiring', { days: 90 }), []),
     safe(java.get('/stock/alerts/expired'), []),
     safe(java.get('/sales/held'), []),
-    safe(java.get('/dashboard/overview', { date: to }), null)
+    // encaissements par mode sur toute la période (encaissé moins remboursé), comme la caisse et les factures
+    safe(java.get('/dashboard/payments', { from, to }), [])
   ]);
   const byDay = Object.fromEntries(series.map((p) => [String(p.period).slice(0, 10), p.revenue]));
   const days = Array.from({ length: 7 }, (_, i) => addDays(to, i - 6));
@@ -32,7 +33,6 @@ route('GET', '/dashboard', async ({ query }) => {
     ProductID: a.productId, ProductName: a.productName + (a.lotNumber ? ' (lot ' + a.lotNumber + ')' : ''), ExpiryDate: day(a.expiryDate),
     DaysLeft: Number(a.daysToExpiry), CurrentStock: a.boxes
   }));
-  const pay = overview && overview.paymentMethods ? overview.paymentMethods : {};
   return {
     kpis: {
       // ventes nettes = encaissé moins les avoirs de la période ; les annulations n'y sont jamais
@@ -45,7 +45,7 @@ route('GET', '/dashboard', async ({ query }) => {
     charts: {
       trend: days.map((d) => ({ label: d.slice(8, 10) + '/' + d.slice(5, 7), value: byDay[d] || 0 })),
       hourly: Array.from({ length: 24 }, (_, h) => { const x = hourly.find((p) => p.hour === h); return { label: String(h).padStart(2, '0') + 'h', value: x ? x.revenue : 0 }; }),
-      paymentModes: Object.entries(pay).map(([m, v]) => ({ label: PAY_FROM_JAVA[m] || m, value: v })).sort((a, b) => b.value - a.value),
+      paymentModes: pays.filter((p) => p.net > 0).map((p) => ({ label: PAY_FROM_JAVA[p.method] || p.method, value: p.net, received: p.received, refunded: p.refunded })),
       topProducts: top.map((t) => ({ label: t.name, value: Number(t.quantityBoxes) })),
       categorySales: []
     },
@@ -76,10 +76,33 @@ route('GET', '/dashboard/today', async () => {
       voids: k.voided || 0, voidedAmount: k.voidedAmount || 0, refunds: k.refunds || 0, refundAmount: k.refundAmount || 0
     },
     yesterday: prev ? { sales: prev.kpis.revenue, orders: prev.kpis.sales, avgBill: prev.kpis.averageBasket, changePct: pct } : null,
-    payments: Object.entries(o.paymentMethods || {}).map(([mode, v]) => ({ label: PAY_FROM_JAVA[mode] || mode, value: Number(v) || 0 })).sort((a, b) => b.value - a.value),
-    recent: (recent.content || []).filter((s) => s.status !== 'HELD').map((s) => saleFromJava(s, knownProducts()).bill)
-      .filter((b) => String(b.DateTime).slice(0, 10) >= d).slice(0, 8)
-      .map((b) => ({ BillID: b.BillID, BillNo: b.BillNo, DateTime: b.DateTime, GrandTotal: b.GrandTotal, Status: b.Status, CustomerName: b.CustomerName, Cashier: b.Cashier, PaymentMode: b.PaymentMode })),
+    // par mode : net = encaissé moins remboursé (un avoir sur une vente Wave + espèces rend à chaque mode sa part)
+    payments: (o.payments || Object.entries(o.paymentMethods || {}).map(([method, v]) => ({ method, net: v, received: v, refunded: 0 })))
+      .filter((p) => p.received || p.refunded)
+      .map((p) => ({ method: p.method, label: PAY_FROM_JAVA[p.method] || p.method, value: Number(p.net) || 0, received: Number(p.received) || 0, refunded: Number(p.refunded) || 0 })),
+    recent: (recent.content || []).filter((s) => s.status !== 'HELD').map((s) => saleFromJava(s, knownProducts()))
+      .filter((x) => String(x.bill.DateTime).slice(0, 10) >= d).slice(0, 8)
+      .map(({ bill: b, items }) => ({
+        BillID: b.BillID, BillNo: b.BillNo, DateTime: b.DateTime, GrandTotal: b.GrandTotal, Status: b.Status, CustomerName: b.CustomerName,
+        Cashier: b.Cashier, PaymentMode: b.PaymentMode, PaymentDetail: b.PaymentDetail,
+        Lines: items.map((it) => ({ name: it.ProductName, qty: it.Qty, unit: it.UnitName, total: it.LineTotal, returned: it.ReturnedQty, edited: it.PriceEdited === 'YES' }))
+      })),
     refreshedAt: new Date().toISOString()
   };
+});
+
+/** Prix modifiés à la caisse (prix catalogue, prix vendu, écart, motif, vendeur) : tableau de bord et rapport. */
+export async function priceOverrides(from, to) {
+  const rows = await java.get('/dashboard/price-overrides', { from, to });
+  return rows.map((o) => ({
+    SaleID: o.saleId, BillNo: o.saleNumber, DateTime: dt(o.soldAt), Status: o.status === 'VOIDED' ? 'Void' : 'Completed',
+    Cashier: o.cashierName || '', CustomerName: o.customerName || '', ProductID: o.productId, Product: o.label,
+    Unit: o.mode === 'UNIT' ? 'détail' : 'boîte', Qty: o.quantity, ListPrice: o.listPrice, Price: o.unitPrice,
+    Difference: o.difference, Reason: o.note || ''
+  }));
+}
+
+route('GET', '/dashboard/price-overrides', async ({ query }) => {
+  const d = new Date().toISOString().slice(0, 10);
+  return { rows: await priceOverrides(query.fromDate || d, query.toDate || query.fromDate || d) };
 });

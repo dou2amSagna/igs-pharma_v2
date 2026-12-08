@@ -117,7 +117,10 @@ public class FullExportService {
                     from sale_payments p join sales s on s.id = p.sale_id order by p.created_at"""),
             new Part("avoirs.csv", "Avoirs (retours clients) : vente d’origine, motif, remboursement, remise en stock", """
                     select n.number as "Numéro", n.created_at as "Date", s.number as "Vente", n.reason as "Motif", n.total as "Total TTC",
-                           n.refund_method as "Remboursé par", n.restocked as "Remis en stock", n.created_by as "Par"
+                           n.refund_method as "Remboursé par",
+                           (select string_agg((x ->> 'method') || ' ' || (x ->> 'amount'), ' + ')
+                              from jsonb_array_elements(n.refund_split) x) as "Détail du remboursement",
+                           n.restocked as "Remis en stock", n.created_by as "Par"
                     from credit_notes n left join sales s on s.id = n.sale_id order by n.created_at"""),
             new Part("ordonnancier.csv", "Ordonnancier : médicaments sur liste délivrés sur ordonnance", """
                     select r.register_number as "N° de registre", r.dispensed_at as "Date", r.sale_number as "Vente", r.patient_name as "Patient",

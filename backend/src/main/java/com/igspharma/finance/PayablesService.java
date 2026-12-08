@@ -60,11 +60,7 @@ public class PayablesService {
     @Transactional
     public SupplierInvoiceResponse create(SupplierInvoiceRequest req) {
         Supplier s = supplierService.load(req.supplierId());
-        if (invoices.existsBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(s.getId(),
-                req.supplierInvoiceNumber().trim(), SupplierInvoiceStatus.CANCELLED)) {
-            throw new ApiException(ErrorCode.CONFLICT, "Facture " + req.supplierInvoiceNumber() + " de " + s.getName()
-                    + " déjà enregistrée");
-        }
+        checkNumberFree(s, req.supplierInvoiceNumber().trim(), null);
         Set<UUID> alreadyInvoiced = invoicedDeliveries();
         List<UUID> ids = new ArrayList<>(req.deliveryIds() == null ? List.of() : req.deliveryIds());
         if (Boolean.TRUE.equals(req.autoMatchDeliveries())) {
@@ -111,6 +107,46 @@ public class PayablesService {
         return get(i.getId());
     }
 
+    /** Le n° de facture du fournisseur n'est pas déjà pris par une autre facture (non annulée). */
+    public void checkNumberFree(Supplier s, String number, UUID except) {
+        invoices.findBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(s.getId(), number, SupplierInvoiceStatus.CANCELLED)
+                .stream().filter(i -> !i.getId().equals(except)).findFirst().ifPresent(i -> {
+                    throw new ApiException(ErrorCode.CONFLICT, "La facture n° " + number + " de " + s.getName()
+                            + " est déjà enregistrée (" + i.getNumber() + " du " + i.getInvoiceDate()
+                            + ") : vérifiez le numéro, ou modifiez l'achat concerné");
+                });
+    }
+
+    /** Facture (non annulée) à laquelle un BL est rattaché. */
+    @Transactional(readOnly = true)
+    public java.util.Optional<SupplierInvoice> invoiceOfDelivery(UUID deliveryId) {
+        return invoices.findByStatusNot(SupplierInvoiceStatus.CANCELLED).stream()
+                .filter(i -> i.getDeliveryIds() != null && i.getDeliveryIds().contains(deliveryId)).findFirst();
+    }
+
+    /** Corrige le n° de facture du fournisseur (saisi après coup ou mal saisi). */
+    @Transactional
+    public SupplierInvoiceResponse renumber(UUID invoiceId, String number) {
+        SupplierInvoice i = load(invoiceId);
+        String n = number == null ? "" : number.trim();
+        if (n.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "N° de facture obligatoire");
+        }
+        if (n.equals(i.getSupplierInvoiceNumber())) {
+            return get(invoiceId);
+        }
+        if (i.getStatus() == SupplierInvoiceStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.CONFLICT, "Facture annulée");
+        }
+        checkNumberFree(supplierService.load(i.getSupplierId()), n, i.getId());
+        String before = i.getSupplierInvoiceNumber();
+        i.setSupplierInvoiceNumber(n);
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_RENUMBERED", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber(),
+                "before", before, "after", n));
+        return get(invoiceId);
+    }
+
     /** Solde d'ouverture d'un fournisseur (import des états financiers). */
     @Transactional
     public SupplierInvoice openingBalance(Supplier s, long amount, LocalDate date) {
@@ -149,10 +185,7 @@ public class PayablesService {
         p.setReference(req.reference());
         p.setCreatedBy(TenantContext.actorName());
         if (req.method() == SupplierPaymentMethod.CHEQUE || req.method() == SupplierPaymentMethod.TRANSFER) {
-            if (req.bankAccountId() == null) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Compte bancaire obligatoire pour un chèque ou un virement");
-            }
-            BankAccount a = treasury.account(req.bankAccountId());
+            BankAccount a = treasury.accountOrDefault(req.bankAccountId());
             p.setBankAccountId(a.getId());
             if (req.method() == SupplierPaymentMethod.CHEQUE) {
                 Cheque c = treasury.issue(a, req.chequeNumber(), date, s.getName(), req.amount(),

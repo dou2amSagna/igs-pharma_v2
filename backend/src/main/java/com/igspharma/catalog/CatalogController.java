@@ -94,6 +94,13 @@ public class CatalogController {
         return catalog.update(id, req, CurrentUser.has("price:write"));
     }
 
+    @Operation(summary = "Nouveau prix de vente d'un article (depuis la caisse) : historique des prix et journal d'audit")
+    @PreAuthorize("hasAuthority('PERM_price:write')")
+    @PutMapping("/products/{id}/price")
+    public CatalogDtos.ProductResponse changeSalePrice(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.SalePriceRequest req) {
+        return catalog.changeSalePrice(id, req);
+    }
+
     @PreAuthorize("hasAuthority('PERM_catalog:write')")
     @PutMapping("/products/{id}/status")
     public CatalogDtos.ProductResponse status(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.StatusRequest req) {

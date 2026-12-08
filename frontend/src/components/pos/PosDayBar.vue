@@ -49,18 +49,42 @@
             <div v-for="p in d.payments" :key="p.label" class="bar">
               <div class="bTop"><span>{{ p.label }}</span><b>{{ m(p.value) }} <small>{{ pct(p.value) }}</small></b></div>
               <div class="bTrack" aria-hidden="true"><div class="bFill" :style="{ width: Math.max(2, share(p.value)) + '%' }"></div></div>
+              <small v-if="p.refunded" class="bSub">encaissé {{ m(p.received) }} · remboursé {{ m(p.refunded) }}</small>
             </div>
+            <div v-if="d.payments.length > 1" class="bTot"><span>Total net</span><b>{{ m(payTotal) }}</b></div>
           </div>
           <div>
             <h5>Dernières ventes</h5>
             <p v-if="!d.recent.length" class="fHint">Aucune vente aujourd'hui.</p>
             <table v-else class="recent">
               <caption class="sr">Dernières ventes du jour</caption>
-              <thead><tr><th scope="col">Heure</th><th scope="col">Facture</th><th scope="col" class="num">Montant</th><th scope="col">Statut</th></tr></thead>
+              <thead><tr><th scope="col">Heure</th><th scope="col">Facture</th><th scope="col" class="num">Montant</th><th scope="col">Statut</th><th scope="col" class="act">Action</th></tr></thead>
               <tbody>
-                <tr v-for="b in d.recent" :key="b.BillID" :title="[b.CustomerName, b.Cashier, b.PaymentMode].filter(Boolean).join(' · ')">
-                  <td>{{ hhmm(b.DateTime) }}</td><td><b>{{ b.BillNo }}</b><small>{{ b.Cashier }}</small></td><td class="num">{{ m(b.GrandTotal) }}</td><td><StatusPill :status="b.Status" /></td>
-                </tr>
+                <template v-for="b in d.recent" :key="b.BillID">
+                  <tr :class="{ opened: rowOpen[b.BillID] }">
+                    <td>{{ hhmm(b.DateTime) }}</td>
+                    <td><b>{{ b.BillNo }}</b><small>{{ [b.Cashier, b.CustomerName !== 'Client de passage' ? b.CustomerName : ''].filter(Boolean).join(' · ') }}</small></td>
+                    <td class="num">{{ m(b.GrandTotal) }}<small>{{ b.PaymentDetail || b.PaymentMode }}</small></td>
+                    <td><StatusPill :status="b.Status" /></td>
+                    <td class="act">
+                      <button type="button" class="aBtn" :aria-expanded="rowOpen[b.BillID] ? 'true' : 'false'" :aria-controls="'pl-' + b.BillID" :aria-label="(rowOpen[b.BillID] ? 'Masquer' : 'Voir') + ' les ' + b.Lines.length + ' produit(s) de ' + b.BillNo" :title="rowOpen[b.BillID] ? 'Masquer les produits' : 'Produits vendus'" @click="toggleRow(b)"><AppIcon name="list" :size="13" /><span class="aN">{{ b.Lines.length }}</span></button>
+                      <button type="button" class="aBtn" :aria-label="'Détail de ' + b.BillNo + ' : articles, paiements, reçu ou facture'" title="Détail · reçu · facture" @click="viewId = b.BillID"><AppIcon name="eye" :size="13" /></button>
+                      <button type="button" class="aBtn" :aria-label="'Imprimer le reçu de ' + b.BillNo" title="Imprimer le reçu" :disabled="printing === b.BillID" @click="printBill(b)"><AppIcon name="print" :size="13" /></button>
+                    </td>
+                  </tr>
+                  <tr v-if="rowOpen[b.BillID]" :id="'pl-' + b.BillID" class="sub">
+                    <td colspan="5">
+                      <ul class="pList" :aria-label="'Produits vendus, ' + b.BillNo">
+                        <li v-for="(it, i) in b.Lines" :key="i" :class="{ back: it.returned && it.returned >= it.qty }">
+                          <span class="pn">{{ it.name }}<em v-if="it.edited" class="pe">prix modifié</em></span>
+                          <span class="pq">×{{ fmtNum(it.qty) }}{{ it.unit ? ' ' + it.unit : '' }}</span>
+                          <span class="pt">{{ m(it.total) }}</span>
+                          <small v-if="it.returned" class="ret">{{ it.returned >= it.qty ? 'retourné' : fmtNum(it.returned) + ' retourné(s)' }}</small>
+                        </li>
+                      </ul>
+                    </td>
+                  </tr>
+                </template>
               </tbody>
             </table>
           </div>
@@ -72,6 +96,7 @@
         <button v-if="session.has('dashboard')" class="btn primary sm" @click="$router.push('/dashboard')"><AppIcon name="dash" :size="13" />Voir le tableau de bord</button>
       </div>
     </section>
+    <BillViewModal v-if="viewId" :bill-id="viewId" @close="viewId = ''" />
   </div>
 </template>
 
@@ -80,6 +105,9 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import StatusPill from '../StatusPill.vue';
+import BillViewModal from '../BillViewModal.vue';
+import { useUi } from '../../stores/ui.js';
+import { printReceipt } from '../../utils/print.js';
 import { usePos } from '../../stores/pos.js';
 import { useSession } from '../../stores/session.js';
 import { useOffline } from '../../stores/offline.js';
@@ -98,6 +126,20 @@ const error = ref('');
 const loading = ref(false);
 let timer = null;
 let lastLoad = 0;
+const ui = useUi();
+// dernières ventes : produits dépliés sur la ligne, fiche complète (reçu, facture, paiements) et impression rapide
+const rowOpen = ref({});
+const viewId = ref('');
+const printing = ref('');
+const toggleRow = (b) => { rowOpen.value = { ...rowOpen.value, [b.BillID]: !rowOpen.value[b.BillID] }; };
+async function printBill(b) {
+  printing.value = b.BillID;
+  try {
+    const r = await api.get('/bills/' + encodeURIComponent(b.BillID));
+    const st = session.settings;
+    printReceipt(r.bill, r.items, st, st.ReceiptPaperSize === 'A4' ? 'A4' : st.ReceiptPaperSize === '4 inch' ? '4 inch' : '3 inch');
+  } catch (e) { ui.error(e); } finally { printing.value = ''; }
+}
 
 // le serveur réserve ces chiffres à finance:read ou cash:validate (un caissier clôture à l'aveugle)
 const canSee = computed(() => {
@@ -160,7 +202,8 @@ function toggle() {
   open.value = !open.value;
   if (open.value && Date.now() - lastLoad > 60000) refresh();
 }
-const onDoc = (e) => { if (open.value && root.value && !root.value.contains(e.target)) open.value = false; };
+// clic hors du panneau : fermeture, sauf pendant une fenêtre ouverte depuis le panneau (fiche facture)
+const onDoc = (e) => { if (open.value && !viewId.value && !(window.__modalStack || []).length && root.value && !root.value.contains(e.target)) open.value = false; };
 const onKey = (e) => { if (e.key === 'Escape' && open.value && !(window.__modalStack || []).length) open.value = false; };
 const onVisible = () => { if (document.visibilityState === 'visible' && Date.now() - lastLoad > 120000) refresh(true); };
 
@@ -198,7 +241,7 @@ defineExpose({ refresh });
 .moreBtn { min-height: 30px; }
 .spacer { flex: 1; }
 .meta b { color: var(--ink); }
-.dayPanel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; width: min(760px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 12px 14px; color: var(--ink); font-size: 12.5px; }
+.dayPanel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; width: min(900px, 100%); max-height: calc(100vh - 160px); overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 12px 14px; color: var(--ink); font-size: 12.5px; }
 .pHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .pHead h4 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
 .pHead h4 small { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: none; }
@@ -219,6 +262,23 @@ h5 { margin: 0 0 7px; font-size: 12px; text-transform: uppercase; letter-spacing
 .recent td { padding: 4px 6px 4px 0; border-top: 1px solid var(--line); vertical-align: middle; }
 .recent td small { display: block; color: var(--muted); font-size: 10.5px; }
 .recent .num { text-align: right; white-space: nowrap; }
+.recent .act { text-align: right; white-space: nowrap; padding-right: 0; }
+.recent tr.opened td { background: var(--softer); }
+.aBtn { display: inline-flex; align-items: center; gap: 3px; min-width: 28px; min-height: 28px; justify-content: center; margin-left: 3px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); cursor: pointer; }
+.aBtn:hover, .aBtn:focus-visible { border-color: var(--brand); color: var(--brand); }
+.aBtn[aria-expanded="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
+.aBtn:disabled { opacity: .5; cursor: wait; }
+.aN { font-size: 10.5px; font-weight: 800; }
+.recent tr.sub td { border-top: none; padding: 0 0 8px; background: var(--softer); }
+.pList { list-style: none; margin: 0; padding: 4px 8px; display: grid; gap: 3px; }
+.pList li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 1px 10px; align-items: baseline; padding: 2px 0; border-bottom: 1px dashed var(--line); }
+.pList .pq { color: var(--muted); font-weight: 700; white-space: nowrap; }
+.pList .pt { font-weight: 700; white-space: nowrap; text-align: right; }
+.pList .ret { grid-column: 1 / -1; color: var(--danger); font-weight: 700; }
+.pList li.back .pn, .pList li.back .pt { text-decoration: line-through; color: var(--muted); }
+.pe { margin-left: 6px; font-style: normal; font-size: 10px; font-weight: 700; color: var(--warn-ink); }
+.bSub { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+.bTot { display: flex; justify-content: space-between; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); font-weight: 700; }
 .pFoot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
 .pFoot .fHint { margin-right: auto !important; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

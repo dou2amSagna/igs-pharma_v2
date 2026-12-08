@@ -62,15 +62,21 @@ async function summaryOf(id) {
   const live = { ...(s.summary || {}), ...(r.live || {}) };
   const byMethod = live.byPaymentMethod || {};
   const blind = live.expectedCash === undefined && s.expectedCash === null;
+  // remboursements de la session par mode (un avoir sur une vente Wave + espèces rend à chaque mode sa part)
+  const refundBy = live.refunds && typeof live.refunds === 'object' ? live.refunds : {};
+  const refundTotal = Object.values(refundBy).reduce((a, v) => a + (Number(v) || 0), 0);
+  const modes = [...new Set([...Object.keys(byMethod), ...Object.keys(refundBy).filter((k) => k !== 'CUSTOMER_CREDIT')])];
+  // électronique (Wave, Orange Money...) net des remboursements faits dans ce mode
   const electronic = {};
-  Object.entries(byMethod).forEach(([k, v]) => { if (k !== 'CASH') electronic[PAY_FROM_JAVA[k] || k] = Number(v) || 0; });
+  modes.forEach((k) => { if (k !== 'CASH') electronic[PAY_FROM_JAVA[k] || k] = (Number(byMethod[k]) || 0) - (Number(refundBy[k]) || 0); });
   const shift = { ...shiftFromJava(s), ActualCash: s.countedCash, KeepInDrawer: 'NO' };
   return {
     shift,
     summary: {
       blind, billCount: live.salesCount || 0, totalSales: live.revenue || 0, expectedCash: s.expectedCash ?? live.expectedCash,
-      byMode: Object.entries(byMethod).map(([k, v]) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(v) || 0 })),
-      refunds: live.refunds || 0, cashOther: live.creditCollected || 0, cashIn: live.cashIn || 0, cashOut: live.cashOut || 0, cashExpenses: 0,
+      byMode: modes.map((k) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(byMethod[k]) || 0, refunded: Number(refundBy[k]) || 0, net: (Number(byMethod[k]) || 0) - (Number(refundBy[k]) || 0) })),
+      refunds: refundTotal,
+      refundsByMode: Object.entries(refundBy).filter(([, v]) => Number(v) > 0).map(([k, v]) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(v) || 0 })), cashOther: live.creditCollected || 0, cashIn: live.cashIn || 0, cashOut: live.cashOut || 0, cashExpenses: 0,
       electronic, grossMargin: live.grossMargin, discounts: live.discounts, voidedCount: live.voidedCount, voidedTotal: live.voidedTotal
     },
     movements: (r.movements || []).map((mv) => ({ Type: mv.type === 'CASH_IN' ? 'Apport' : 'Retrait', Reason: mv.reason, Amount: mv.amount, DateTime: dt(mv.createdAt) })),

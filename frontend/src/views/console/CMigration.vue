@@ -212,13 +212,13 @@ async function load() {
   try {
     info.value = await capi.get(`/tenants/${props.code}/migration`);
     plan.value = info.value.plan;
-    pf.value = { OldSoftware: plan.value.OldSoftware, Cutover: plan.value.Cutover, Contact: plan.value.Contact, Phone: plan.value.Phone, Status: plan.value.Status, Notes: plan.value.Notes, Skipped: [...plan.value.Skipped] };
+    pf.value = { OldSoftware: plan.value.OldSoftware, Cutover: plan.value.Cutover, Contact: plan.value.Contact, Phone: plan.value.Phone, Status: plan.value.Status, Notes: plan.value.Notes, Skipped: [...(plan.value.Skipped || [])] };
     if (plan.value.Cutover) cutover.value = plan.value.Cutover;
   } catch (e) { ui.error(e); }
 }
 async function savePlan(extra = {}, quiet = false) {
   const r = await ui.run('Enregistrement…', () => capi.put(`/tenants/${props.code}/migration/plan`, { ...pf.value, Checklist: Object.fromEntries(Object.keys(plan.value.Checklist).map((k) => [k, true])), ...extra }));
-  if (r) { plan.value = r.plan; pf.value.Skipped = [...r.plan.Skipped]; pf.value.Status = r.plan.Status; if (!quiet) ui.toast('Plan de migration enregistré.'); }
+  if (r) { plan.value = r.plan; pf.value.Skipped = [...(r.plan.Skipped || [])]; pf.value.Status = r.plan.Status; if (!quiet) ui.toast('Plan de migration enregistré.'); }
 }
 function toggleSkip(k, on) { pf.value.Skipped = on ? [...pf.value.Skipped, k] : pf.value.Skipped.filter((x) => x !== k); savePlan({}, true); }
 function toggleCheck(k, on) { const c = Object.fromEntries(Object.keys(plan.value.Checklist).map((x) => [x, true])); if (on) c[k] = true; else delete c[k]; savePlan({ Checklist: c }, true); }

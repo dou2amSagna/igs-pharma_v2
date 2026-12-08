@@ -44,6 +44,21 @@ public class DashboardController {
         return stats.stats(from, to);
     }
 
+    @Operation(summary = "Encaissements par mode de paiement sur une période : encaissé, remboursé (avoirs répartis par mode) et net")
+    @GetMapping("/payments")
+    public List<DashboardService.PaymentLine> payments(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                                                       @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return service.payments(from, to);
+    }
+
+    @Operation(summary = "Prix modifiés à la caisse sur la période (prix catalogue, prix vendu, écart, motif, vendeur)")
+    @GetMapping("/price-overrides")
+    public List<DashboardService.PriceOverrideLine> priceOverrides(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return service.priceOverrides(from, to);
+    }
+
     @Operation(summary = "Indicateurs d'une période libre")
     @GetMapping("/kpis")
     public DashboardService.Kpis kpis(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,

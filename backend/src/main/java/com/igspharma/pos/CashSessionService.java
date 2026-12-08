@@ -349,8 +349,8 @@ public class CashSessionService {
                 out += m.getAmount();
             }
         }
-        long cashRefunds = creditNotes.findBySessionId(s.getId()).stream()
-                .filter(c -> "CASH".equals(c.getRefundMethod())).mapToLong(CreditNote::getTotal).sum();
+        // seule la part rendue en espèces sort du tiroir (un avoir peut être réparti entre espèces et Wave…)
+        long cashRefunds = creditNotes.findBySessionId(s.getId()).stream().mapToLong(c -> c.refundedBy("CASH")).sum();
         return s.getOpeningFloat() + cashSales + cashCollected + in - out - cashRefunds;
     }
 
@@ -370,7 +370,7 @@ public class CashSessionService {
         }
         Map<String, Long> refunds = new LinkedHashMap<>();
         for (CreditNote c : creditNotes.findBySessionId(s.getId())) {
-            refunds.merge(c.getRefundMethod(), c.getTotal(), Long::sum);
+            c.refunds().forEach(r -> refunds.merge(r.method(), r.amount(), Long::sum));
         }
         long in = 0;
         long out = 0;

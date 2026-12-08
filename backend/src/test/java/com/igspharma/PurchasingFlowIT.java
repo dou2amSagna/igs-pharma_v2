@@ -12,7 +12,9 @@ import com.igspharma.documents.PdfService;
 import com.igspharma.documents.PurchasingDocumentService;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
+import com.igspharma.finance.PayablesService;
 import com.igspharma.purchasing.DeliveryService;
+import com.igspharma.purchasing.PurchaseEntryService;
 import com.igspharma.purchasing.PurchaseOrderService;
 import com.igspharma.purchasing.PurchasingDtos;
 import com.igspharma.purchasing.SupplierReturnService;
@@ -54,6 +56,8 @@ class PurchasingFlowIT extends IntegrationTest {
     @Autowired SupplierReturnService returns;
     @Autowired PurchasingDocumentService documents;
     @Autowired PdfService pdf;
+    @Autowired PurchaseEntryService purchases;
+    @Autowired PayablesService payables;
 
     private Tenant demo;
 
@@ -179,6 +183,57 @@ class PurchasingFlowIT extends IntegrationTest {
         assertThat(asDemo(() -> stock.productStock(expiredProduct)).boxes()).isZero();
         var credited = asDemo(() -> returns.credit(ret.id(), new PurchasingDtos.CreditRequest("AV-LAB-55", 2400)));
         assertThat(credited.status()).isEqualTo(ReturnStatus.CREDITED);
+    }
+
+    private static PurchasingDtos.DeliveryLineRequest entryLine(UUID pid, LocalDate expiry) {
+        return new PurchasingDtos.DeliveryLineRequest(pid, null, null, 4, 0, null, expiry, 1000L, null, null, null, null);
+    }
+
+    @Test
+    void purchaseEntryKeepsIncompleteLinesPendingAndInvoiceNumberIsEditable() {
+        var sup = laborex();
+        UUID complete = product("ACHAT Ligne complète", null, 0, 0);
+        UUID missing = product("ACHAT Ligne sans péremption", null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+
+        // Achat enregistré : la ligne complète entre en stock, l'autre attend sa péremption
+        var d = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-900", null,
+                List.of(entryLine(complete, exp), entryLine(missing, null)), null)));
+        assertThat(d.status()).isEqualTo(DeliveryStatus.VALIDATED);
+        assertThat(d.pendingLines()).isEqualTo(1);
+        assertThat(asDemo(() -> stock.productStock(complete)).boxes()).isEqualTo(4);
+        assertThat(asDemo(() -> stock.productStock(missing)).boxes()).isZero();
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id()))).hasValueSatisfying(i ->
+                assertThat(i.getSupplierInvoiceNumber()).isEqualTo("FAC-900"));
+
+        // Même n° de facture : refusé, et rien n'est enregistré (ni stock, ni brouillon)
+        assertThatThrownBy(() -> asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null,
+                "fac-900", null, List.of(entryLine(complete, exp)), null))))
+                .extracting("code").isEqualTo(ErrorCode.CONFLICT);
+        assertThat(asDemo(() -> stock.productStock(complete)).boxes()).isEqualTo(4);
+
+        // Complétion : péremption passée refusée, puis ligne complétée -> entrée en stock
+        UUID pendingLine = d.lines().stream().filter(PurchasingDtos.DeliveryLineResponse::awaitingCompletion)
+                .findFirst().orElseThrow().id();
+        assertThatThrownBy(() -> asDemo(() -> deliveries.complete(d.id(), new PurchasingDtos.CompleteRequest(List.of(
+                new PurchasingDtos.CompleteLineRequest(pendingLine, "L1", LocalDate.now().minusDays(1)))))))
+                .extracting("code").isEqualTo(ErrorCode.BATCH_EXPIRED);
+        var done = asDemo(() -> deliveries.complete(d.id(), new PurchasingDtos.CompleteRequest(List.of(
+                new PurchasingDtos.CompleteLineRequest(pendingLine, "L1", exp)))));
+        assertThat(done.pendingLines()).isZero();
+        assertThat(asDemo(() -> stock.productStock(missing)).boxes()).isEqualTo(4);
+
+        // Achat sans n° de facture, numéro renseigné ensuite ; un n° déjà pris est refusé
+        var noRef = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, null, null,
+                List.of(entryLine(complete, exp)), null)));
+        assertThatThrownBy(() -> asDemo(() -> purchases.update(noRef.id(), new PurchasingDtos.PurchaseUpdateRequest("FAC-900", null))))
+                .extracting("code").isEqualTo(ErrorCode.CONFLICT);
+        assertThat(asDemo(() -> purchases.update(noRef.id(), new PurchasingDtos.PurchaseUpdateRequest("FAC-901", "corrigé")))
+                .supplierReference()).isEqualTo("FAC-901");
+        // la facture rattachée suit le nouveau numéro
+        asDemo(() -> purchases.update(d.id(), new PurchasingDtos.PurchaseUpdateRequest("FAC-902", null)));
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id()))).hasValueSatisfying(i ->
+                assertThat(i.getSupplierInvoiceNumber()).isEqualTo("FAC-902"));
     }
 
     @Test

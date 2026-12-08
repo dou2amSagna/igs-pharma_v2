@@ -16,6 +16,7 @@
         <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
         <div v-if="hrBell.length" class="bellWrap"><button class="tbBtn bell" title="Alertes : personnel, documents officiels" @click="bellOpen = !bellOpen"><AppIcon name="alert" /><span class="bellN">{{ hrBell.length }}</span></button>
           <div v-if="bellOpen" class="bellMenu"><div class="bellHead">Personnel (Espace RH) et documents</div><a v-for="(b, i) in hrBell" :key="i" href="#" @click.prevent="bellOpen = false; $router.push(b.to)">{{ b.label }}</a></div></div>
+        <NotifBell />
         <button v-if="session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
           <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
         </button>
@@ -143,6 +144,7 @@ import { useUi } from '../stores/ui.js';
 import { useScanner } from '../stores/scanner.js';
 import { useOffline } from '../stores/offline.js';
 import JournalModal from '../components/JournalModal.vue';
+import NotifBell from '../components/NotifBell.vue';
 import AssistantChat from '../components/AssistantChat.vue';
 import { assistantOpen } from '../utils/assistant.js';
 const setAi = (v) => { assistantOpen.value = v; };

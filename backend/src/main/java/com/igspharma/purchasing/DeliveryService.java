@@ -292,57 +292,152 @@ public class DeliveryService {
         LocalDate today = LocalDate.now();
         Map<UUID, Product> prods = productsById(ls.stream().map(DeliveryLine::getProductId).collect(Collectors.toSet()));
         boolean allowMissing = req != null && Boolean.TRUE.equals(req.allowMissingExpiry());
-        List<String> noExpiry = ls.stream().filter(l -> l.getExpiryDate() == null && prods.get(l.getProductId()).isTrackStock())
-                .map(DeliveryService::labelOf).toList();
-        if (!noExpiry.isEmpty() && !allowMissing) {
-            throw new ApiException(ErrorCode.EXPIRY_REQUIRED, noExpiry.size() + " ligne(s) sans date de péremption",
-                    GlobalExceptionHandler.details("lines", noExpiry));
-        }
-        List<String> expired = ls.stream().filter(l -> l.getExpiryDate() != null && l.getExpiryDate().isBefore(today))
-                .map(DeliveryService::labelOf).toList();
-        if (!expired.isEmpty()) {
-            throw new ApiException(ErrorCode.BATCH_EXPIRED, "Produits déjà périmés à la réception",
-                    GlobalExceptionHandler.details("lines", expired));
+        boolean defer = req != null && Boolean.TRUE.equals(req.deferIncomplete());
+        List<DeliveryLine> toReceive = ls;
+        List<DeliveryLine> pending = List.of();
+        if (defer) {
+            // lignes sans péremption valide : BL enregistré, mais ces lignes restent hors stock jusqu'à leur complétion
+            pending = ls.stream().filter(l -> incomplete(l, prods, today)).toList();
+            toReceive = ls.stream().filter(l -> !incomplete(l, prods, today)).toList();
+        } else {
+            List<String> noExpiry = ls.stream().filter(l -> l.getExpiryDate() == null && prods.get(l.getProductId()).isTrackStock())
+                    .map(DeliveryService::labelOf).toList();
+            if (!noExpiry.isEmpty() && !allowMissing) {
+                throw new ApiException(ErrorCode.EXPIRY_REQUIRED, noExpiry.size() + " ligne(s) sans date de péremption : "
+                        + String.join(", ", noExpiry), GlobalExceptionHandler.details("lines", noExpiry));
+            }
+            List<String> expired = ls.stream().filter(l -> l.getExpiryDate() != null && l.getExpiryDate().isBefore(today))
+                    .map(DeliveryService::labelOf).toList();
+            if (!expired.isEmpty()) {
+                throw new ApiException(ErrorCode.BATCH_EXPIRED, "Produits déjà périmés à la réception : "
+                        + String.join(", ", expired), GlobalExceptionHandler.details("lines", expired));
+            }
         }
         List<Map<String, Object>> priceChanges = new ArrayList<>();
-        for (DeliveryLine l : ls) {
-            Product p = prods.get(l.getProductId());
-            boolean productChanged = false;
-            if (l.isForRetail() && !p.isRetailEnabled()) {
-                if (p.getUnitsPerBox() <= 1) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "Vente au détail impossible pour " + p.getName()
-                            + " : nombre d'unités par boîte non renseigné");
-                }
-                p.setRetailEnabled(true);
-                p.setRetailPrice(l.getRetailPrice() != null ? l.getRetailPrice() : suggestedRetail(p));
-                productChanged = true;
-            }
-            if (l.getUnitPrice() > 0 && l.getUnitPrice() != p.getPurchasePriceBox()) {
-                priceChanges.add(Map.of("product", p.getName(), "before", p.getPurchasePriceBox(), "after", l.getUnitPrice()));
-                p.setPurchasePriceBox(l.getUnitPrice());
-                productChanged = true;
-            }
-            if (productChanged) {
-                products.save(p);
-                catalog.recordPrice(p);
-            }
-            int boxes = l.getQuantity() + l.getFreeQuantity();
-            // Les unités gratuites diminuent le coût réel de chaque boîte du lot
-            long cost = boxes == 0 ? l.getUnitPrice() : Math.round((double) l.getUnitPrice() * l.getQuantity() / boxes);
-            Batch b = stock.receiveInternal(p, l.getLotNumber(), l.getExpiryDate(), boxes, 0, cost, s.getName(),
-                    MovementType.RECEIPT, "BL " + d.getNumber() + (d.getSupplierReference() == null ? ""
-                            : " (" + d.getSupplierReference() + ")"), "DELIVERY", d.getNumber());
-            l.setBatchId(b.getId());
+        for (DeliveryLine l : toReceive) {
+            receive(d, s, l, prods.get(l.getProductId()), priceChanges);
+        }
+        for (DeliveryLine l : pending) {
+            l.setAwaitingCompletion(true);
             lines.save(l);
         }
-        updateOrder(d, ls);
+        updateOrder(d, toReceive);
         recompute(d);
         d.setStatus(DeliveryStatus.VALIDATED);
         d.setValidatedAt(Instant.now());
         d.setValidatedBy(TenantContext.actorName());
         deliveries.save(d);
         audit.record("DELIVERY_VALIDATED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName(),
-                "lines", ls.size(), "totalTtc", d.getTotalTtc(), "priceChanges", priceChanges));
+                "lines", toReceive.size(), "pendingLines", pending.size(), "totalTtc", d.getTotalTtc(),
+                "priceChanges", priceChanges));
+        return get(id);
+    }
+
+    private static boolean incomplete(DeliveryLine l, Map<UUID, Product> prods, LocalDate today) {
+        return expiryProblem(l, prods.get(l.getProductId()), today) != null;
+    }
+
+    /** Problème de péremption qui empêche l'entrée en stock (null si la ligne est complète). */
+    private static String expiryProblem(DeliveryLine l, Product p, LocalDate today) {
+        if (l.getExpiryDate() == null) {
+            return p != null && p.isTrackStock() ? "date de péremption manquante" : null;
+        }
+        return l.getExpiryDate().isBefore(today) ? "date de péremption déjà passée (" + l.getExpiryDate() + ")" : null;
+    }
+
+    /** Entrée en stock d'une ligne : détail CH, prix d'achat de l'article, lot. */
+    private void receive(Delivery d, Supplier s, DeliveryLine l, Product p, List<Map<String, Object>> priceChanges) {
+        boolean productChanged = false;
+        if (l.isForRetail() && !p.isRetailEnabled()) {
+            if (p.getUnitsPerBox() <= 1) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Vente au détail impossible pour " + p.getName()
+                        + " : nombre d'unités par boîte non renseigné");
+            }
+            p.setRetailEnabled(true);
+            p.setRetailPrice(l.getRetailPrice() != null ? l.getRetailPrice() : suggestedRetail(p));
+            productChanged = true;
+        }
+        if (l.getUnitPrice() > 0 && l.getUnitPrice() != p.getPurchasePriceBox()) {
+            priceChanges.add(Map.of("product", p.getName(), "before", p.getPurchasePriceBox(), "after", l.getUnitPrice()));
+            p.setPurchasePriceBox(l.getUnitPrice());
+            productChanged = true;
+        }
+        if (productChanged) {
+            products.save(p);
+            catalog.recordPrice(p);
+        }
+        int boxes = l.getQuantity() + l.getFreeQuantity();
+        // Les unités gratuites diminuent le coût réel de chaque boîte du lot
+        long cost = boxes == 0 ? l.getUnitPrice() : Math.round((double) l.getUnitPrice() * l.getQuantity() / boxes);
+        Batch b = stock.receiveInternal(p, l.getLotNumber(), l.getExpiryDate(), boxes, 0, cost, s.getName(),
+                MovementType.RECEIPT, "BL " + d.getNumber() + (d.getSupplierReference() == null ? ""
+                        : " (" + d.getSupplierReference() + ")"), "DELIVERY", d.getNumber());
+        l.setBatchId(b.getId());
+        l.setAwaitingCompletion(false);
+        lines.save(l);
+    }
+
+    /**
+     * Complète les lignes en attente d'un BL enregistré (lot, péremption) : chaque ligne complétée entre en stock.
+     * Une péremption absente ou déjà passée est refusée, en nommant la ligne.
+     */
+    @Transactional
+    public DeliveryResponse complete(UUID id, PurchasingDtos.CompleteRequest req) {
+        Delivery d = load(id);
+        if (d.getStatus() != DeliveryStatus.VALIDATED) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, "BL " + d.getNumber() + " non enregistré (statut " + d.getStatus() + ")");
+        }
+        Supplier s = supplierService.load(d.getSupplierId());
+        Map<UUID, DeliveryLine> byId = lines.findByDeliveryIdOrderByLineNo(id).stream()
+                .collect(Collectors.toMap(DeliveryLine::getId, Function.identity()));
+        LocalDate today = LocalDate.now();
+        List<DeliveryLine> done = new ArrayList<>();
+        List<Map<String, Object>> priceChanges = new ArrayList<>();
+        for (PurchasingDtos.CompleteLineRequest r : req.lines()) {
+            DeliveryLine l = byId.get(r.lineId());
+            if (l == null) {
+                throw ApiException.notFound("Ligne de BL");
+            }
+            if (!l.isAwaitingCompletion()) {
+                throw new ApiException(ErrorCode.PURCHASE_STATE, labelOf(l) + " : déjà entrée en stock");
+            }
+            if (r.lotNumber() != null) {
+                l.setLotNumber(r.lotNumber().isBlank() ? null : r.lotNumber().trim());
+            }
+            l.setExpiryDate(r.expiryDate());
+            Product p = products.findById(l.getProductId()).orElseThrow(() -> ApiException.notFound("Article"));
+            String problem = expiryProblem(l, p, today);
+            if (problem != null) {
+                throw new ApiException(l.getExpiryDate() == null ? ErrorCode.EXPIRY_REQUIRED : ErrorCode.BATCH_EXPIRED,
+                        labelOf(l) + " : " + problem);
+            }
+            receive(d, s, l, p, priceChanges);
+            done.add(l);
+        }
+        updateOrder(d, done);
+        audit.record("DELIVERY_LINES_COMPLETED", "Delivery", d.getId(), Map.of("number", d.getNumber(),
+                "lines", done.size(), "priceChanges", priceChanges));
+        return get(id);
+    }
+
+    /** Référence du fournisseur (n° de BL / facture) et notes d'un BL déjà enregistré. */
+    @Transactional
+    public DeliveryResponse updateHeader(UUID id, String reference, String notes) {
+        Delivery d = load(id);
+        if (d.getStatus() == DeliveryStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, "BL " + d.getNumber() + " annulé");
+        }
+        String ref = reference == null || reference.isBlank() ? null : reference.trim();
+        if (ref != null && !ref.equalsIgnoreCase(d.getSupplierReference())) {
+            Supplier s = supplierService.load(d.getSupplierId());
+            releaseReference(s, ref, d.getId());
+        }
+        String before = d.getSupplierReference();
+        d.setSupplierReference(ref);
+        d.setNotes(notes);
+        deliveries.save(d);
+        audit.record("DELIVERY_UPDATED", "Delivery", d.getId(), Map.of("number", d.getNumber(),
+                "referenceBefore", before == null ? "" : before, "reference", ref == null ? "" : ref));
         return get(id);
     }
 
@@ -393,21 +488,28 @@ public class DeliveryService {
         }
         List<DeliveryLineResponse> lineResponses = ls.stream().map(l -> lineResponse(l, prods.get(l.getProductId()))).toList();
         int unmatched = (int) ls.stream().filter(l -> !l.isIgnored() && l.getProductId() == null).count();
+        int pending = (int) ls.stream().filter(DeliveryLine::isAwaitingCompletion).count();
         return new DeliveryResponse(d.getId(), d.getNumber(), s.getId(), s.getName(), d.getOrderId(),
                 order == null ? null : order.getNumber(), d.getSupplierReference(), d.getDeliveredOn(), d.getStatus(),
                 d.getSource(), d.getSourceMediaId(), d.getProfileVersion(), d.getTotalHt(), d.getTotalVat(), d.getTotalTtc(),
-                d.getValidatedAt(), d.getValidatedBy(), d.getNotes(), unmatched, lineResponses, notDelivered);
+                d.getValidatedAt(), d.getValidatedBy(), d.getNotes(), unmatched, pending, lineResponses, notDelivered);
     }
 
     @Transactional(readOnly = true)
     public PageResponse<DeliveryResponse> search(DeliveryStatus status, UUID supplierId, LocalDate from, LocalDate to,
                                                  Pageable pageable) {
         Map<UUID, String> names = suppliers.findAll().stream().collect(Collectors.toMap(Supplier::getId, Supplier::getName));
-        return PageResponse.of(deliveries.search(status, supplierId, from, to, pageable), d -> new DeliveryResponse(
+        org.springframework.data.domain.Page<Delivery> page = deliveries.search(status, supplierId, from, to, pageable);
+        Map<UUID, Integer> pending = new java.util.HashMap<>();
+        List<UUID> ids = page.getContent().stream().map(Delivery::getId).toList();
+        if (!ids.isEmpty()) {
+            lines.countAwaiting(ids).forEach(r -> pending.put((UUID) r[0], ((Number) r[1]).intValue()));
+        }
+        return PageResponse.of(page, d -> new DeliveryResponse(
                 d.getId(), d.getNumber(), d.getSupplierId(), names.get(d.getSupplierId()), d.getOrderId(), null,
                 d.getSupplierReference(), d.getDeliveredOn(), d.getStatus(), d.getSource(), d.getSourceMediaId(),
                 d.getProfileVersion(), d.getTotalHt(), d.getTotalVat(), d.getTotalTtc(), d.getValidatedAt(),
-                d.getValidatedBy(), d.getNotes(), 0, List.of(), List.of()));
+                d.getValidatedBy(), d.getNotes(), 0, pending.getOrDefault(d.getId(), 0), List.of(), List.of()));
     }
 
     // ============================================================ utilitaires
@@ -415,9 +517,8 @@ public class DeliveryService {
     private Delivery header(Supplier s, PurchaseOrder order, String reference, LocalDate deliveredOn,
                             DeliverySource source, Integer profileVersion) {
         String ref = reference == null || reference.isBlank() ? null : reference.trim();
-        if (ref != null && deliveries.existsBySupplierIdAndSupplierReferenceIgnoreCaseAndStatusNot(s.getId(), ref,
-                DeliveryStatus.CANCELLED)) {
-            throw new ApiException(ErrorCode.DELIVERY_DUPLICATE, "BL " + ref + " de " + s.getName() + " déjà enregistré");
+        if (ref != null) {
+            releaseReference(s, ref, null);
         }
         Delivery d = new Delivery();
         d.setNumber(numbers.next(DocumentNumberService.DocType.BL));
@@ -428,6 +529,30 @@ public class DeliveryService {
         d.setSource(source);
         d.setProfileVersion(profileVersion);
         return d;
+    }
+
+    /**
+     * Vérifie qu'une référence du fournisseur est libre. Un brouillon saisi à la main resté d'une saisie interrompue
+     * (validation refusée, rien en stock) ne doit pas bloquer la nouvelle saisie : il est annulé. Un BL enregistré,
+     * ou un BL importé en attente de contrôle, la bloque.
+     */
+    private void releaseReference(Supplier s, String ref, UUID except) {
+        for (Delivery other : deliveries.findBySupplierIdAndSupplierReferenceIgnoreCaseAndStatusNot(s.getId(), ref,
+                DeliveryStatus.CANCELLED)) {
+            if (other.getId().equals(except)) {
+                continue;
+            }
+            if (other.getStatus() == DeliveryStatus.DRAFT && other.getSource() == DeliverySource.MANUAL) {
+                other.setStatus(DeliveryStatus.CANCELLED);
+                deliveries.saveAndFlush(other);
+                audit.record("DELIVERY_CANCELLED", "Delivery", other.getId(), Map.of("number", other.getNumber(),
+                        "reason", "Brouillon remplacé par une nouvelle saisie de la référence " + ref));
+                continue;
+            }
+            throw new ApiException(ErrorCode.DELIVERY_DUPLICATE, "Le n° " + ref + " de " + s.getName()
+                    + " est déjà utilisé par l'achat " + other.getNumber() + " du " + other.getDeliveredOn()
+                    + " : vérifiez le numéro, ou modifiez cet achat");
+        }
     }
 
     private PurchaseOrder orderFor(UUID orderId, Supplier s) {
@@ -518,6 +643,9 @@ public class DeliveryService {
         if (l.isIgnored()) {
             warnings.add("Ligne ignorée");
         } else {
+            if (l.isAwaitingCompletion()) {
+                warnings.add("En attente de complétion : hors stock tant que la péremption n'est pas renseignée");
+            }
             if (p == null) {
                 warnings.add("Article non reconnu : le choisir ou le créer");
             } else if (l.getMatchMethod() == MatchMethod.LABEL) {
@@ -541,7 +669,8 @@ public class DeliveryService {
                 l.getRawCode(), l.getRawLabel(), l.getMatchMethod(), l.getQuantity(), l.getFreeQuantity(),
                 l.getLotNumber(), l.getExpiryDate(), l.getUnitPrice(), l.getVatRate(), l.getOrderedQty(), l.isForRetail(),
                 l.getRetailPrice(), p == null ? null : suggestedRetail(p), p == null ? null : p.getPurchasePriceBox(),
-                p != null && l.getUnitPrice() != p.getPurchasePriceBox(), l.isIgnored(), l.getBatchId(), warnings);
+                p != null && l.getUnitPrice() != p.getPurchasePriceBox(), l.isIgnored(), l.getBatchId(),
+                l.isAwaitingCompletion(), warnings);
     }
 
     /** Prix du détail proposé : prix de la boîte divisé par le nombre d'unités, arrondi aux 5 F supérieurs. */

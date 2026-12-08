@@ -15,7 +15,9 @@ const emptyCart = () => ({
   // montant remis par le patient (affiché dans le panier avant la validation)
   received: '',
   // remise (motif), ordonnancier, proforma / commande client d'origine
-  discountReason: '', patientName: '', patientAddress: '', prescriberId: '', prescriberName: '', rxDate: '', quoteId: '', custOrderId: ''
+  discountReason: '', patientName: '', patientAddress: '', prescriberId: '', prescriberName: '', rxDate: '', quoteId: '', custOrderId: '',
+  // validations d'un responsable (PIN) pour cette vente, ex. remise au-delà du plafond : { 'pos:discount': { token, by } }
+  approvals: {}
 });
 const lineKey = (productId, unit) => productId + '|' + (unit || 'box');
 
@@ -30,15 +32,17 @@ export const usePos = defineStore('pos', {
     insurer: (st) => st.insurers.find((i) => i.InsurerID === st.insurerId) || null,
     /** Monnaie à rendre sur le montant remis (null si rien saisi). */
     change(st) { if (st.received === '' || st.received === null) return null; return Math.round((num(st.received) - this.totals.patientShare) * 100) / 100; },
-    canEditPrice() {
-      const session = useSession();
-      const role = session.user ? session.user.role : '';
-      const mode = session.settings.PriceEditRoles || 'pharmacists';
-      if (role === 'Admin') return true;
-      if (mode === 'none') return false;
-      if (['Manager', 'Pharmacist'].includes(role)) return true;
-      return mode === 'all' && role === 'Cashier';
+    /** Droit « Modifier les prix » (price:write) : prix modifié sans validation, et mise à jour de la fiche article. */
+    hasPricePerm() {
+      const p = useSession().permissions || {};
+      return !!p.admin || (p.javaPermissions || []).includes('price:write');
     },
+    /** Modifier un prix à la caisse : réservé au droit « Modifier les prix » (le serveur prévient le propriétaire). */
+    canEditPrice() { return this.hasPricePerm; },
+    /** Lignes dont le prix a été modifié (bandeau du panier). */
+    editedLines: (st) => st.cart.filter((c) => c.priceEdited),
+    /** Index des articles par identifiant, refait quand la liste change (chargement, ajout). */
+    productMap: (st) => new Map(st.products.map((p) => [String(p.ProductID), p])),
     heldCount: (st) => st.heldOrders.filter((o) => ['Held', 'Open'].includes(o.Status)).length,
     needsCounter: (st) => st.orderType === COUNTER_ORDER_TYPE,
     /** Boîtes du panier par produit (une vente au détail compte une fraction de boîte). */
@@ -66,7 +70,8 @@ export const usePos = defineStore('pos', {
       this.products = p.rows.filter((x) => x.Status === 'Active');
       this.categories = c.rows.filter((x) => x.Status === 'Active');
     },
-    product(id) { return this.products.find((p) => String(p.ProductID) === String(id)); },
+    /** Accès direct par identifiant (le catalogue compte des milliers d'articles : pas de parcours de la liste). */
+    product(id) { return this.productMap.get(String(id)); },
 
     /* ---------- panier (côté navigateur jusqu'au paiement) ---------- */
     /** unit = 'box' (boîte) ou un niveau de conditionnement : 'L1' (plaquette), 'L2' (comprimé)... ; 'unit' = le plus petit. */
@@ -139,13 +144,33 @@ export const usePos = defineStore('pos', {
       else if (!c) this.setInsurer('');
     },
     /** Prix modifié à la caisse (contrôlé aussi par le serveur). */
-    setPrice(key, price) {
+    setPrice(key, price, note) {
       const c = this.cart.find((x) => x.key === key);
       if (!c) return;
       c.price = Math.max(0, num(price));
       c.priceEdited = Math.abs(c.price - num(c.listPrice)) > 0.001;
+      c.priceNote = c.priceEdited ? String(note ?? c.priceNote ?? '').trim().slice(0, 200) : '';
       if (num(c.itemDiscount) > c.qty * c.price) c.itemDiscount = c.qty * c.price;
     },
+    /** Rétablit le prix catalogue d'une ligne. */
+    resetPrice(key) {
+      const c = this.cart.find((x) => x.key === key);
+      if (c) this.setPrice(key, c.listPrice, '');
+    },
+    /** Nouveau prix enregistré sur la fiche article depuis la caisse : catalogue local et lignes du panier à jour. */
+    applyCatalogPrice(productId, unit, price) {
+      const p = this.product(productId);
+      if (p) {
+        if (!unit || unit === 'box') p.SellingPrice = price;
+        else p.UnitPrice = price;
+      }
+      this.cart.filter((c) => c.productId === productId && (c.unit || 'box') === (unit || 'box')).forEach((c) => {
+        c.listPrice = price;
+        this.setPrice(c.key, price, '');
+      });
+    },
+    /** Validation d'un responsable obtenue (remise au-delà du plafond...) : jeton court, redemandé à l'encaissement s'il a expiré. */
+    setApproval(permission, token, by) { this.approvals = { ...this.approvals, [permission]: { token, by } }; },
     /** Change le conditionnement d'une ligne (boîte entière ↔ plaquette / sachet / comprimé) en gardant la quantité saisie. */
     setUnit(key, unit) {
       const c = this.cart.find((x) => x.key === key);
@@ -177,7 +202,7 @@ export const usePos = defineStore('pos', {
         const listPrice = ui.price || price;
         return { key: lineKey(p.ProductID || it.productId || it.ProductID, unit), unit, unitName: unit !== 'box' ? ui.name : '', step, stockQty: Math.round(qty * step * 1000000) / 1000000, outOfStock: (it.OutOfStock || '') === 'YES', drugList: p.DrugList || '',
           productId: p.ProductID || it.productId || it.ProductID, name: p.ProductName || it.name || it.ProductName, category: p.Category, productType: p.ProductType, prescriptionRequired: p.PrescriptionRequired || 'NO',
-          qty, price, listPrice, priceEdited: it.PriceEdited === 'YES' || Math.abs(price - listPrice) > 0.001, reimbursable: p.Reimbursable !== 'NO', itemDiscount: num(it.itemDiscount ?? it.ItemDiscount), taxRate: p.TaxRate, notes: it.Notes || '' };
+          qty, price, listPrice, priceEdited: it.PriceEdited === 'YES' || Math.abs(price - listPrice) > 0.001, priceNote: it.PriceNote || it.priceNote || '', reimbursable: p.Reimbursable !== 'NO', itemDiscount: num(it.itemDiscount ?? it.ItemDiscount), taxRate: p.TaxRate, notes: it.Notes || '' };
       });
     },
     /** Proforma → panier (le devis est marqué « Transformée » à l'encaissement). */
@@ -198,7 +223,8 @@ export const usePos = defineStore('pos', {
     resetCart() { Object.assign(this, emptyCart()); },
     payload(extra = {}) {
       return {
-        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, outOfStock: !!c.outOfStock })),
+        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, priceNote: c.priceNote || '', outOfStock: !!c.outOfStock })),
+        approvals: Object.fromEntries(Object.entries(this.approvals || {}).map(([k, v]) => [k, v.token])),
         discountReason: this.discountReason, quoteId: this.quoteId, custOrderId: this.custOrderId,
         patientName: this.patientName, patientAddress: this.patientAddress, prescriberId: this.prescriberId, prescriberName: this.prescriberName, rxDate: this.rxDate,
         orderType: this.orderType, tableNumber: this.needsCounter ? this.tableNumber : '',

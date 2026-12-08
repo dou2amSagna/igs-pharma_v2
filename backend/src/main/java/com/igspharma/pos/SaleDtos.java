@@ -33,9 +33,15 @@ public final class SaleDtos {
                               @Size(max = 250) @Schema(description = "Libellé (vente hors visa sans article)") String label,
                               @NotNull SaleMode mode,
                               @Positive int quantity,
-                              @Min(0) @Schema(description = "Prix unitaire : uniquement pour une vente hors visa") Long unitPrice,
+                              @Min(0) @Schema(description = "Prix unitaire : ligne libre ou vente hors visa ; sur un article, "
+                                      + "prix modifié à la caisse (droit price:write ou validation d'un responsable)") Long unitPrice,
                               @DecimalMin("0") @DecimalMax("100") BigDecimal discountPct,
-                              @Min(0) Long discountAmount) {
+                              @Min(0) Long discountAmount,
+                              @Size(max = 200) @Schema(description = "Motif du prix modifié") String priceNote) {
+        public LineRequest(UUID productId, String label, SaleMode mode, int quantity, Long unitPrice, BigDecimal discountPct,
+                           Long discountAmount) {
+            this(productId, label, mode, quantity, unitPrice, discountPct, discountAmount, null);
+        }
     }
 
     public record PaymentRequest(@NotNull PaymentMethod method, @Positive long amount,
@@ -81,7 +87,9 @@ public final class SaleDtos {
 
     public record LineResponse(UUID id, int lineNo, UUID productId, String label, SaleMode mode, int quantity,
                                long unitPrice, long discountAmount, long lineTotal, BigDecimal vatRate, boolean rxRequired,
-                               int returnedQty, List<SaleLine.Allocation> allocations) {
+                               int returnedQty, List<SaleLine.Allocation> allocations,
+                               @Schema(description = "Prix catalogue quand le prix a été modifié à la caisse") Long listPrice,
+                               String priceNote) {
     }
 
     public record PaymentResponse(PaymentMethod method, long amount, String reference,
@@ -105,14 +113,26 @@ public final class SaleDtos {
     public record ReturnLineRequest(@NotNull UUID saleLineId, @Positive int quantity) {
     }
 
-    @Schema(description = "Avoir : retour d'articles. refundMethod CASH, WAVE, ORANGE_MONEY… ou CUSTOMER_CREDIT (crédit sur compte client)")
+    /** Part d'un remboursement réparti à la main entre plusieurs modes. */
+    public record RefundPart(@NotBlank String method, @Min(0) long amount) {
+    }
+
+    @Schema(description = "Avoir : retour d'articles. refundMethod ORIGINAL (défaut : comme le client a payé, réparti sur les "
+            + "modes encaissés), CASH, WAVE, ORANGE_MONEY… ou CUSTOMER_CREDIT (crédit sur compte client) ; refunds : "
+            + "répartition explicite dont la somme doit égaler le montant de l'avoir")
     public record ReturnRequest(@NotEmpty List<@Valid ReturnLineRequest> lines, @NotBlank @Size(max = 300) String reason,
-                                @NotBlank String refundMethod, boolean restock, String approvalToken) {
+                                String refundMethod, boolean restock, String approvalToken,
+                                List<@Valid RefundPart> refunds) {
+        public ReturnRequest(List<ReturnLineRequest> lines, String reason, String refundMethod, boolean restock,
+                             String approvalToken) {
+            this(lines, reason, refundMethod, restock, approvalToken, null);
+        }
     }
 
     public record CreditNoteResponse(UUID id, String number, UUID saleId, String saleNumber, String reason, long total,
                                      String refundMethod, boolean restocked, List<com.igspharma.pos.domain.CreditNote.Line> lines,
-                                     String createdBy, Instant createdAt) {
+                                     String createdBy, Instant createdAt,
+                                     @Schema(description = "Remboursement par mode") List<com.igspharma.pos.domain.CreditNote.Refund> refunds) {
     }
 
     public record TeamSummary(String team, long sales, long revenue, long discounts, long payerAmount, long credit,
