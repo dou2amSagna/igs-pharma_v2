@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -11,6 +12,11 @@ public interface DeliveryLineRepository extends JpaRepository<DeliveryLine, UUID
     List<DeliveryLine> findByDeliveryIdOrderByLineNo(UUID deliveryId);
 
     void deleteByDeliveryId(UUID deliveryId);
+
+    /** Lignes en attente de complétion par BL : delivery_id, nombre. */
+    @Query("select l.deliveryId, count(l) from DeliveryLine l where l.awaitingCompletion = true and l.deliveryId in :ids "
+            + "group by l.deliveryId")
+    List<Object[]> countAwaiting(@Param("ids") Collection<UUID> ids);
 
     /** Dernier fournisseur ayant livré chaque article (BL validés) : product_id, supplier_id, unit_price. */
     @Query(value = """

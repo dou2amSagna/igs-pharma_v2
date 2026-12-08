@@ -58,11 +58,13 @@ async function invoicesByDelivery() {
 
 function purchaseRow(d, inv) {
   const paid = inv ? inv.paidAmount : 0;
+  const pending = d.pendingLines || 0;
   return {
     PurchaseID: alias(d.number, d.id), PurchaseUUID: d.id, PurchaseNo: d.number, Date: day(d.deliveredOn) || dt(d.validatedAt).slice(0, 10), SupplierID: d.supplierId, SupplierName: d.supplierName,
     InvoiceNo: (inv && inv.supplierInvoiceNumber) || d.supplierReference || '', Subtotal: d.totalHt, TaxAmount: d.totalVat, Total: d.totalTtc,
     PaidAmount: paid, PaymentStatus: inv ? (STATE[inv.status] || inv.status) : 'Unpaid', InvoiceID: inv ? inv.id : '',
-    Status: d.status === 'VALIDATED' ? 'Received' : d.status === 'DRAFT' ? 'Draft' : 'Cancelled', Notes: d.notes || '', CreatedBy: d.validatedBy || '', CreatedAt: dt(d.validatedAt)
+    Status: d.status === 'VALIDATED' ? (pending ? 'Pending' : 'Received') : d.status === 'DRAFT' ? 'Draft' : 'Cancelled', PendingLines: pending,
+    Notes: d.notes || '', CreatedBy: d.validatedBy || '', CreatedAt: dt(d.validatedAt)
   };
 }
 
@@ -71,7 +73,10 @@ route('GET', '/modules/purchases', async () => {
   return { rows: dels.map((d) => purchaseRow(d, map[d.id])) };
 });
 
-/** Achat saisi à la main : BL créé avec ses lignes, validé (entrée en stock), puis facture et paiement éventuel. */
+/**
+ * Achat saisi à la main : un seul appel au serveur, qui enregistre tout ou rien (BL, entrée en stock, facture, paiement).
+ * Les lignes sans péremption valide sont enregistrées en attente de complétion : elles n'entrent pas en stock.
+ */
 route('POST', '/purchases', async ({ body }) => {
   const items = body.items || [];
   if (!items.length) throw new Error('Ajoutez au moins une ligne.');
@@ -79,21 +84,16 @@ route('POST', '/purchases', async ({ body }) => {
     const p = knownProducts()[it.productId] || {};
     const f = Number(it.conversionFactor) || 1;
     return {
-      productId: it.productId, rawLabel: p.ProductName || null, quantity: Math.round(Number(it.qty) * f), freeQuantity: 0,
+      productId: it.productId, rawLabel: p.ProductName || it.productName || null, quantity: Math.round(Number(it.qty) * f), freeQuantity: 0,
       lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0
     };
   });
-  let d = await java.post('/purchasing/deliveries', { supplierId: body.supplierId, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(), notes: body.notes || null, lines });
-  d = await java.post('/purchasing/deliveries/' + d.id + '/validate', { allowMissingExpiry: false });
   const paid = Math.round(Number(body.paidAmount) || 0);
-  if (body.invoiceNo || paid > 0) {
-    const inv = await java.post('/finance/supplier-invoices', {
-      supplierId: body.supplierId, supplierInvoiceNumber: body.invoiceNo || d.number, invoiceDate: body.date || today(),
-      totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false, notes: body.notes || null
-    });
-    if (paid > 0) await java.post('/finance/supplier-invoices/' + inv.id + '/payments', { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null });
-  }
-  return { purchaseId: d.number };
+  const d = await java.post('/purchasing/purchases', {
+    supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines,
+    payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null
+  });
+  return { purchaseId: d.number, pendingLines: d.pendingLines || 0 };
 });
 
 route('GET', '/purchases/:id', async ({ params }) => {
@@ -102,9 +102,20 @@ route('GET', '/purchases/:id', async ({ params }) => {
     purchase: purchaseRow(d, map[d.id]),
     items: (d.lines || []).filter((l) => !l.ignored).map((l) => ({
       PurchaseItemID: l.id, ProductID: l.productId, ProductName: l.productName || l.rawLabel, Qty: l.quantity, PurchaseUnit: '', ConversionFactor: 1,
-      StockQty: l.quantity + (l.freeQuantity || 0), Rate: l.unitPrice, TaxRate: Number(l.vatRate) || 0, LineTotal: l.quantity * l.unitPrice, BatchNo: l.lotNumber || '', ExpiryDate: day(l.expiryDate)
+      StockQty: l.quantity + (l.freeQuantity || 0), Rate: l.unitPrice, TaxRate: Number(l.vatRate) || 0, LineTotal: l.quantity * l.unitPrice, BatchNo: l.lotNumber || '', ExpiryDate: day(l.expiryDate),
+      Pending: !!l.awaitingCompletion
     }))
   };
+});
+
+/** Modifier un achat enregistré : n° de facture, notes, et complétion des lignes en attente (elles entrent alors en stock). */
+route('POST', '/purchases/:id/update', async ({ params, body }) => {
+  await java.put('/purchasing/purchases/' + params.id, { invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null });
+  const lines = (body.lines || []).filter((l) => l.lineId && l.expiryDate).map((l) => ({ lineId: l.lineId, lotNumber: l.batchNo || null, expiryDate: l.expiryDate }));
+  let d = null;
+  if (lines.length) d = await java.post('/purchasing/deliveries/' + params.id + '/complete', { lines });
+  else d = await java.get('/purchasing/deliveries/' + params.id);
+  return { completed: lines.length, pendingLines: d.pendingLines || 0 };
 });
 
 async function invoiceFor(purchaseId) {
@@ -119,6 +130,16 @@ route('POST', '/purchases/:id/pay', async ({ params, body }) => {
   await java.post('/finance/supplier-invoices/' + inv.id + '/payments', { paymentDate: body.date || today(), amount: Math.round(Number(body.amount)), method: PAY[body.mode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.reference || null });
   return {};
 });
+
+/** Valide un BL tout juste créé ; s'il est refusé, le brouillon est annulé (il bloquerait sinon sa référence). */
+export async function validateOrDiscard(d, opts) {
+  try {
+    return await java.post('/purchasing/deliveries/' + d.id + '/validate', opts);
+  } catch (e) {
+    await java.post('/purchasing/deliveries/' + d.id + '/cancel', {}).catch(() => {});
+    throw e;
+  }
+}
 
 /* -------------------------------------------------------------- factures fournisseurs */
 function invoiceRow(i) {
@@ -216,6 +237,6 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
     lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: 0,
       lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0), vatRate: Number(l.taxRate) || 0 }))
   });
-  d = await java.post('/purchasing/deliveries/' + d.id + '/validate', { allowMissingExpiry: true });
+  d = await validateOrDiscard(d, { allowMissingExpiry: true });
   return { mode: 'reception', purchaseId: d.number, created: 0 };
 });
