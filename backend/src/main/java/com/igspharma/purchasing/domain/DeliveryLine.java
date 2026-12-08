@@ -50,4 +50,7 @@ public class DeliveryLine extends TenantScoped {
     @Column(nullable = false)
     private boolean ignored;
     private UUID batchId;
+    /** Ligne enregistrée sans péremption valide : pas encore entrée en stock, à compléter. */
+    @Column(nullable = false)
+    private boolean awaitingCompletion;
 }

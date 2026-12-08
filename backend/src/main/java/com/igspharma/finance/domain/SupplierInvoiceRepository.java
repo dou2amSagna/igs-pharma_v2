@@ -24,5 +24,8 @@ public interface SupplierInvoiceRepository extends JpaRepository<SupplierInvoice
     boolean existsBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(UUID supplierId, String number,
                                                                             FinanceEnums.SupplierInvoiceStatus status);
 
+    List<SupplierInvoice> findBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(
+            UUID supplierId, String number, FinanceEnums.SupplierInvoiceStatus status);
+
     List<SupplierInvoice> findByStatusNot(FinanceEnums.SupplierInvoiceStatus status);
 }

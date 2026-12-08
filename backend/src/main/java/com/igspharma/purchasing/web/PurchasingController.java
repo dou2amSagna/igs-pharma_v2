@@ -51,6 +51,7 @@ public class PurchasingController {
     private final PurchaseOrderService orders;
     private final DeliveryService deliveries;
     private final com.igspharma.purchasing.DeliveryImportService deliveryImport;
+    private final com.igspharma.purchasing.PurchaseEntryService purchases;
     private final SupplierReturnService returns;
     private final PurchasingDocumentService documents;
     private final com.igspharma.platform.ThresholdService thresholds;
@@ -238,6 +239,30 @@ public class PurchasingController {
     @PostMapping("/deliveries/{id}/cancel")
     public PurchasingDtos.DeliveryResponse cancelDelivery(@PathVariable UUID id) {
         return deliveries.cancel(id);
+    }
+
+    @Operation(summary = "Compléter les lignes en attente d'un BL enregistré (lot, péremption) : elles entrent en stock")
+    @PostMapping("/deliveries/{id}/complete")
+    public PurchasingDtos.DeliveryResponse completeDelivery(@PathVariable UUID id,
+                                                            @Valid @RequestBody PurchasingDtos.CompleteRequest req) {
+        return deliveries.complete(id, req);
+    }
+
+    // ------------------------------------------------------------- achats (écran Achats)
+
+    @Operation(summary = "Enregistrer un achat en une fois : BL, entrée en stock des lignes complètes (les autres "
+            + "restent en attente de complétion), facture et paiement éventuels ; tout ou rien")
+    @PostMapping("/purchases")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PurchasingDtos.DeliveryResponse recordPurchase(@Valid @RequestBody PurchasingDtos.PurchaseEntryRequest req) {
+        return purchases.record(req);
+    }
+
+    @Operation(summary = "Modifier un achat enregistré : n° de facture du fournisseur, notes")
+    @PutMapping("/purchases/{id}")
+    public PurchasingDtos.DeliveryResponse updatePurchase(@PathVariable UUID id,
+                                                          @Valid @RequestBody PurchasingDtos.PurchaseUpdateRequest req) {
+        return purchases.update(id, req);
     }
 
     // ------------------------------------------------------ retours fournisseurs

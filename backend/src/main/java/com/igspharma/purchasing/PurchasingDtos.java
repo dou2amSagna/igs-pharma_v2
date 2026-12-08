@@ -112,7 +112,33 @@ public final class PurchasingDtos {
                                   List<@Valid DeliveryLineRequest> lines) {
     }
 
-    public record ValidateRequest(Boolean allowMissingExpiry) {
+    /**
+     * Validation du BL. {@code allowMissingExpiry} : les lignes sans péremption entrent en stock telles quelles (import).
+     * {@code deferIncomplete} : les lignes sans péremption valide (absente ou déjà passée) restent en attente de
+     * complétion, hors stock ; les autres entrent en stock.
+     */
+    public record ValidateRequest(Boolean allowMissingExpiry, Boolean deferIncomplete) {
+        public ValidateRequest(Boolean allowMissingExpiry) {
+            this(allowMissingExpiry, null);
+        }
+    }
+
+    @Schema(description = "Complétion d'une ligne en attente : lot et péremption ; la ligne entre alors en stock")
+    public record CompleteLineRequest(@NotNull UUID lineId, @Size(max = 60) String lotNumber, LocalDate expiryDate) {
+    }
+
+    public record CompleteRequest(@NotEmpty List<@Valid CompleteLineRequest> lines) {
+    }
+
+    @Schema(description = "Modification d'un achat enregistré : n° de facture / référence du fournisseur, notes")
+    public record PurchaseUpdateRequest(@Size(max = 60) String invoiceNumber, @Size(max = 1000) String notes) {
+    }
+
+    @Schema(description = "Achat saisi en une fois : BL, entrée en stock des lignes complètes, facture et paiement éventuels")
+    public record PurchaseEntryRequest(@NotNull UUID supplierId, LocalDate deliveredOn,
+                                       @Size(max = 60) String invoiceNumber, @Size(max = 1000) String notes,
+                                       @NotEmpty List<@Valid DeliveryLineRequest> lines,
+                                       @Valid com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment) {
     }
 
     public record DeliveryLineResponse(UUID id, int lineNo, UUID productId, String productName, String rawCode,
@@ -120,7 +146,8 @@ public final class PurchasingDtos {
                                        String lotNumber, LocalDate expiryDate, long unitPrice, BigDecimal vatRate,
                                        Integer orderedQty, boolean forRetail, Long retailPrice,
                                        Long suggestedRetailPrice, Long currentPurchasePrice, boolean priceChanged,
-                                       boolean ignored, UUID batchId, List<String> warnings) {
+                                       boolean ignored, UUID batchId, boolean awaitingCompletion,
+                                       List<String> warnings) {
     }
 
     public record DeliveryResponse(UUID id, String number, UUID supplierId, String supplierName, UUID orderId,
@@ -128,6 +155,7 @@ public final class PurchasingDtos {
                                    DeliveryStatus status, DeliverySource source, UUID sourceMediaId,
                                    Integer profileVersion, long totalHt, long totalVat, long totalTtc,
                                    Instant validatedAt, String validatedBy, String notes, int unmatchedLines,
+                                   @Schema(description = "Lignes en attente de complétion (hors stock)") int pendingLines,
                                    List<DeliveryLineResponse> lines, List<OrderLineResponse> notDelivered) {
     }
 
