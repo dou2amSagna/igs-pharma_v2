@@ -1,6 +1,6 @@
 // Génération des PDF (reçu 80 mm ou facture A4) dans le navigateur, avec jsPDF chargé à la demande.
 // Le même PDF sert au téléchargement, au partage WhatsApp et à la pièce jointe de l'e-mail.
-import { money, num, fmtDate } from './format.js';
+import { money, num, fmtDate, lineGross, lineDiscount } from './format.js';
 
 // Les polices standard des PDF ne gèrent pas les espaces fines insécables du format français.
 const t = (v) => String(v ?? '').replace(/[  ]/g, ' ');
@@ -45,8 +45,8 @@ function receiptPdf(jsPDF, b, items, s) {
   items.forEach((it) => {
     doc.setFont('courier', 'normal').setFontSize(8.5);
     const name = doc.splitTextToSize(t(it.ProductName), 48);
-    doc.text(name[0], L, y); doc.text(m(it.LineTotal), R, y, { align: 'right' }); y += 3.6;
-    doc.setFontSize(7); doc.text(t(`${it.Qty} x ${m(it.Price)}`), L, y); y += 3.8;
+    doc.text(name[0], L, y); doc.text(m(lineGross(it)), R, y, { align: 'right' }); y += 3.6;
+    doc.setFontSize(7); doc.text(t(`${it.Qty} x ${m(it.Price)}${lineDiscount(it) ? '  remise -' + m(lineDiscount(it)) : ''}`), L, y); y += 3.8;
   });
   line();
   row('Sous-total', m(b.Subtotal));
@@ -99,13 +99,16 @@ function invoicePdf(jsPDF, b, items, s) {
   items.forEach((it, i) => {
     const name = doc.splitTextToSize(t(it.ProductName), 98);
     const sub = it.ExpiryDate ? t(`Exp. ${fmtDate(it.ExpiryDate)}`) : '';
-    const h = name.length * 4.5 + (sub ? 4 : 0) + 3;
+    const disc = lineDiscount(it);
+    // la remise de la ligne s'écrit sous le montant : la ligne prend alors au moins deux hauteurs
+    const h = Math.max(name.length * 4.5 + (sub ? 4 : 0), disc ? 8.5 : 0) + 3;
     if (y + h > 262) { doc.addPage(); y = 20; header(); doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(20); }
     doc.text(String(i + 1), cols[0].x, y);
     doc.text(name, cols[1].x, y);
     doc.text(t(it.Qty), cols[2].x, y, { align: 'right' });
     doc.text(m(it.Price), cols[3].x, y, { align: 'right' });
-    doc.text(m(it.LineTotal), cols[4].x, y, { align: 'right' });
+    doc.text(m(lineGross(it)), cols[4].x, y, { align: 'right' });
+    if (disc) { doc.setFontSize(8).setTextColor(120).text('remise -' + m(disc), cols[4].x, y + 4.5, { align: 'right' }); doc.setFontSize(9.5).setTextColor(20); }
     if (sub) { doc.setFontSize(8).setTextColor(120).text(sub, cols[1].x, y + name.length * 4.5); doc.setFontSize(9.5).setTextColor(20); }
     y += h;
     doc.setDrawColor(228).setLineWidth(0.2).line(L, y - 2.5, R, y - 2.5);

@@ -1,5 +1,5 @@
 // Impression des reçus (80 mm / 100 mm / A4), tickets de dispensation, résumés de caisse et rapports.
-import { num, money, fmtDate, statusLabel } from './format.js';
+import { num, money, fmtDate, statusLabel, lineGross, lineDiscount } from './format.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -48,7 +48,7 @@ export function printReceipt(bill, items, s, sizeOverride) {
   const rx = bill.RxVerified === 'YES' ? `Ordonnance vérifiée${bill.PrescriptionRef ? ' n° ' + esc(bill.PrescriptionRef) : ''}${bill.PrescriberName ? ' - Dr ' + esc(bill.PrescriberName) : ''}` : '';
   let html;
   if (size === 'A4') {
-    const rows = (items || []).map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.ProductName)}${it.ExpiryDate ? `<br><small style="color:#777">Exp. ${esc(fmtDate(it.ExpiryDate))}</small>` : ''}</td><td class="num">${it.Qty}</td><td class="num">${m(it.Price)}</td>${showTax ? `<td class="num">${num(it.TaxRate)}%</td>` : ''}<td class="num">${m(it.LineTotal)}</td></tr>`).join('');
+    const rows = (items || []).map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.ProductName)}${it.ExpiryDate ? `<br><small style="color:#777">Exp. ${esc(fmtDate(it.ExpiryDate))}</small>` : ''}</td><td class="num">${it.Qty}</td><td class="num">${m(it.Price)}</td>${showTax ? `<td class="num">${num(it.TaxRate)}%</td>` : ''}<td class="num">${m(lineGross(it))}${lineDiscount(it) ? `<br><small style="color:#777">remise -${m(lineDiscount(it))}</small>` : ''}</td></tr>`).join('');
     html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(bill.BillNo)}</title><style>${receiptCss('A4')}</style></head><body><div class="wrap">` +
       `<div class="head"><div class="biz">${logo ? `<img src="${esc(logo)}"><br>` : ''}<h1>${esc(s.BusinessName)}</h1><p>${esc(s.Address)}<br>${esc(s.Phone)}${s.Email ? ' | ' + esc(s.Email) : ''}</p></div>` +
       `<div class="meta"><b>FACTURE ${esc(bill.BillNo)}</b><br>${esc(fmtDate(bill.DateTime))}<br>Caissier : ${esc(bill.Cashier)}${bill.TableNumber ? '<br>Comptoir : ' + esc(bill.TableNumber) : ''}<br>${esc(bill.OrderType || '')}</div></div>` +
@@ -64,7 +64,7 @@ export function printReceipt(bill, items, s, sizeOverride) {
       (num(bill.ChangeDue) ? `<tr class="tot"><td>Monnaie rendue</td><td class="num">${m(bill.ChangeDue)}</td></tr>` : '') + '</table>' +
       stampBlock(s) + `<div class="foot">${esc(s.ReceiptFooterText)}<br>${esc(s.Website)}${s.TaxID ? '<br>NINEA ' + esc(s.TaxID) : ''}${s.RCCM ? ' · RCCM ' + esc(s.RCCM) : ''}</div></div></body></html>`;
   } else {
-    const rows = (items || []).map((it) => `<tr><td>${esc(it.ProductName)}<br><span style="font-size:9.5px">${it.Qty} x ${m(it.Price)}${showTax && num(it.TaxRate) ? ' | T' + num(it.TaxRate) + '%' : ''}</span></td><td class="num">${m(it.LineTotal)}</td></tr>`).join('');
+    const rows = (items || []).map((it) => `<tr><td>${esc(it.ProductName)}<br><span style="font-size:9.5px">${it.Qty} x ${m(it.Price)}${showTax && num(it.TaxRate) ? ' | T' + num(it.TaxRate) + '%' : ''}${lineDiscount(it) ? ' | remise -' + m(lineDiscount(it)) : ''}</span></td><td class="num">${m(lineGross(it))}</td></tr>`).join('');
     html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(bill.BillNo)}</title><style>${receiptCss(size)}</style></head><body>` +
       `<div class="c biz">${logo ? `<img class="logo" src="${esc(logo)}"><br>` : ''}<h1>${esc(s.BusinessName)}</h1><p>${esc(s.Address)}</p><p>${esc(s.Phone)}</p></div><hr>` + prov +
       `<p style="margin:2px 0">Reçu : <b>${esc(bill.BillNo)}</b><br>${esc(fmtDate(bill.DateTime))}<br>Caissier : ${esc(bill.Cashier)}${bill.TableNumber ? ' | Comptoir : ' + esc(bill.TableNumber) : ''}` +

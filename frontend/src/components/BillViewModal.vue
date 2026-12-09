@@ -2,6 +2,8 @@
   <AppModal v-if="data" :title="'Facture ' + b.BillNo + ' | ' + fmtDate(b.DateTime)" icon="bill" size="lg" @close="$emit('close')">
     <div class="sumChips">
       <div class="sumChip">Statut<b>{{ statusLabel(b.Status) }}</b></div>
+      <div v-if="num(b.DiscountAmount)" class="sumChip">Sous-total<b>{{ m(b.Subtotal) }}</b></div>
+      <div v-if="num(b.DiscountAmount)" class="sumChip">Remise<b>-{{ m(b.DiscountAmount) }}</b></div>
       <div class="sumChip">Total<b>{{ m(b.GrandTotal) }}</b></div>
       <div class="sumChip">Payé ({{ b.PaymentDetail || b.PaymentMode }})<b>{{ m(b.PaidAmount) }}</b></div>
       <div v-if="num(b.RefundAmount)" class="sumChip">Remboursé<b>{{ m(b.RefundAmount) }}</b></div>
@@ -13,12 +15,12 @@
     </div>
     <div class="tScroll">
       <table class="dt">
-        <thead><tr><th>Article</th><th>Péremption</th><th class="num">Qté</th><th class="num">P.U.</th><th class="num">Taxe</th><th class="num">Total</th></tr></thead>
+        <thead><tr><th>Article</th><th>Péremption</th><th class="num">Qté</th><th class="num">P.U.</th><th class="num">Taxe</th><th class="num">Montant</th></tr></thead>
         <tbody>
           <tr v-for="it in data.items" :key="it.BillItemID">
             <td>{{ it.ProductName }}<span v-if="it.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span></td>
             <td>{{ it.ExpiryDate ? fmtDate(it.ExpiryDate) : '-' }}</td>
-            <td class="num">{{ it.Qty }}<small v-if="num(it.ReturnedQty)" style="display:block;color:var(--danger);font-weight:700;white-space:nowrap">dont {{ it.ReturnedQty }} retourné(s)</small></td><td class="num">{{ m(it.Price) }}<small v-if="it.PriceEdited === 'YES'" class="pEd" :title="it.PriceNote ? 'Motif : ' + it.PriceNote : ''">prix modifié · catalogue {{ m(it.ListPrice) }}</small></td><td class="num">{{ m(it.TaxAmount) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
+            <td class="num">{{ it.Qty }}<small v-if="num(it.ReturnedQty)" style="display:block;color:var(--danger);font-weight:700;white-space:nowrap">dont {{ it.ReturnedQty }} retourné(s)</small></td><td class="num">{{ m(it.Price) }}<small v-if="it.PriceEdited === 'YES'" class="pEd" :title="it.PriceNote ? 'Motif : ' + it.PriceNote : ''">prix modifié · catalogue {{ m(it.ListPrice) }}</small></td><td class="num">{{ m(it.TaxAmount) }}</td><td class="num"><b>{{ m(lineGross(it)) }}</b><small v-if="lineDiscount(it)" class="lDisc">remise -{{ m(lineDiscount(it)) }}</small></td>
           </tr>
         </tbody>
       </table>
@@ -49,7 +51,7 @@ import AppIcon from './AppIcon.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { money, num, fmtDate, statusLabel } from '../utils/format.js';
+import { money, num, fmtDate, statusLabel, lineGross, lineDiscount } from '../utils/format.js';
 import DocumentActions from './DocumentActions.vue';
 
 const props = defineProps({ billId: { type: String, required: true } });
@@ -66,5 +68,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.lDisc { display: block; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
 .pEd { display: block; color: var(--warn-ink); font-weight: 700; font-size: 10.5px; white-space: nowrap; }
 </style>

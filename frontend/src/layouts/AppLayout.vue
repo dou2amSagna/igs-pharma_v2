@@ -24,7 +24,7 @@
         <button v-if="session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
         <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
         <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
-        <button class="userChip" title="Se déconnecter" @click="signOut">
+        <button class="userChip" :title="'Se déconnecter · version du ' + BUILD" @click="signOut">
           <span class="avatar"><img v-if="session.user.avatar" :src="assetUrl(session.user.avatar)" alt=""><template v-else>{{ initial }}</template></span>
           <span class="uTxt"><span class="un">{{ session.user.name || session.user.username }}</span><br><span class="ur">{{ roleLabel(session.user.role) }}</span></span>
           <span style="display:flex;opacity:.85"><AppIcon name="out" :size="15" /></span>
@@ -174,6 +174,8 @@ const mainEl = ref(null);
 const refreshTick = ref(0);
 const routeKey = computed(() => route.path + ':' + refreshTick.value);
 const settings = computed(() => session.settings || {});
+// version de l'application chargée dans cet onglet (date de mise en ligne), visible au survol du nom
+const BUILD = typeof __APP_BUILD__ === 'string' ? new Date(__APP_BUILD__).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'développement';
 const initial = computed(() => String(session.user.name || session.user.username || 'U').trim().charAt(0).toUpperCase());
 
 /* administration : pages regroupées derrière un seul lien du menu */
