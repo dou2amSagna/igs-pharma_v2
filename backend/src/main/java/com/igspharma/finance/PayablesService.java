@@ -124,6 +124,95 @@ public class PayablesService {
                 .filter(i -> i.getDeliveryIds() != null && i.getDeliveryIds().contains(deliveryId)).findFirst();
     }
 
+    /** Paiement d'une facture et ce que deviendra ce paiement si l'achat est supprimé. */
+    public record PaymentUndo(UUID id, LocalDate date, String method, long amount, String reference, String effect,
+                              String blocker) {
+    }
+
+    /** Facture d'un achat et ses paiements, avec ce qui empêche la suppression de l'achat (s'il y a lieu). */
+    public record DeliveryInvoiceUndo(UUID invoiceId, String invoiceNumber, long totalTtc, long paidAmount,
+                                      List<PaymentUndo> payments, List<String> blockers) {
+    }
+
+    /** Ce que la suppression d'un achat fera de sa facture et de ses paiements (aucune écriture). */
+    @Transactional(readOnly = true)
+    public java.util.Optional<DeliveryInvoiceUndo> undoPlan(UUID deliveryId) {
+        return invoiceOfDelivery(deliveryId).map(i -> {
+            List<String> blockers = new ArrayList<>();
+            if (i.getDeliveryIds().size() > 1) {
+                blockers.add("La facture " + i.getSupplierInvoiceNumber() + " regroupe " + i.getDeliveryIds().size()
+                        + " BL : retirez d'abord ce BL de la facture (Finance › Factures fournisseurs)");
+            }
+            List<PaymentUndo> list = new ArrayList<>();
+            for (SupplierPayment p : payments.findByInvoiceIdOrderByPaymentDate(i.getId())) {
+                String effect;
+                String blocker = null;
+                switch (p.getMethod()) {
+                    case CHEQUE -> {
+                        Cheque c = p.getChequeId() == null ? null : treasury.cheque(p.getChequeId());
+                        if (c != null && c.getStatus() == com.igspharma.finance.domain.FinanceEnums.ChequeStatus.CASHED) {
+                            blocker = "Chèque n° " + c.getNumber() + " déjà encaissé : il ne peut plus être annulé";
+                            effect = "Chèque encaissé";
+                        } else {
+                            effect = c == null ? "Paiement retiré" : "Chèque n° " + c.getNumber() + " annulé (montant recrédité sur le compte)";
+                        }
+                    }
+                    case TRANSFER -> effect = "Virement contre-passé : montant recrédité sur le compte";
+                    default -> effect = "Paiement retiré";
+                }
+                if (blocker != null) {
+                    blockers.add(blocker);
+                }
+                list.add(new PaymentUndo(p.getId(), p.getPaymentDate(), p.getMethod().name(), p.getAmount(), p.getReference(),
+                        effect, blocker));
+            }
+            return new DeliveryInvoiceUndo(i.getId(), i.getSupplierInvoiceNumber(), i.getTotalTtc(), i.getPaidAmount(),
+                    list, blockers);
+        });
+    }
+
+    /**
+     * Achat supprimé : sa facture est annulée et ses paiements retirés (chèque non encaissé annulé, virement
+     * contre-passé sur le compte, autres moyens retirés) ; le journal d'audit garde le détail de chaque paiement.
+     * Refusé si la facture regroupe d'autres BL ou si un chèque a déjà été encaissé.
+     */
+    @Transactional
+    public DeliveryInvoiceUndo undoForDeletedDelivery(UUID deliveryId, String deliveryNumber, String reason) {
+        DeliveryInvoiceUndo plan = undoPlan(deliveryId).orElse(null);
+        if (plan == null) {
+            return null;
+        }
+        if (!plan.blockers().isEmpty()) {
+            throw new ApiException(ErrorCode.CONFLICT, String.join(" ; ", plan.blockers()));
+        }
+        SupplierInvoice i = load(plan.invoiceId());
+        Supplier s = supplierService.load(i.getSupplierId());
+        String why = "Achat " + deliveryNumber + " supprimé : " + reason;
+        for (SupplierPayment p : payments.findByInvoiceIdOrderByPaymentDate(i.getId())) {
+            if (p.getMethod() == SupplierPaymentMethod.CHEQUE && p.getChequeId() != null) {
+                Cheque c = treasury.cheque(p.getChequeId());
+                if (c != null && c.getStatus() == com.igspharma.finance.domain.FinanceEnums.ChequeStatus.ISSUED) {
+                    treasury.cancelCheque(c.getId(), why.length() > 300 ? why.substring(0, 300) : why);
+                }
+            } else if (p.getMethod() == SupplierPaymentMethod.TRANSFER && p.getBankAccountId() != null) {
+                treasury.bankTx(treasury.account(p.getBankAccountId()), LocalDate.now(), BankTxType.SUPPLIER_PAYMENT,
+                        p.getAmount(), "Annulation virement " + s.getName() + " - facture " + i.getSupplierInvoiceNumber()
+                                + " (achat " + deliveryNumber + " supprimé)", p.getReference(), null, "SUPPLIER_INVOICE", i.getId());
+            }
+            payments.delete(p);
+        }
+        i.setPaidAmount(0);
+        i.setStatus(SupplierInvoiceStatus.CANCELLED);
+        String notes = (i.getNotes() == null ? "" : i.getNotes() + " — ") + why;
+        i.setNotes(notes.length() > 1000 ? notes.substring(0, 1000) : notes);
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_CANCELLED", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber(),
+                "supplierInvoiceNumber", i.getSupplierInvoiceNumber(), "reason", why,
+                "paymentsRemoved", plan.payments().stream().map(p -> p.method() + " " + p.amount() + " du " + p.date()
+                        + (p.reference() == null ? "" : " (" + p.reference() + ")")).toList()));
+        return plan;
+    }
+
     /** Corrige le n° de facture du fournisseur (saisi après coup ou mal saisi). */
     @Transactional
     public SupplierInvoiceResponse renumber(UUID invoiceId, String number) {

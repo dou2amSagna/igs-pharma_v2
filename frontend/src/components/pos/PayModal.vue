@@ -90,6 +90,9 @@ import { api } from '../../api.js';
 import { askApproval, approvalNeeded } from '../../utils/approval.js';
 import { money, num, r2, yes, CASH_MODE } from '../../utils/format.js';
 
+/** Texte inséré dans un message HTML (nom d'article). */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
 const AVOIR = 'Avoir client';
 const CREDIT = 'Crédit client';
 const emit = defineEmits(['close', 'paid', 'open-shift']);
@@ -174,12 +177,23 @@ async function confirm() {
   });
   let r;
   // remise au-delà du plafond (ou action réservée) : le serveur demande la validation d'un responsable (PIN), puis la vente repart
-  for (let attempt = 0; attempt < 3 && !r; attempt++) {
+  // stock du logiciel dépassé (autre poste, livraison pas encore saisie) : « Vendre quand même » puis la vente repart
+  for (let attempt = 0; attempt < 8 && !r; attempt++) {
     ui.loading(true, 'Enregistrement de la facture...');
     try {
       r = await api.post('/sales', body());
     } catch (e) {
       ui.loading(false);
+      const short = ['STOCK_INSUFFICIENT', 'BATCH_EXPIRED'].includes(e.code) && e.details && e.details.productId;
+      if (short) {
+        const name = e.details.productName || 'cet article';
+        const go = await ui.ask({ title: 'Plus que le stock', icon: 'alert',
+          message: `Le stock du logiciel ne suffit pas pour <b>${esc(name)}</b>${e.code === 'BATCH_EXPIRED' ? ' (seuls des lots périmés restent en stock)' : ''}. Une livraison n'a peut-être pas encore été saisie.<br><br>« Vendre quand même » : la vente est enregistrée, le stock de l'article passe en <b>négatif</b> et se régularise à la saisie du BL. Le propriétaire la retrouve dans Gestion des stocks › Ventes hors stock.`,
+          buttons: [{ label: 'Annuler', value: null, cls: 'secondary' }, { label: 'Vendre quand même', value: 'sell', cls: 'primary' }] });
+        if (go !== 'sell') break;
+        pos.markOutOfStock(e.details.productId);
+        continue;
+      }
       const perm = approvalNeeded(e);
       if (!perm) { ui.error(e); break; }
       const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : '');

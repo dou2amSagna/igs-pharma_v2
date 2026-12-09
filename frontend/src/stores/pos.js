@@ -35,7 +35,8 @@ export const usePos = defineStore('pos', {
     /** Droit « Modifier les prix » (price:write) : prix modifié sans validation, et mise à jour de la fiche article. */
     hasPricePerm() {
       const p = useSession().permissions || {};
-      return !!p.admin || (p.javaPermissions || []).includes('price:write');
+      // droit effectif du serveur (le profil titulaire l'a par défaut) : le crayon n'apparaît que si l'encaissement l'acceptera
+      return (p.javaPermissions || []).includes('price:write');
     },
     /** Modifier un prix à la caisse : réservé au droit « Modifier les prix » (le serveur prévient le propriétaire). */
     canEditPrice() { return this.hasPricePerm; },
@@ -95,7 +96,7 @@ export const usePos = defineStore('pos', {
       const inCart = this.qtyInCart[p.ProductID] || 0;
       if (yes(p.StockTracking) && !yes(s.AllowNegativeStock) && !outOfStock && inCart + step > num(p.CurrentStock) + 0.00001) {
         // plus que le stock du logiciel : souvent une livraison rangée avant sa réception
-        const ch = await ui.ask({ title: 'Plus que le stock', icon: 'alert', message: `Le logiciel indique <b>${fmtNum(p.CurrentStock)}</b> en stock pour <b>${p.ProductName}</b>. Une livraison n'a peut-être pas encore été réceptionnée.<br><br>« Vendre quand même » : la vente est normale, le stock reste à 0 et le propriétaire la retrouve dans « Ventes hors stock ».`,
+        const ch = await ui.ask({ title: 'Plus que le stock', icon: 'alert', message: `Le logiciel indique <b>${fmtNum(p.CurrentStock)}</b> en stock pour <b>${p.ProductName}</b>. Une livraison n'a peut-être pas encore été réceptionnée.<br><br>« Vendre quand même » : la vente est normale, le stock de l'article passe en <b>négatif</b> et se régularise à la saisie du BL. Le propriétaire la retrouve dans Gestion des stocks › Ventes hors stock.`,
           buttons: [{ label: 'Annuler', value: null, cls: 'secondary' }, { label: 'Vendre quand même', value: 'sell', cls: 'primary' }] });
         if (ch !== 'sell') return;
         outOfStock = true;
@@ -125,6 +126,10 @@ export const usePos = defineStore('pos', {
       c.qty = nq;
       c.stockQty = Math.round(nq * c.step * 1000000) / 1000000;
       if (num(c.itemDiscount) > c.qty * c.price) c.itemDiscount = c.qty * c.price;
+    },
+    /** « Vendre quand même » confirmé à l'encaissement : les lignes de l'article peuvent dépasser le stock du logiciel. */
+    markOutOfStock(productId) {
+      this.cart.filter((c) => String(c.productId) === String(productId)).forEach((c) => { c.outOfStock = true; });
     },
     /** Tiers payant : choisit l'assureur et reprend le taux du client (ou le taux par défaut de l'assureur). */
     setInsurer(id, customer) {
@@ -223,7 +228,7 @@ export const usePos = defineStore('pos', {
     resetCart() { Object.assign(this, emptyCart()); },
     payload(extra = {}) {
       return {
-        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, priceNote: c.priceNote || '', outOfStock: !!c.outOfStock })),
+        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, priceNote: c.priceNote || '', outOfStock: !!c.outOfStock || yes(useSession().settings.AllowNegativeStock) })),
         approvals: Object.fromEntries(Object.entries(this.approvals || {}).map(([k, v]) => [k, v.token])),
         discountReason: this.discountReason, quoteId: this.quoteId, custOrderId: this.custOrderId,
         patientName: this.patientName, patientAddress: this.patientAddress, prescriberId: this.prescriberId, prescriberName: this.prescriberName, rxDate: this.rxDate,

@@ -19,5 +19,7 @@ public final class CatalogEnums {
     /** Vente / mouvement en boîte entière ou au détail (CH : conditionnement hospitalier). */
     public enum SaleMode { BOX, UNIT }
 
-    public enum MovementType { OPENING, RECEIPT, ADJUSTMENT, DECONDITION, INVENTORY, SALE, RETURN, SUPPLIER_RETURN }
+    public enum MovementType { OPENING, RECEIPT, ADJUSTMENT, DECONDITION, INVENTORY, SALE, RETURN, SUPPLIER_RETURN,
+        /** Vente au-delà du stock soldée par une entrée : quantité passée du lot reçu au lot « à régulariser ». */
+        REGULARIZATION }
 }

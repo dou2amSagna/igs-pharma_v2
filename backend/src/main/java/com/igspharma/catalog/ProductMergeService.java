@@ -103,6 +103,20 @@ public class ProductMergeService {
         // Rattachement de toutes les références (SQL direct : volumes potentiellement importants)
         em.flush();
         String ids = uuidArray(sourceIds);
+        // stock négatif (lot « à régulariser ») : un seul par article ; ceux des doublons sont cumulés sur un seul lot,
+        // les autres deviennent des lots vides ordinaires (le total de l'article ne change pas)
+        List<Map<String, Object>> deficits = jdbc.queryForList("""
+                select id, product_id from batches where deficit and product_id = any(?::uuid[])
+                order by case when product_id = ? then 0 else 1 end, id""", uuidArray(all), targetId);
+        if (deficits.size() > 1) {
+            UUID keep = (UUID) deficits.getFirst().get("id");
+            String others = uuidArray(deficits.stream().skip(1).map(m -> (UUID) m.get("id")).toList());
+            jdbc.update("""
+                    update batches set sealed_boxes = sealed_boxes + (select coalesce(sum(sealed_boxes), 0) from batches where id = any(?::uuid[])),
+                                       loose_units = loose_units + (select coalesce(sum(loose_units), 0) from batches where id = any(?::uuid[]))
+                    where id = ?""", others, others, keep);
+            jdbc.update("update batches set sealed_boxes = 0, loose_units = 0, deficit = false where id = any(?::uuid[])", others);
+        }
         Map<String, Integer> moved = new LinkedHashMap<>();
         for (String table : REFERENCING_TABLES) {
             int n = jdbc.update("update " + table + " set product_id = ? where product_id = any(?::uuid[])", targetId, ids);

@@ -444,6 +444,49 @@ class PosFlowIT extends IntegrationTest {
         assertThat(st.lines().stream().max(Comparator.comparing(AccountService.StatementLine::date))).isPresent();
     }
 
+
+    /** Vente au-delà du stock (« Vendre quand même ») : stock négatif, soldé par la livraison saisie ensuite. */
+    @Test
+    void saleBeyondStockGoesNegativeAndNextReceiptSettlesIt() {
+        SellerContext owner = seller("titulaire");
+        ensureSession(owner);
+        UUID pid = product("POS-OOS", false); // 10 boîtes de 3
+
+        // Sans accord : refusé, avec l'article en détail pour proposer « Vendre quand même »
+        assertThatThrownBy(() -> as(owner, () -> sales.complete(sale(List.of(line(pid, SaleMode.BOX, 12)),
+                List.of(pay(PaymentMethod.CASH, 54_000)), null), owner)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.STOCK_INSUFFICIENT);
+                    assertThat(e.details()).containsEntry("productId", pid);
+                });
+        assertThat(units(pid)).isEqualTo(30);
+
+        // Accord donné, prix modifié à la caisse par le titulaire : la vente passe et le stock devient négatif
+        var beyond = new SaleDtos.LineRequest(pid, null, SaleMode.BOX, 12, 4000L, null, null, "Prix négocié", true);
+        var s = as(owner, () -> sales.complete(sale(List.of(beyond), List.of(pay(PaymentMethod.CASH, 48_000)), null), owner));
+        assertThat(s.total()).isEqualTo(48_000);
+        assertThat(units(pid)).isEqualTo(-2 * 3);
+        var listed = as(null, () -> stock.outOfStockSales(30)).stream().filter(o -> o.saleId().equals(s.id())).findFirst().orElseThrow();
+        assertThat(listed.boxes()).isEqualTo(2);
+        assertThat(listed.shortfallBoxes()).isEqualTo(2);
+
+        // Une 2e vente au-delà, puis annulée : le manque revient à 2 boîtes
+        var again = as(owner, () -> sales.complete(sale(List.of(new SaleDtos.LineRequest(pid, null, SaleMode.BOX, 1, null,
+                null, null, null, true)), List.of(pay(PaymentMethod.CASH, 4_500)), null), owner));
+        assertThat(units(pid)).isEqualTo(-3 * 3);
+        as(owner, () -> sales.voidSale(again.id(), new SaleDtos.VoidRequest("Erreur", null), owner));
+        assertThat(units(pid)).isEqualTo(-2 * 3);
+
+        // Le BL saisi ensuite régularise : 5 reçues - 2 déjà vendues = 3 en stock, plus rien à régulariser
+        as(null, () -> stock.receive(new StockDtos.ReceiptRequest(pid, "L2", LocalDate.now().plusYears(2), 5, 0, null,
+                null, MovementType.RECEIPT, null, null)));
+        assertThat(units(pid)).isEqualTo(3 * 3);
+        assertThat(as(null, () -> stock.productStock(pid)).batches()).filteredOn(StockDtos.BatchResponse::deficit)
+                .allSatisfy(b -> assertThat(b.totalUnits()).isZero());
+        assertThat(as(null, () -> stock.outOfStockSales(30)).stream().filter(o -> o.saleId().equals(s.id()))
+                .findFirst().orElseThrow().shortfallBoxes()).isZero();
+    }
+
     private static void assertPdf(byte[] pdf) {
         assertThat(pdf.length).isGreaterThan(1000);
         assertThat(new String(pdf, 0, 5, StandardCharsets.US_ASCII)).isEqualTo("%PDF-");

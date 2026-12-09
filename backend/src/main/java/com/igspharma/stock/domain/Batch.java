@@ -41,6 +41,12 @@ public class Batch extends TenantAuditedEntity {
     private String blockedBy;
     /** Référence dans le logiciel d'origine (reprise rejouable). */
     private String legacyRef;
+    /**
+     * Lot « à régulariser » : ventes faites au-delà du stock (quantités négatives ou nulles). Un seul par article,
+     * soldé par la prochaine entrée en stock ; jamais pris par la FEFO.
+     */
+    @Column(nullable = false)
+    private boolean deficit;
 
     public int totalUnits(int unitsPerBox) {
         return sealedBoxes * unitsPerBox + looseUnits;
@@ -48,6 +54,11 @@ public class Batch extends TenantAuditedEntity {
 
     public boolean isExpired(LocalDate today) {
         return expiryDate != null && expiryDate.isBefore(today);
+    }
+
+    /** Reste à régulariser (ventes au-delà du stock pas encore couvertes par une entrée). */
+    public boolean hasShortfall() {
+        return deficit && (sealedBoxes < 0 || looseUnits < 0);
     }
 
     public boolean isEmpty() {

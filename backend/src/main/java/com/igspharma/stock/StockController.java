@@ -133,4 +133,11 @@ public class StockController {
     public List<StockDtos.ReorderSuggestion> toOrder() {
         return stock.toOrder();
     }
+
+    @Operation(summary = "Ventes faites au-delà du stock (par défaut 90 jours) et reste à régulariser par article")
+    @PreAuthorize("hasAuthority('PERM_stock:read')")
+    @GetMapping("/out-of-stock-sales")
+    public List<StockDtos.OutOfStockSale> outOfStockSales(@RequestParam(defaultValue = "90") int days) {
+        return stock.outOfStockSales(Math.min(days, 730));
+    }
 }

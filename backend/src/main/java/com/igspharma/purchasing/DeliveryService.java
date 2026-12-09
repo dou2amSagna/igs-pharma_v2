@@ -56,6 +56,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -457,6 +458,94 @@ public class DeliveryService {
         }
         boolean complete = byId.values().stream().allMatch(ol -> ol.getReceivedQty() >= ol.getQuantity());
         o.setStatus(complete ? OrderStatus.RECEIVED : OrderStatus.PARTIAL);
+        orders.save(o);
+    }
+
+    /** Lignes d'un achat avec le stock actuel de chaque article et le stock après suppression de l'achat. */
+    @Transactional(readOnly = true)
+    public List<PurchasingDtos.DeletionLine> deletionLines(UUID id) {
+        List<DeliveryLine> ls = lines.findByDeliveryIdOrderByLineNo(id).stream()
+                .filter(l -> !l.isIgnored() && l.getProductId() != null && l.getQuantity() + l.getFreeQuantity() > 0).toList();
+        Map<UUID, Product> prods = productsById(ls.stream().map(DeliveryLine::getProductId).collect(Collectors.toSet()));
+        Map<UUID, Integer> withdrawn = new HashMap<>();
+        List<PurchasingDtos.DeletionLine> out = new ArrayList<>();
+        for (DeliveryLine l : ls) {
+            Product p = prods.get(l.getProductId());
+            var st = stock.productStock(p.getId());
+            int boxes = l.getQuantity() + l.getFreeQuantity();
+            boolean inStock = l.getBatchId() != null && !l.isAwaitingCompletion();
+            // plusieurs lignes du même article : le stock « après » cumule leurs sorties
+            int before = withdrawn.getOrDefault(p.getId(), 0);
+            int after = before + (inStock ? boxes : 0);
+            withdrawn.put(p.getId(), after);
+            out.add(new PurchasingDtos.DeletionLine(p.getId(), p.getName(), l.getLotNumber(), l.getExpiryDate(), boxes, inStock,
+                    st.boxes(), st.units(), st.boxes() - after));
+        }
+        return out;
+    }
+
+    /**
+     * Supprime un achat enregistré (BL saisi deux fois, erreur de saisie) : les boîtes entrées sortent du stock (le reste
+     * en stock négatif si l'article a déjà été vendu), la commande rattachée retrouve ses quantités à recevoir, et le BL
+     * passe à l'état annulé avec l'auteur et le motif (il disparaît de la liste des achats).
+     *
+     * @return sorties de stock, pour le journal d'audit
+     */
+    @Transactional
+    public List<Map<String, Object>> deleteRecorded(UUID id, String reason) {
+        Delivery d = load(id);
+        if (d.getStatus() == DeliveryStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, "Achat " + d.getNumber() + " déjà supprimé");
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (d.getStatus() == DeliveryStatus.VALIDATED) {
+            String comment = "Achat " + d.getNumber() + (d.getSupplierReference() == null ? "" : " (" + d.getSupplierReference() + ")")
+                    + " supprimé : " + reason;
+            List<DeliveryLine> received = lines.findByDeliveryIdOrderByLineNo(id).stream()
+                    .filter(l -> l.getBatchId() != null && !l.isAwaitingCompletion() && !l.isIgnored()).toList();
+            for (DeliveryLine l : received) {
+                Product p = products.findById(l.getProductId()).orElseThrow(() -> ApiException.notFound("Article"));
+                int boxes = l.getQuantity() + l.getFreeQuantity();
+                int negative = stock.withdrawReceipt(p, l.getBatchId(), boxes,
+                        comment.length() > 500 ? comment.substring(0, 500) : comment, "DELIVERY_DELETED", d.getNumber());
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("product", p.getName());
+                m.put("lot", l.getLotNumber() == null ? "" : l.getLotNumber());
+                m.put("boxes", boxes);
+                m.put("negativeBoxes", negative);
+                out.add(m);
+            }
+            rollbackOrder(d, received);
+        }
+        d.setStatus(DeliveryStatus.CANCELLED);
+        d.setDeletedAt(Instant.now());
+        d.setDeletedBy(TenantContext.actorName());
+        d.setDeleteReason(reason.length() > 300 ? reason.substring(0, 300) : reason);
+        deliveries.save(d);
+        return out;
+    }
+
+    /** Commande rattachée : les quantités reçues par l'achat supprimé redeviennent à recevoir. */
+    private void rollbackOrder(Delivery d, List<DeliveryLine> received) {
+        if (d.getOrderId() == null) {
+            return;
+        }
+        PurchaseOrder o = orders.findById(d.getOrderId()).orElse(null);
+        if (o == null || o.getStatus() == OrderStatus.CANCELLED) {
+            return;
+        }
+        Map<UUID, PurchaseOrderLine> byId = orderLines.findByOrderIdOrderByLineNo(o.getId()).stream()
+                .collect(Collectors.toMap(PurchaseOrderLine::getId, Function.identity()));
+        for (DeliveryLine l : received) {
+            PurchaseOrderLine ol = l.getOrderLineId() == null ? null : byId.get(l.getOrderLineId());
+            if (ol != null) {
+                ol.setReceivedQty(Math.max(0, ol.getReceivedQty() - l.getQuantity()));
+                orderLines.save(ol);
+            }
+        }
+        boolean nothing = byId.values().stream().allMatch(ol -> ol.getReceivedQty() == 0);
+        boolean complete = byId.values().stream().allMatch(ol -> ol.getReceivedQty() >= ol.getQuantity());
+        o.setStatus(complete ? OrderStatus.RECEIVED : nothing ? OrderStatus.SENT : OrderStatus.PARTIAL);
         orders.save(o);
     }
 

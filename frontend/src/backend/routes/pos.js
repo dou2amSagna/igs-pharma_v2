@@ -76,7 +76,9 @@ async function saleRequest(p, extra = {}) {
     // prix modifié à la caisse : le serveur garde le prix catalogue sur la ligne et contrôle le droit (ou la validation PIN)
     const edited = !!i.priceEdited;
     return { productId: i.productId, mode: unit, quantity: Math.round(Number(i.qty)), discountAmount: Math.round(Number(i.itemDiscount) || 0) || null,
-      unitPrice: edited ? Math.round(Number(i.price) || 0) : null, priceNote: edited ? String(i.priceNote || '').trim().slice(0, 200) || null : null };
+      unitPrice: edited ? Math.round(Number(i.price) || 0) : null, priceNote: edited ? String(i.priceNote || '').trim().slice(0, 200) || null : null,
+      // « Vendre quand même » à la caisse : au-delà du stock, le serveur passe le manque en stock négatif (à régulariser)
+      outOfStock: i.outOfStock ? true : null };
   });
   let memberId = null;
   if (p.insurerId) {
@@ -118,7 +120,11 @@ async function saleRequest(p, extra = {}) {
 /** Vente complète prête à envoyer (lignes, paiements, monnaie rendue) : utilisée en ligne et à la synchro hors ligne. */
 export async function buildSale(body, clientUuid) {
   const req = await saleRequest(body);
-  if (clientUuid) req.clientUuid = clientUuid;
+  if (clientUuid) {
+    req.clientUuid = clientUuid;
+    // vente faite pendant une coupure : les produits sont déjà partis, un stock dépassé passe en négatif (à régulariser)
+    req.lines.forEach((l) => { l.outOfStock = true; });
+  }
   // montant dû calculé par le serveur (remises, part du tiers payant) : la monnaie rendue sort des espèces
   const preview = await java.post('/sales/preview', { ...req, payments: [] });
   const due = preview.patientAmount;

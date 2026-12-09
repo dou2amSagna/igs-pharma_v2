@@ -489,6 +489,11 @@ public class TreasuryService {
         return accounts.findById(id).orElseThrow(() -> ApiException.notFound("Compte bancaire"));
     }
 
+    /** Chèque émis (null s'il n'existe plus). */
+    Cheque cheque(UUID id) {
+        return cheques.findById(id).orElse(null);
+    }
+
     long balance(BankAccount a) {
         return a.getOpeningBalance() + transactions.sumByAccount(a.getId());
     }

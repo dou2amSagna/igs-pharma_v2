@@ -46,4 +46,8 @@ public class Delivery extends TenantAuditedEntity {
     private Instant validatedAt;
     private String validatedBy;
     private String notes;
+    /** Achat supprimé (statut CANCELLED après validation) : quand, par qui et pourquoi. */
+    private Instant deletedAt;
+    private String deletedBy;
+    private String deleteReason;
 }

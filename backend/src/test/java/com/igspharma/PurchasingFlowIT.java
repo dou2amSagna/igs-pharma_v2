@@ -31,6 +31,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -183,6 +185,62 @@ class PurchasingFlowIT extends IntegrationTest {
         assertThat(asDemo(() -> stock.productStock(expiredProduct)).boxes()).isZero();
         var credited = asDemo(() -> returns.credit(ret.id(), new PurchasingDtos.CreditRequest("AV-LAB-55", 2400)));
         assertThat(credited.status()).isEqualTo(ReturnStatus.CREDITED);
+    }
+
+    private <T> T withAuthority(String authority, Supplier<T> action) {
+        var ctx = SecurityContextHolder.createEmptyContext();
+        ctx.setAuthentication(new TestingAuthenticationToken("test", null, authority));
+        SecurityContextHolder.setContext(ctx);
+        try {
+            return action.get();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    /** BL saisi deux fois : suppression avec récapitulatif, stock retiré (négatif si déjà vendu), facture annulée. */
+    @Test
+    void duplicatePurchaseIsDeletedWithStockWithdrawnAndInvoiceCancelled() {
+        var sup = laborex();
+        UUID pid = product("ACHAT Doublon", null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+        var first = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-DBL-1", null,
+                List.of(entryLine(pid, exp)), null)));
+        var dup = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-DBL-2", null,
+                List.of(entryLine(pid, exp)), null)));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(8);
+
+        // Récapitulatif : 4 boîtes retirées, stock 8 -> 4, facture du BL annulée
+        var preview = asDemo(() -> purchases.deletionPreview(dup.id()));
+        assertThat(preview.blockers()).isEmpty();
+        assertThat(preview.invoiceNumber()).isEqualTo("FAC-DBL-2");
+        assertThat(preview.lines()).singleElement().satisfies(l -> {
+            assertThat(l.boxes()).isEqualTo(4);
+            assertThat(l.stockBoxes()).isEqualTo(8);
+            assertThat(l.stockBoxesAfter()).isEqualTo(4);
+        });
+
+        // Sans le droit « Supprimer un achat » : validation (PIN) d'un utilisateur qui l'a
+        assertThatThrownBy(() -> asDemo(() -> purchases.delete(dup.id(), "Saisi deux fois", null)))
+                .extracting("code").isEqualTo(ErrorCode.APPROVAL_REQUIRED);
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(8);
+
+        withAuthority("PERM_purchase:delete", () -> asDemo(() -> purchases.delete(dup.id(), "Saisi deux fois", null)));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(4);
+        assertThat(asDemo(() -> deliveries.get(dup.id())).status()).isEqualTo(DeliveryStatus.CANCELLED);
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(dup.id()))).isEmpty();
+        assertThatThrownBy(() -> withAuthority("PERM_purchase:delete",
+                () -> asDemo(() -> purchases.delete(dup.id(), "Encore", null))))
+                .extracting("code").isEqualTo(ErrorCode.CONFLICT);
+
+        // Produits déjà vendus : supprimer le 1er achat met le stock en négatif, le BL suivant régularise
+        asDemo(() -> stock.adjust(new StockDtos.AdjustmentRequest(pid, null, -3, 0, "DAMAGED", null)));
+        assertThat(asDemo(() -> purchases.deletionPreview(first.id())).lines().getFirst().stockBoxesAfter()).isEqualTo(-3);
+        withAuthority("PERM_purchase:delete", () -> asDemo(() -> purchases.delete(first.id(), "Test", null)));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(-3);
+        asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-DBL-3", null,
+                List.of(entryLine(pid, exp)), null)));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(1);
     }
 
     private static PurchasingDtos.DeliveryLineRequest entryLine(UUID pid, LocalDate expiry) {

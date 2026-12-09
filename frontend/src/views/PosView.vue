@@ -102,7 +102,7 @@
             </span>
             <small v-if="c.priceEdited && c.priceNote" class="edited">Motif : {{ c.priceNote }}</small>
             <small v-if="lotsOfLine(c)" style="color:var(--muted)">{{ lotsOfLine(c) }}</small>
-            <small v-if="c.outOfStock" style="color:var(--warn-ink)">Vendu hors stock (stock logiciel 0)</small>
+            <small v-if="c.outOfStock" style="color:var(--warn-ink)">Vendu au-delà du stock : stock négatif, régularisé à la saisie du BL</small>
             <small v-if="pos.countingLots[c.productId]" style="color:var(--warn-ink)">⚠ Lot en cours d'inventaire · prévenez {{ pos.countingLots[c.productId].counter }}</small>
             <small v-if="num(c.itemDiscount)">Remise ligne : {{ m(c.itemDiscount) }}</small>
             <small v-if="pos.insurerId && !c.reimbursable" style="color:var(--warn-ink)">Non pris en charge</small></div>

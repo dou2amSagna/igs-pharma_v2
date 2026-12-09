@@ -118,6 +118,24 @@ route('POST', '/purchases/:id/update', async ({ params, body }) => {
   return { completed: lines.length, pendingLines: d.pendingLines || 0 };
 });
 
+/** Suppression d'un achat enregistré (BL saisi deux fois…) : récapitulatif avec l'effet sur le stock et les paiements. */
+route('GET', '/purchases/:id/deletion-preview', async ({ params }) => {
+  const p = await java.get('/purchasing/purchases/' + params.id + '/deletion-preview');
+  return {
+    preview: {
+      ...p, PurchaseID: alias(p.number, p.id), deliveredOn: day(p.deliveredOn), validatedAt: dt(p.validatedAt),
+      payments: (p.payments || []).map((x) => ({ ...x, date: day(x.date), methodLabel: PAY_FR[x.method] || x.method }))
+    }
+  };
+});
+/** Supprime l'achat : stock retiré (au-delà du stock restant : stock négatif), commande remise à jour, facture et paiements annulés. */
+route('POST', '/purchases/:id/delete', async ({ params, body }) => {
+  const reason = String(body.reason || '').trim();
+  if (!reason) throw new Error('Indiquez le motif de la suppression.');
+  await java.post('/purchasing/purchases/' + params.id + '/delete', { reason: reason.slice(0, 300), approvalToken: body.approvalToken || null });
+  return {};
+});
+
 async function invoiceFor(purchaseId) {
   const { map } = await invoicesByDelivery();
   if (map[purchaseId]) return map[purchaseId];

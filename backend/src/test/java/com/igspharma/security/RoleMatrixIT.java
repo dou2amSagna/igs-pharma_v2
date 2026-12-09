@@ -44,7 +44,7 @@ class RoleMatrixIT extends IntegrationTest {
 
     /** Droits réservés au titulaire (gérant / propriétaire). */
     static final Set<String> OWNER_ONLY = Set.of("sale:visa", "stock:reset", "users:manage", "settings:write",
-            "device:manage", "import:run", "price:write", "stock:adjust", "cash:validate");
+            "device:manage", "import:run", "price:write", "stock:adjust", "cash:validate", "purchase:delete");
 
     static final Map<String, Set<String>> FORBIDDEN = Map.of(
             "CAISSIER", Set.of("finance:read", "finance:write", "payroll:read", "payroll:manage", "hr:manage",

@@ -375,13 +375,28 @@ public class SaleService {
             if (kind == SaleKind.SALE && p != null && p.isTrackStock()) {
                 List<Batch> locked = batches.lockByProductFefo(p.getId());
                 boolean unit = SaleMode.valueOf(l.getMode()) == SaleMode.UNIT;
-                List<StockService.Taken> taken = stock.removeFefo(p, locked, unit ? 0 : l.getQuantity(),
-                        unit ? l.getQuantity() : 0, MovementType.SALE, null, null, "SALE", s.getNumber(), LocalDate.now());
+                // « Vendre quand même » à la caisse : au-delà du stock, le manque passe en stock négatif (à régulariser)
+                boolean beyondStock = Boolean.TRUE.equals(req.lines().get(l.getLineNo() - 1).outOfStock());
+                List<StockService.Taken> taken;
+                try {
+                    taken = stock.removeFefo(p, locked, unit ? 0 : l.getQuantity(), unit ? l.getQuantity() : 0,
+                            MovementType.SALE, null, null, "SALE", s.getNumber(), LocalDate.now(), beyondStock);
+                } catch (ApiException e) {
+                    if (e.code() != ErrorCode.STOCK_INSUFFICIENT && e.code() != ErrorCode.BATCH_EXPIRED) {
+                        throw e;
+                    }
+                    // la caisse propose alors « Vendre quand même » pour cet article
+                    Map<String, Object> det = new LinkedHashMap<>(e.details());
+                    det.put("productId", p.getId());
+                    det.put("productName", p.getName());
+                    throw new ApiException(e.code(), "« " + p.getName() + " » : " + e.getMessage().toLowerCase(java.util.Locale.ROOT)
+                            + " (stock du logiciel dépassé)", det);
+                }
                 long cost = 0;
                 List<SaleLine.Allocation> allocs = new ArrayList<>();
                 for (StockService.Taken t : taken) {
                     allocs.add(new SaleLine.Allocation(t.batchId(), t.lotNumber(), t.expiryDate(), t.boxes(), t.units(),
-                            t.boxesOpened()));
+                            t.boxesOpened(), t.outOfStock()));
                     cost += t.boxes() * t.boxCost() + Math.round((double) t.units() * t.boxCost() / p.effectiveUnitsPerBox());
                 }
                 l.setAllocations(allocs);

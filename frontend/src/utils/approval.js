@@ -6,7 +6,8 @@ import { useUi } from '../stores/ui.js';
 export const PERM_LABEL = {
   'price:write': 'modifier les prix',
   'pos:discount': 'accorder des remises',
-  'pos:void': 'annuler des ventes'
+  'pos:void': 'annuler des ventes',
+  'purchase:delete': 'supprimer un achat (BL)'
 };
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -28,7 +29,7 @@ export async function askApproval(permission, why = '') {
     const f = await ui.form({
       title: 'Validation d\'un responsable', icon: 'lock', okLabel: 'Valider',
       message: (why ? esc(why) + '<br>' : '') + 'Un responsable qui a le droit de <b>' + esc(PERM_LABEL[permission] || permission)
-        + '</b> saisit son identifiant et son PIN. Son nom est enregistré avec la vente.',
+        + '</b> saisit son identifiant et son PIN. Son nom est enregistré dans le journal.',
       fields: [
         { key: 'username', label: 'Identifiant du responsable *', required: true, value: '' },
         { key: 'pin', label: 'PIN *', type: 'password', required: true, value: '' }

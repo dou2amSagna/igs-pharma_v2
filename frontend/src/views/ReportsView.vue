@@ -180,7 +180,7 @@ const COLS = {
   Zone: 'Rayon', Boxes: 'Boîtes vendues', Stock: 'Stock', MinStock: 'Min', MaxStock: 'Max', PerDay: '/ jour', Per3Days: '/ 3 jours', PerWeek: '/ semaine', PerMonth: '/ mois',
   CoverageDays: 'Couverture (jours)', SuggestedMin: 'Min conseillé', SuggestedMax: 'Max conseillé', Cost: 'Coût', MarginPct: 'Marge %', Supplier: 'Fournisseur',
   ValueCurrentPrice: 'Valeur (prix actuel)', ValueLotCost: 'Valeur (coût des lots)', Value: 'Valeur', LastSale: 'Dernière vente', Excess: 'En trop', ExcessValue: 'Valeur en trop',
-  Lines: 'Lignes', LotNo: 'Lot', TxnType: 'Type', QtyIn: 'Entrée', QtyOut: 'Sortie', Reference: 'Réf.', Blocked: 'Bloqué', PreparedBy: 'Préparé par', DiscountReason: 'Motif', Info: 'Information'
+  ToSettle: 'Reste à régulariser', Lines: 'Lignes', LotNo: 'Lot', TxnType: 'Type', QtyIn: 'Entrée', QtyOut: 'Sortie', Reference: 'Réf.', Blocked: 'Bloqué', PreparedBy: 'Préparé par', DiscountReason: 'Motif', Info: 'Information'
 };
 const colLabel = (c) => (r.value && r.value.meta && r.value.meta.labels[c]) || COLS[c] || c;
 const MONEY = ['Subtotal', 'Discount', 'Tax', 'Total', 'Refunds', 'NetSales', 'DiscountAmount', 'TaxAmount', 'GrandTotal', 'Sales', 'Margin', 'AvgBill', 'Discounts', 'Amount', 'Taxable', 'CartDiscount', 'ItemDiscounts', 'RefundAmount', 'OpeningCash', 'TotalSales', 'CashSales', 'ExpectedCash', 'ActualCash', 'Difference', 'PurchasePrice', 'StockValue', 'PaidAmount', 'Balance', 'Paid', 'Spend', 'PatientPart', 'InsurerPart', 'ListPrice', 'Price', 'Cost', 'ValueCurrentPrice', 'ValueLotCost', 'Value', 'ExcessValue'];
