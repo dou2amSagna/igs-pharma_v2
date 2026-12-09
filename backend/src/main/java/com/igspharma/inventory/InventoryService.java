@@ -216,6 +216,8 @@ public class InventoryService {
         Set<UUID> productIds = new HashSet<>(byProduct.keySet());
         if (c.getScope() == InventoryCampaign.Scope.FULL) {
             batches.findAllWithStock().forEach(b -> productIds.add(b.getProductId()));
+            // stock négatif (ventes au-delà du stock) : le comptage le remet à zéro
+            batches.findWithShortfall().forEach(b -> productIds.add(b.getProductId()));
         }
         Map<UUID, Product> prods = products.findAllById(productIds).stream()
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
@@ -226,14 +228,17 @@ public class InventoryService {
                 continue;
             }
             int upb = p.effectiveUnitsPerBox();
-            List<Batch> locked = batches.lockByProductFefo(productId);
+            List<Batch> lots = batches.lockByProductFefo(productId);
+            // lot « à régulariser » (ventes au-delà du stock) : jamais compté seul, pris avec les comptages sans lot
+            Batch deficit = lots.stream().filter(Batch::isDeficit).findFirst().orElse(null);
+            List<Batch> locked = lots.stream().filter(b -> !b.isDeficit()).toList();
             List<InventoryCount> pc = byProduct.getOrDefault(productId, List.of());
             // 1. Comptages par lot
             Map<UUID, Integer> countedByBatch = new LinkedHashMap<>();
             int unbatched = 0;
             for (InventoryCount ic : pc) {
                 int u = ic.getCountedBoxes() * upb + ic.getCountedUnits();
-                if (ic.getBatchId() != null) {
+                if (ic.getBatchId() != null && (deficit == null || !ic.getBatchId().equals(deficit.getId()))) {
                     countedByBatch.merge(ic.getBatchId(), u, Integer::sum);
                 } else {
                     unbatched += u;
@@ -251,11 +256,17 @@ public class InventoryService {
             }
             // 2. Comptages sans lot : comparaison avec les lots non comptés
             List<Batch> uncounted = locked.stream().filter(b -> !countedByBatch.containsKey(b.getId())).toList();
-            boolean hasUnbatchedCounts = pc.stream().anyMatch(ic -> ic.getBatchId() == null);
+            boolean hasUnbatchedCounts = pc.stream().anyMatch(ic -> ic.getBatchId() == null
+                    || (deficit != null && ic.getBatchId().equals(deficit.getId())));
             if (hasUnbatchedCounts || c.getScope() == InventoryCampaign.Scope.FULL) {
-                int expected = uncounted.stream().mapToInt(b -> b.totalUnits(upb)).sum();
+                int inLots = uncounted.stream().mapToInt(b -> b.totalUnits(upb)).sum();
+                int shortfall = deficit == null ? 0 : -deficit.totalUnits(upb);
+                int expected = inLots - shortfall;
                 int counted = Math.max(0, unbatched);
-                int diff = counted - expected;
+                if (shortfall != 0) {
+                    setBatchUnits(p, deficit, 0, ref);
+                }
+                int diff = counted - inLots;
                 if (diff < 0) {
                     removeUnits(p, uncounted, -diff, ref);
                 } else if (diff > 0) {

@@ -6,6 +6,7 @@ import { saleFromJava, day, dt, PAY_FROM_JAVA } from '../mappers.js';
 import { knownProducts } from './pos.js';
 import { loadCatalog } from './catalog.js';
 import { priceOverrides } from './dashboard.js';
+import { outOfStockSales } from './stock.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const startOf = (d) => new Date(d + 'T00:00:00').toISOString();
@@ -189,8 +190,15 @@ REPORTS.price_edits = async (from, to) => {
   const rows = (await priceOverrides(from, to)).map((o) => ({ DateTime: o.DateTime, BillNo: o.BillNo, Cashier: o.Cashier, Product: o.Product, Unit: o.Unit, Qty: o.Qty, ListPrice: o.ListPrice, Price: o.Price, Difference: o.Difference, Reason: o.Reason, Status: o.Status }));
   return table(rows, from, to, [['Lignes', rows.length], ['Écart total', sum(rows.filter((r) => r.Status !== 'Void'), 'Difference')]]);
 };
-// pas de stock négatif ni de prix modifié en caisse en v2 : ces contrôles sont vides par construction
-for (const k of ['out_of_stock_sales', 'kot_report', 'table_sales']) REPORTS[k] = async (f, t) => ({ columns: ['Info'], rows: [], summary: [['Info', 'Sans objet sur IGS Pharma v2 : la vente sans stock et la modification du prix en caisse sont impossibles']], from: f, to: t });
+// ventes au-delà du stock (« Vendre quand même ») : stock négatif, régularisé à la saisie du BL
+REPORTS.out_of_stock_sales = async (from, to) => {
+  const days = Math.max(1, Math.ceil((Date.now() - Date.parse(from || new Date().toISOString().slice(0, 10))) / 86400000) + 1);
+  const rows = (await outOfStockSales(days)).filter((r) => (!from || r.DateTime.slice(0, 10) >= from) && (!to || r.DateTime.slice(0, 10) <= to))
+    .map((r) => ({ DateTime: r.DateTime, BillNo: r.BillNo, Product: r.ProductName, Qty: r.Qty, CurrentStock: r.CurrentStock, ToSettle: r.ToSettle, Cashier: r.Cashier }));
+  return table(rows, from, to, [['Ventes', rows.length], ['Articles encore à régulariser', new Set(rows.filter((r) => r.ToSettle > 0).map((r) => r.Product)).size]]);
+};
+// pas de ticket de cuisine ni de ventes par table en v2 : contrôles vides par construction
+for (const k of ['kot_report', 'table_sales']) REPORTS[k] = async (f, t) => ({ columns: ['Info'], rows: [], summary: [['Info', 'Sans objet sur IGS Pharma v2']], from: f, to: t });
 
 // Rapports calculés par le serveur (agrégats SQL sur toute la période, sans limite de volume) :
 // colonnes typées (libellé et format) et export CSV / Excel côté serveur.

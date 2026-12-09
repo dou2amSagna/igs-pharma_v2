@@ -131,8 +131,9 @@ public class StockService {
     public Batch receiveInternal(Product p, String lotNumber, java.time.LocalDate expiryDate, int boxes, int units,
                                  Long purchasePriceBox, String supplierName, MovementType type, String comment,
                                  String refType, String refId) {
-        Batch b = batches.lockByProductFefo(p.getId()).stream()
-                .filter(x -> Objects.equals(x.getLotNumber(), blank(lotNumber))
+        List<Batch> locked = batches.lockByProductFefo(p.getId());
+        Batch b = locked.stream()
+                .filter(x -> !x.isDeficit() && Objects.equals(x.getLotNumber(), blank(lotNumber))
                         && Objects.equals(x.getExpiryDate(), expiryDate))
                 .findFirst().orElseGet(() -> {
                     Batch n = new Batch();
@@ -154,7 +155,62 @@ public class StockService {
         }
         batches.save(b);
         record(p.getId(), b.getId(), type, boxes, units, null, comment, refType, refId);
+        settleShortfall(p, b, locked, refType, refId);
         return b;
+    }
+
+    /**
+     * Ventes faites au-delà du stock (lot « à régulariser ») soldées par un lot qui vient d'entrer : la quantité passe
+     * du lot reçu au lot à régulariser (le total de l'article ne change pas, le stock négatif disparaît).
+     */
+    private void settleShortfall(Product p, Batch from, List<Batch> locked, String refType, String refId) {
+        if (from.isDeficit() || from.isBlocked()) {
+            return;
+        }
+        Batch d = locked.stream().filter(Batch::hasShortfall).findFirst().orElse(null);
+        if (d == null) {
+            return;
+        }
+        int upb = p.effectiveUnitsPerBox();
+        int boxes = Math.max(0, Math.min(-d.getSealedBoxes(), from.getSealedBoxes()));
+        int opened = 0;
+        int units = 0;
+        if (d.getLooseUnits() < 0 && p.isRetailEnabled() && upb > 1) {
+            int need = -d.getLooseUnits();
+            int fromLoose = Math.min(need, from.getLooseUnits());
+            int rest = need - fromLoose;
+            opened = Math.min(from.getSealedBoxes() - boxes, (rest + upb - 1) / upb);
+            units = fromLoose + Math.min(rest, opened * upb);
+        }
+        if (boxes == 0 && units == 0) {
+            return;
+        }
+        from.setSealedBoxes(from.getSealedBoxes() - boxes - opened);
+        from.setLooseUnits(from.getLooseUnits() + opened * upb - units);
+        d.setSealedBoxes(d.getSealedBoxes() + boxes);
+        d.setLooseUnits(d.getLooseUnits() + units);
+        batches.save(from);
+        batches.save(d);
+        String comment = "Vente au-delà du stock régularisée";
+        if (opened > 0) {
+            record(p.getId(), from.getId(), MovementType.DECONDITION, -opened, opened * upb, null,
+                    "Déconditionnement automatique", refType, refId);
+        }
+        record(p.getId(), from.getId(), MovementType.REGULARIZATION, -boxes, -units, null, comment, refType, refId);
+        record(p.getId(), d.getId(), MovementType.REGULARIZATION, boxes, units, null, comment, refType, refId);
+    }
+
+    /** Lot « à régulariser » de l'article (créé à la première vente au-delà du stock). */
+    private Batch deficitBatch(Product p, List<Batch> locked) {
+        return locked.stream().filter(Batch::isDeficit).findFirst()
+                .or(() -> batches.findByProductFefo(p.getId()).stream().filter(Batch::isDeficit).findFirst())
+                .orElseGet(() -> {
+            Batch n = new Batch();
+            n.setProductId(p.getId());
+            n.setDeficit(true);
+            n.setPurchasePriceBox(p.getPurchasePriceBox());
+            return batches.save(n);
+        });
     }
 
     @Transactional
@@ -176,9 +232,23 @@ public class StockService {
             applyDelta(p, b, req.boxesDelta(), req.unitsDelta());
             record(p.getId(), b.getId(), MovementType.ADJUSTMENT, req.boxesDelta(), req.unitsDelta(), req.reason(),
                     req.comment(), null, null);
+            if (req.boxesDelta() > 0 || req.unitsDelta() > 0) {
+                settleShortfall(p, b, locked, null, null);
+            }
         } else {
             if (req.boxesDelta() > 0 || req.unitsDelta() > 0) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Une entrée positive doit préciser le lot");
+                // sans lot : seule la remise à niveau d'un stock négatif (vente au-delà du stock) est permise
+                Batch d = locked.stream().filter(Batch::hasShortfall).findFirst().orElse(null);
+                if (d == null || req.boxesDelta() < 0 || req.unitsDelta() < 0 || req.boxesDelta() > -d.getSealedBoxes()
+                        || req.unitsDelta() > -d.getLooseUnits()) {
+                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "Une entrée positive doit préciser le lot");
+                }
+                applyDelta(p, d, req.boxesDelta(), req.unitsDelta());
+                record(p.getId(), d.getId(), MovementType.ADJUSTMENT, req.boxesDelta(), req.unitsDelta(), req.reason(),
+                        req.comment(), null, null);
+                audit.record("STOCK_ADJUSTED", "Product", p.getId(), Map.of("boxesDelta", req.boxesDelta(),
+                        "unitsDelta", req.unitsDelta(), "reason", req.reason()));
+                return productStock(p.getId());
             }
             removeFefo(p, locked, -req.boxesDelta(), -req.unitsDelta(), MovementType.ADJUSTMENT, req.reason(),
                     req.comment(), null, null, LocalDate.MIN);
@@ -217,28 +287,62 @@ public class StockService {
      */
     public List<Taken> removeFefo(Product p, List<Batch> locked, int boxes, int units, MovementType type, String reason,
                                   String comment, String refType, String refId, LocalDate today) {
+        return removeFefo(p, locked, boxes, units, type, reason, comment, refType, refId, today, false);
+    }
+
+    /**
+     * @param allowNegative vente au-delà du stock acceptée (« Vendre quand même ») : ce qui manque est porté par le lot
+     *                      « à régulariser » de l'article (stock négatif), soldé par la prochaine entrée
+     */
+    public List<Taken> removeFefo(Product p, List<Batch> locked, int boxes, int units, MovementType type, String reason,
+                                  String comment, String refType, String refId, LocalDate today, boolean allowNegative) {
         List<Taken> taken = new ArrayList<>();
         if (boxes > 0) {
-            taken.addAll(removeMode(p, locked, SaleMode.BOX, boxes, type, reason, comment, refType, refId, today));
+            taken.addAll(removeMode(p, locked, SaleMode.BOX, boxes, type, reason, comment, refType, refId, today, allowNegative));
         }
         if (units > 0) {
-            taken.addAll(removeMode(p, locked, SaleMode.UNIT, units, type, reason, comment, refType, refId, today));
+            taken.addAll(removeMode(p, locked, SaleMode.UNIT, units, type, reason, comment, refType, refId, today, allowNegative));
         }
         return taken;
     }
 
-    /** Prélèvement effectif sur un lot (pour la traçabilité des ventes et les retours). */
+    /**
+     * Prélèvement effectif sur un lot (pour la traçabilité des ventes et les retours).
+     *
+     * @param outOfStock quantité prise au-delà du stock (lot « à régulariser »)
+     */
     public record Taken(UUID batchId, String lotNumber, LocalDate expiryDate, int boxes, int units, int boxesOpened,
-                        long boxCost) {
+                        long boxCost, boolean outOfStock) {
     }
 
     /**
      * Remise en stock (annulation, retour client) sur le lot d'origine s'il existe encore, sinon sur un
-     * nouveau lot portant le même numéro et la même date.
+     * nouveau lot portant le même numéro et la même date. Une quantité vendue au-delà du stock revient d'abord sur ce
+     * qui reste à régulariser ; le surplus (déjà régularisé par une entrée) va sur le dernier lot reçu.
      */
     public Batch restore(Product p, UUID batchId, String lotNumber, LocalDate expiryDate, int boxes, int units,
                          MovementType type, String reason, String refType, String refId) {
         Batch b = batchId == null ? null : batches.findById(batchId).orElse(null);
+        if (b != null && b.isDeficit()) {
+            int u = p.isRetailEnabled() ? units : 0;
+            int bx = Math.max(0, Math.min(boxes, -b.getSealedBoxes()));
+            int ux = Math.max(0, Math.min(u, -b.getLooseUnits()));
+            if (bx > 0 || ux > 0) {
+                b.setSealedBoxes(b.getSealedBoxes() + bx);
+                b.setLooseUnits(b.getLooseUnits() + ux);
+                batches.save(b);
+                record(p.getId(), b.getId(), type, bx, ux, reason, null, refType, refId);
+            }
+            boxes -= bx;
+            units = u - ux;
+            if (boxes == 0 && units == 0) {
+                return b;
+            }
+            b = batches.lockByProductFefo(p.getId()).stream().filter(x -> !x.isDeficit() && !x.isBlocked())
+                    .max(Comparator.comparing(Batch::getReceivedAt)).orElse(null);
+            lotNumber = null;
+            expiryDate = null;
+        }
         if (b == null) {
             b = new Batch();
             b.setProductId(p.getId());
@@ -254,19 +358,24 @@ public class StockService {
     }
 
     private List<Taken> removeMode(Product p, List<Batch> locked, SaleMode mode, int qty, MovementType type,
-                                   String reason, String comment, String refType, String refId, LocalDate today) {
+                                   String reason, String comment, String refType, String refId, LocalDate today,
+                                   boolean allowNegative) {
         // un lot bloqué (rappel, défaut) n'est jamais vendu ; il sort par retour fournisseur ou destruction
         List<FefoAllocator.BatchState> states = locked.stream()
+                .filter(b -> !b.isDeficit())
                 .filter(b -> type != MovementType.SALE || !b.isBlocked())
                 .map(b -> new FefoAllocator.BatchState(b.getId(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits()))
                 .toList();
         Map<UUID, Batch> byId = locked.stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
         List<Taken> taken = new ArrayList<>();
-        for (FefoAllocator.Allocation a : FefoAllocator.allocate(states, mode, qty, p.effectiveUnitsPerBox(), today)) {
+        FefoAllocator.Result r = allowNegative
+                ? FefoAllocator.allocateAvailable(states, mode, qty, p.effectiveUnitsPerBox(), today)
+                : new FefoAllocator.Result(FefoAllocator.allocate(states, mode, qty, p.effectiveUnitsPerBox(), today), 0);
+        for (FefoAllocator.Allocation a : r.allocations()) {
             Batch b = byId.get(a.batchId());
             long boxCost = b.getPurchasePriceBox() > 0 ? b.getPurchasePriceBox() : p.getPurchasePriceBox();
             taken.add(new Taken(b.getId(), b.getLotNumber(), b.getExpiryDate(), a.boxesTaken(), a.unitsTaken(),
-                    a.boxesOpened(), boxCost));
+                    a.boxesOpened(), boxCost, false));
             if (mode == SaleMode.BOX) {
                 b.setSealedBoxes(b.getSealedBoxes() - a.boxesTaken());
                 record(p.getId(), b.getId(), type, -a.boxesTaken(), 0, reason, comment, refType, refId);
@@ -282,6 +391,19 @@ public class StockService {
             }
             batches.save(b);
         }
+        if (r.missing() > 0) {
+            // vente au-delà du stock : le manque passe en stock négatif, régularisé à la prochaine entrée
+            Batch d = deficitBatch(p, locked);
+            int missing = r.missing();
+            boolean box = mode == SaleMode.BOX;
+            d.setSealedBoxes(d.getSealedBoxes() - (box ? missing : 0));
+            d.setLooseUnits(d.getLooseUnits() - (box ? 0 : missing));
+            batches.save(d);
+            record(p.getId(), d.getId(), type, box ? -missing : 0, box ? 0 : -missing, reason,
+                    comment != null ? comment : "Vendu au-delà du stock (à régulariser)", refType, refId);
+            taken.add(new Taken(d.getId(), null, null, box ? missing : 0, box ? 0 : missing, 0,
+                    p.getPurchasePriceBox(), true));
+        }
         return taken;
     }
 
@@ -290,6 +412,9 @@ public class StockService {
                                  String comment, String refType, String refId) {
         Batch b = batches.lockByProductFefo(p.getId()).stream().filter(x -> x.getId().equals(batchId)).findFirst()
                 .orElseThrow(() -> ApiException.notFound("Lot"));
+        if (b.isDeficit()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Lot « à régulariser » (vente au-delà du stock) : aucune sortie possible");
+        }
         applyDelta(p, b, -boxes, -units);
         record(p.getId(), b.getId(), type, -boxes, -units, reason, comment, refType, refId);
         return b;
@@ -298,7 +423,11 @@ public class StockService {
     private void applyDelta(Product p, Batch b, int boxesDelta, int unitsDelta) {
         int boxes = b.getSealedBoxes() + boxesDelta;
         int units = b.getLooseUnits() + unitsDelta;
-        if (boxes < 0 || units < 0) {
+        if (b.isDeficit() && (boxes > 0 || units > 0 || boxesDelta < 0 || unitsDelta < 0)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Le lot « à régulariser » (vente au-delà du stock) ne peut "
+                    + "que revenir à zéro : pour une sortie, choisissez un lot en stock");
+        }
+        if (!b.isDeficit() && (boxes < 0 || units < 0)) {
             throw new ApiException(ErrorCode.STOCK_INSUFFICIENT, "Quantité insuffisante dans ce lot");
         }
         b.setSealedBoxes(boxes);
@@ -397,7 +526,8 @@ public class StockService {
         Long days = b.getExpiryDate() == null ? null : ChronoUnit.DAYS.between(today, b.getExpiryDate());
         return new BatchResponse(b.getId(), b.getLotNumber(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits(),
                 b.totalUnits(p.effectiveUnitsPerBox()), b.getPurchasePriceBox(), b.getSupplierName(), b.getReceivedAt(),
-                b.isExpired(today), days, b.isBlocked(), b.getBlockedReason(), b.getBlockedAt(), b.getBlockedBy());
+                b.isExpired(today), days, b.isBlocked(), b.getBlockedReason(), b.getBlockedAt(), b.getBlockedBy(),
+                b.isDeficit());
     }
 
     // ------------------------------------------------------------------ lots bloqués et traçabilité
@@ -447,6 +577,87 @@ public class StockService {
         int boxes = list.stream().filter(s -> "COMPLETED".equals(s.status())).mapToInt(StockDtos.LotSale::boxes).sum();
         int units = list.stream().filter(s -> "COMPLETED".equals(s.status())).mapToInt(StockDtos.LotSale::units).sum();
         return new StockDtos.LotTrace(toBatch(b, p, LocalDate.now()), p.getName(), boxes, units, list);
+    }
+
+    // ------------------------------------------------------------------ achat supprimé, ventes au-delà du stock
+
+    /**
+     * Sort du stock les boîtes entrées par un achat supprimé : d'abord sur le lot de l'achat, puis sur les autres lots
+     * vendables (FEFO) ; si l'article a déjà été vendu, le reste passe en stock négatif (lot « à régulariser »).
+     * Mouvement de réception négatif (annulation de l'entrée).
+     *
+     * @return boîtes passées en stock négatif
+     */
+    public int withdrawReceipt(Product p, UUID batchId, int boxes, String comment, String refType, String refId) {
+        List<Batch> locked = batches.lockByProductFefo(p.getId());
+        int remaining = boxes;
+        Batch own = batchId == null ? null : locked.stream()
+                .filter(b -> b.getId().equals(batchId) && !b.isDeficit()).findFirst().orElse(null);
+        if (own != null && own.getSealedBoxes() > 0) {
+            int take = Math.min(remaining, own.getSealedBoxes());
+            own.setSealedBoxes(own.getSealedBoxes() - take);
+            batches.save(own);
+            record(p.getId(), own.getId(), MovementType.RECEIPT, -take, 0, null, comment, refType, refId);
+            remaining -= take;
+        }
+        if (remaining > 0) {
+            List<FefoAllocator.BatchState> states = locked.stream()
+                    .filter(b -> !b.isDeficit() && !b.isBlocked() && b != own)
+                    .map(b -> new FefoAllocator.BatchState(b.getId(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits()))
+                    .toList();
+            Map<UUID, Batch> byId = locked.stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
+            FefoAllocator.Result r = FefoAllocator.allocateAvailable(states, SaleMode.BOX, remaining, p.effectiveUnitsPerBox(),
+                    LocalDate.now());
+            for (FefoAllocator.Allocation a : r.allocations()) {
+                Batch b = byId.get(a.batchId());
+                b.setSealedBoxes(b.getSealedBoxes() - a.boxesTaken());
+                batches.save(b);
+                record(p.getId(), b.getId(), MovementType.RECEIPT, -a.boxesTaken(), 0, null, comment, refType, refId);
+            }
+            remaining = r.missing();
+        }
+        if (remaining > 0) {
+            Batch d = deficitBatch(p, locked);
+            d.setSealedBoxes(d.getSealedBoxes() - remaining);
+            batches.save(d);
+            record(p.getId(), d.getId(), MovementType.RECEIPT, -remaining, 0, null, comment, refType, refId);
+        }
+        return remaining;
+    }
+
+    /**
+     * Ventes faites au-delà du stock (« Vendre quand même » à la caisse) sur la période, avec le stock actuel de
+     * l'article et ce qui reste à régulariser (0 quand la livraison a été saisie).
+     */
+    @Transactional(readOnly = true)
+    public List<StockDtos.OutOfStockSale> outOfStockSales(int days) {
+        record Row(UUID saleId, String number, Instant at, UUID productId, int boxes, int units, String cashier) {
+        }
+        List<Row> rows = jdbc.query("""
+                select s.id, s.number, coalesce(s.completed_at, s.created_at) as d, l.product_id,
+                       sum(coalesce((a ->> 'boxes')::int, 0)), sum(coalesce((a ->> 'units')::int, 0)), s.cashier_name
+                from sale_lines l join sales s on s.id = l.sale_id
+                     cross join lateral jsonb_array_elements(coalesce(l.allocations, '[]'::jsonb)) a
+                where s.status = 'COMPLETED' and coalesce((a ->> 'outOfStock')::boolean, false)
+                  and coalesce(s.completed_at, s.created_at) >= ?
+                group by s.id, s.number, d, l.product_id, s.cashier_name
+                order by d desc
+                limit 1000
+                """, (rs, i) -> new Row(rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(),
+                rs.getObject(4, UUID.class), rs.getInt(5), rs.getInt(6), rs.getString(7)),
+                java.sql.Timestamp.from(Instant.now().minus(Math.max(1, days), ChronoUnit.DAYS)));
+        List<UUID> ids = rows.stream().map(Row::productId).distinct().toList();
+        Map<UUID, Product> prods = products.findAllById(ids).stream().collect(Collectors.toMap(Product::getId, Function.identity()));
+        Map<UUID, List<Batch>> by = ids.isEmpty() ? Map.of() : batches.findByProductIdIn(ids).stream()
+                .collect(Collectors.groupingBy(Batch::getProductId));
+        return rows.stream().filter(r -> prods.containsKey(r.productId())).map(r -> {
+            Product p = prods.get(r.productId());
+            List<Batch> list = by.getOrDefault(p.getId(), List.of());
+            var s = CatalogService.summarize(p, list);
+            Batch d = list.stream().filter(Batch::isDeficit).findFirst().orElse(null);
+            return new StockDtos.OutOfStockSale(r.saleId(), r.number(), r.at(), p.getId(), p.getName(), r.boxes(), r.units(),
+                    r.cashier(), s.boxes(), s.units(), d == null ? 0 : -d.getSealedBoxes(), d == null ? 0 : -d.getLooseUnits());
+        }).toList();
     }
 
     private static String blank(String s) {

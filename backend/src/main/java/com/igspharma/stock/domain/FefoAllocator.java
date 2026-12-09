@@ -37,8 +37,28 @@ public final class FefoAllocator {
     public record Allocation(UUID batchId, LocalDate expiryDate, int boxesTaken, int boxesOpened, int unitsTaken) {
     }
 
+    /** Répartition possible et quantité qui manque (vente au-delà du stock). */
+    public record Result(List<Allocation> allocations, int missing) {
+    }
+
+    /** Répartition sur les lots ; refusée (stock insuffisant ou seuls des lots périmés) s'il manque une quantité. */
     public static List<Allocation> allocate(List<BatchState> batches, SaleMode mode, int quantity, int unitsPerBox,
                                             LocalDate today) {
+        Result r = allocateAvailable(batches, mode, quantity, unitsPerBox, today);
+        if (r.missing() > 0) {
+            List<BatchState> usable = batches.stream().filter(b -> b.expiryDate() == null || !b.expiryDate().isBefore(today)).toList();
+            boolean onlyExpired = usable.size() < batches.size() && usable.stream().allMatch(
+                    b -> b.sealedBoxes() == 0 && b.looseUnits() == 0);
+            throw new ApiException(onlyExpired ? ErrorCode.BATCH_EXPIRED : ErrorCode.STOCK_INSUFFICIENT,
+                    onlyExpired ? "Seuls des lots périmés sont disponibles" : "Stock insuffisant",
+                    GlobalExceptionHandler.details("requested", quantity, "missing", r.missing(), "mode", mode.name()));
+        }
+        return r.allocations();
+    }
+
+    /** Répartition sur ce qui est disponible ; ce qui manque est rendu (la caisse le porte en stock négatif). */
+    public static Result allocateAvailable(List<BatchState> batches, SaleMode mode, int quantity, int unitsPerBox,
+                                           LocalDate today) {
         if (quantity <= 0) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Quantité invalide");
         }
@@ -73,13 +93,6 @@ public final class FefoAllocator {
                 }
             }
         }
-        if (remaining > 0) {
-            boolean onlyExpired = usable.size() < batches.size() && usable.stream().allMatch(
-                    b -> b.sealedBoxes() == 0 && b.looseUnits() == 0);
-            throw new ApiException(onlyExpired ? ErrorCode.BATCH_EXPIRED : ErrorCode.STOCK_INSUFFICIENT,
-                    onlyExpired ? "Seuls des lots périmés sont disponibles" : "Stock insuffisant",
-                    GlobalExceptionHandler.details("requested", quantity, "missing", remaining, "mode", mode.name()));
-        }
-        return result;
+        return new Result(result, remaining);
     }
 }

@@ -21,7 +21,15 @@ public final class StockDtos {
     public record BatchResponse(UUID id, String lotNumber, LocalDate expiryDate, int sealedBoxes, int looseUnits,
                                 int totalUnits, long purchasePriceBox, String supplierName, Instant receivedAt,
                                 boolean expired, Long daysToExpiry, boolean blocked, String blockedReason,
-                                Instant blockedAt, String blockedBy) {
+                                Instant blockedAt, String blockedBy,
+                                @io.swagger.v3.oas.annotations.media.Schema(description = "Lot « à régulariser » : ventes au-delà "
+                                        + "du stock (quantités négatives), soldé par la prochaine entrée") boolean deficit) {
+    }
+
+    /** Vente faite au-delà du stock (« Vendre quand même » à la caisse) et ce qui reste à régulariser sur l'article. */
+    public record OutOfStockSale(UUID saleId, String saleNumber, Instant soldAt, UUID productId, String productName,
+                                 int boxes, int units, String cashierName, int productBoxes, int productUnits,
+                                 int shortfallBoxes, int shortfallUnits) {
     }
 
     /** Blocage ou déblocage d'un lot (motif obligatoire pour bloquer). */

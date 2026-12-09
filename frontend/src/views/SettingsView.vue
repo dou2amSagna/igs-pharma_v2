@@ -70,7 +70,7 @@
 
       <div class="card"><div class="cardHead"><h3><AppIcon name="layers" :size="16" /> Stock</h3></div><div class="cardBody">
         <Toggle v-model="s.AllowNegativeStock" label="Autoriser le stock négatif (vente sous zéro)" />
-        <div class="fHint">Sinon, « Vendre quand même » reste possible à la caisse : le stock reste à 0 et la vente apparaît dans « Ventes hors stock ».</div>
+        <div class="fHint">Activé : ce poste vend au-delà du stock sans demander. Sinon, la caisse demande « Vendre quand même ». Dans les deux cas le stock passe en négatif, se régularise à la saisie du BL, et la vente apparaît dans Gestion des stocks › Ventes hors stock.</div>
         <Toggle v-model="s.InventoryPhoneEnabled" label="Inventaire par téléphone (QR code)" />
         <div class="fGrid"><div class="field"><label>Seuil d'alerte des écarts d'inventaire</label><input v-model="s.InventoryAlertThreshold" type="number" min="1"></div>
           <div class="field"><label>Téléphones de comptage en même temps (0 = sans limite)</label><input v-model="s.InventoryMaxPhones" type="number" min="0"></div></div>

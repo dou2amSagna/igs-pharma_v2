@@ -37,10 +37,17 @@ public final class SaleDtos {
                                       + "prix modifié à la caisse (droit price:write ou validation d'un responsable)") Long unitPrice,
                               @DecimalMin("0") @DecimalMax("100") BigDecimal discountPct,
                               @Min(0) Long discountAmount,
-                              @Size(max = 200) @Schema(description = "Motif du prix modifié") String priceNote) {
+                              @Size(max = 200) @Schema(description = "Motif du prix modifié") String priceNote,
+                              @Schema(description = "Vente au-delà du stock acceptée à la caisse (« Vendre quand même ») : "
+                                      + "le manque passe en stock négatif, régularisé à la prochaine entrée de l'article") Boolean outOfStock) {
         public LineRequest(UUID productId, String label, SaleMode mode, int quantity, Long unitPrice, BigDecimal discountPct,
                            Long discountAmount) {
-            this(productId, label, mode, quantity, unitPrice, discountPct, discountAmount, null);
+            this(productId, label, mode, quantity, unitPrice, discountPct, discountAmount, null, null);
+        }
+
+        public LineRequest(UUID productId, String label, SaleMode mode, int quantity, Long unitPrice, BigDecimal discountPct,
+                           Long discountAmount, String priceNote) {
+            this(productId, label, mode, quantity, unitPrice, discountPct, discountAmount, priceNote, null);
         }
     }
 

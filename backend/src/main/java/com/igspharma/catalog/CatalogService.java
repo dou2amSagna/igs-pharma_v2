@@ -477,7 +477,9 @@ public class CatalogService {
             if (b.isEmpty()) {
                 continue;
             }
-            count++;
+            if (!b.isDeficit()) {
+                count++; // le lot « à régulariser » (stock négatif) n'est pas un lot physique
+            }
             boxes += b.getSealedBoxes();
             units += b.getLooseUnits();
             long boxCost = b.getPurchasePriceBox() > 0 ? b.getPurchasePriceBox() : p.getPurchasePriceBox();

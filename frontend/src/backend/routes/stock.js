@@ -4,7 +4,7 @@ import { java } from '../http.js';
 import { dt, day } from '../mappers.js';
 import { knownProducts } from './pos.js';
 
-const TYPE_FR = { OPENING: 'Stock initial', RECEIPT: 'Réception', ADJUSTMENT: 'Ajustement', DECONDITION: 'Déconditionnement', INVENTORY: 'Inventaire', SALE: 'Vente', RETURN: 'Retour client', SUPPLIER_RETURN: 'Retour fournisseur' };
+const TYPE_FR = { OPENING: 'Stock initial', RECEIPT: 'Réception', ADJUSTMENT: 'Ajustement', DECONDITION: 'Déconditionnement', INVENTORY: 'Inventaire', SALE: 'Vente', RETURN: 'Retour client', SUPPLIER_RETURN: 'Retour fournisseur', REGULARIZATION: 'Régularisation (vente au-delà du stock)' };
 
 /** Unités par boîte d'un article (vente au détail), pour exprimer le stock en boîtes. */
 function perBox(productId, fallback) {
@@ -16,7 +16,7 @@ const boxes = (b, u, upb) => Math.round((b + u / upb) * 10000) / 10000;
 
 export function lotFromJava(b, upb) {
   return {
-    LotID: b.id, LotNo: b.lotNumber || '', ExpiryDate: day(b.expiryDate), Qty: boxes(b.sealedBoxes || 0, b.looseUnits || 0, upb),
+    LotID: b.id, LotNo: b.deficit ? 'À régulariser (vendu au-delà du stock)' : b.lotNumber || '', Deficit: b.deficit ? 'YES' : 'NO', ExpiryDate: day(b.expiryDate), Qty: boxes(b.sealedBoxes || 0, b.looseUnits || 0, upb),
     SealedBoxes: b.sealedBoxes, LooseUnits: b.looseUnits, UnitCost: b.purchasePriceBox, Source: b.supplierName || '',
     ReceivedAt: dt(b.receivedAt), Expired: b.expired ? 'YES' : 'NO', DaysLeft: b.daysToExpiry,
     Blocked: b.blocked ? 'YES' : 'NO', BlockReason: b.blockedReason || '', BlockedBy: b.blockedBy || '', BlockedAt: dt(b.blockedAt)
@@ -54,8 +54,19 @@ route('GET', '/products/:id/lots', async ({ params }) => {
   };
 });
 
-// Ventes au-delà du stock : refusées par le serveur v2 (pas de stock négatif), donc rien à régulariser
-route('GET', '/stock/out-of-stock-sales', async () => ({ rows: [] }));
+/** Ventes faites au-delà du stock (« Vendre quand même ») : stock négatif de l'article, régularisé à la saisie du BL. */
+export async function outOfStockSales(days = 90) {
+  const rows = await java.get('/stock/out-of-stock-sales', { days });
+  return (rows || []).map((r) => {
+    const upb = perBox(r.productId);
+    return {
+      DateTime: dt(r.soldAt), BillNo: r.saleNumber, SaleID: r.saleId, ProductID: r.productId, ProductName: r.productName,
+      Qty: boxes(r.boxes, r.units, upb), CurrentStock: boxes(r.productBoxes, r.productUnits, upb),
+      ToSettle: boxes(r.shortfallBoxes, r.shortfallUnits, upb), Settled: r.shortfallBoxes || r.shortfallUnits ? 'NO' : 'YES', Cashier: r.cashierName || ''
+    };
+  });
+}
+route('GET', '/stock/out-of-stock-sales', async ({ query }) => ({ rows: await outOfStockSales(Number(query.days) || 90) }));
 
 // type du template -> motif Java (liste ADJUSTMENT_REASON)
 const REASON = { Adjustment: 'CORRECTION', Exit: 'OTHER', Breakage: 'DAMAGED', Expiry: 'EXPIRED' };

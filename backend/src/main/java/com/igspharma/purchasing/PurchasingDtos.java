@@ -141,6 +141,26 @@ public final class PurchasingDtos {
                                        @Valid com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment) {
     }
 
+    @Schema(description = "Suppression d'un achat enregistré (BL saisi deux fois…) : motif obligatoire")
+    public record PurchaseDeleteRequest(@NotBlank @Size(max = 300) String reason,
+                                        @Schema(description = "Sans le droit purchase:delete : jeton de validation (identifiant + PIN du titulaire) obtenu via POST /api/v1/auth/approvals") String approvalToken) {
+    }
+
+    @Schema(description = "Ligne d'un achat à supprimer : boîtes qui sortiront du stock, stock de l'article avant et après")
+    public record DeletionLine(UUID productId, String productName, String lotNumber, LocalDate expiryDate, int boxes,
+                               @Schema(description = "false : ligne en attente de complétion, jamais entrée en stock") boolean inStock,
+                               int stockBoxes, int stockUnits, int stockBoxesAfter) {
+    }
+
+    @Schema(description = "Récapitulatif d'un achat avant sa suppression : lignes et stock, facture et paiements, blocages")
+    public record PurchaseDeletionPreview(UUID id, String number, String supplierName, String supplierReference,
+                                          LocalDate deliveredOn, long totalHt, long totalVat, long totalTtc,
+                                          String validatedBy, Instant validatedAt, String notes, List<DeletionLine> lines,
+                                          String invoiceNumber, long invoicedTotal, long paidAmount,
+                                          List<com.igspharma.finance.PayablesService.PaymentUndo> payments,
+                                          List<String> blockers) {
+    }
+
     public record DeliveryLineResponse(UUID id, int lineNo, UUID productId, String productName, String rawCode,
                                        String rawLabel, MatchMethod matchMethod, int quantity, int freeQuantity,
                                        String lotNumber, LocalDate expiryDate, long unitPrice, BigDecimal vatRate,

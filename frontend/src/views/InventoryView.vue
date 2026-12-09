@@ -43,7 +43,7 @@
   </template>
 
   <template v-if="tab === 'oos'">
-    <p class="fHint">Produits vendus alors que le logiciel indiquait 0 (« Vendre quand même » à la caisse) : faites la réception de la livraison en attente, ou corrigez le stock par un mouvement ou un inventaire.</p>
+    <p class="fHint">Produits vendus au-delà du stock du logiciel (« Vendre quand même » à la caisse), sur 90 jours. Le stock de l'article est passé en négatif : la saisie du BL de la livraison le régularise automatiquement (« Reste à régulariser » revient à 0). Sinon, corrigez par un mouvement ou un inventaire.</p>
     <DataTable :rows="oos || []" :columns="oosCols" export-name="Ventes_hors_stock" empty-icon="check" />
   </template>
 
@@ -134,7 +134,7 @@ const cols = [
   { key: 'LotNo', label: 'Lot' }, { key: 'TxnType', label: 'Type' }, { key: 'QtyIn', label: 'Entrée', num: true },
   { key: 'QtyOut', label: 'Sortie', num: true }, { key: 'Balance', label: 'Solde', num: true }, { key: 'Reference', label: 'Réf.' }, { key: 'Username', label: 'Par' }
 ];
-const oosCols = [{ key: 'DateTime', label: 'Date', format: fmtDate }, { key: 'BillNo', label: 'Vente' }, { key: 'ProductName', label: 'Produit' }, { key: 'Qty', label: 'Qté', num: true }, { key: 'CurrentStock', label: 'Stock actuel', num: true }, { key: 'Cashier', label: 'Caisse' }];
+const oosCols = [{ key: 'DateTime', label: 'Date', format: fmtDate }, { key: 'BillNo', label: 'Vente' }, { key: 'ProductName', label: 'Produit' }, { key: 'Qty', label: 'Qté', num: true }, { key: 'CurrentStock', label: 'Stock actuel', num: true }, { key: 'ToSettle', label: 'Reste à régulariser', num: true }, { key: 'Cashier', label: 'Caisse' }];
 const stockCols = [
   { key: 'ProductName', label: 'Médicament' }, { key: 'RackLocation', label: 'Rayon' }, { key: 'Lots', label: 'FEFO par péremption (reste)', format: (v) => (v || []).map((l) => `${l.ExpiryDate || 'sans date'} : ${l.Qty}`).join(' | ') }, { key: 'ExpiryDate', label: 'Péremption' },
   { key: 'CurrentStock', label: 'Stock', num: true }, { key: 'ReorderLevel', label: 'Min', num: true }, { key: 'MaxStock', label: 'Max', num: true }, { key: 'Status', label: 'Statut' }

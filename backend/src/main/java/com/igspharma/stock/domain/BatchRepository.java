@@ -50,4 +50,8 @@ public interface BatchRepository extends JpaRepository<Batch, UUID> {
 
     @Query("select b from Batch b where b.sealedBoxes > 0 or b.looseUnits > 0")
     List<Batch> findAllWithStock();
+
+    /** Lots « à régulariser » : ventes faites au-delà du stock, pas encore couvertes par une entrée. */
+    @Query("select b from Batch b where b.deficit = true and (b.sealedBoxes < 0 or b.looseUnits < 0)")
+    List<Batch> findWithShortfall();
 }

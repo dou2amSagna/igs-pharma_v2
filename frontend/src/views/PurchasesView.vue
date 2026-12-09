@@ -37,8 +37,52 @@
       <button class="rowBtn" title="Détail" @click="view(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
       <button v-if="session.canWrite('purchases')" class="rowBtn" :title="row.PendingLines ? 'Modifier / compléter les lignes en attente' : 'Modifier (n° de facture, notes)'" @click="edit(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="row.PaymentStatus !== 'Paid' && session.canWrite('purchases')" class="rowBtn" title="Enregistrer un paiement" @click="pay(row)"><AppIcon name="wallet" :size="14" /></button>
+      <button v-if="session.canWrite('purchases')" class="rowBtn del" :title="canDelete ? 'Supprimer cet achat' : 'Supprimer cet achat (validation du titulaire)'" :aria-label="'Supprimer l\'achat ' + row.PurchaseID" @click="askDelete(row)"><AppIcon name="trash" :size="14" /></button>
     </template>
   </DataTable>
+
+  <AppModal v-if="removing" :title="'Supprimer l\'achat ' + removing.p.PurchaseID" icon="trash" size="lg" @close="removing = null">
+    <div class="sumChips">
+      <div class="sumChip">Fournisseur<b>{{ removing.p.supplierName }}</b></div>
+      <div class="sumChip">N° BL / facture<b>{{ removing.p.supplierReference || '—' }}</b></div>
+      <div class="sumChip">Livré le<b>{{ fmtDate(removing.p.deliveredOn) || '—' }}</b></div>
+      <div class="sumChip">Total TTC<b>{{ m(removing.p.totalTtc) }}</b></div>
+      <div class="sumChip">Saisi par<b>{{ removing.p.validatedBy || '—' }}</b></div>
+    </div>
+    <div class="delAlert" role="alert">
+      <AppIcon name="alert" :size="18" />
+      <div><b>Attention : la suppression impacte le stock.</b> Les produits entrés par cet achat sont soustraits du stock (colonne « Stock après »).
+        S'ils ont déjà été vendus, le stock de l'article passe en négatif et se régularise à la prochaine saisie de BL.
+        <template v-if="removing.p.invoiceNumber"> La facture {{ removing.p.invoiceNumber }} est annulée<template v-if="removing.p.payments.length"> et ses paiements retirés</template>.</template>
+        L'opération est tracée dans le journal et le titulaire est prévenu.</div>
+    </div>
+    <div class="tScroll"><table class="dt">
+      <caption class="srOnly">Lignes de l'achat et effet sur le stock</caption>
+      <thead><tr><th>Produit</th><th>Lot</th><th>Péremption</th><th class="num">Boîtes retirées</th><th class="num">Stock actuel</th><th class="num">Stock après</th></tr></thead>
+      <tbody><tr v-for="(l, i) in removing.p.lines" :key="i">
+        <td>{{ l.productName }}<span v-if="!l.inStock" class="pill" style="margin-left:5px">hors stock (en attente)</span></td>
+        <td>{{ l.lotNumber || '—' }}</td><td>{{ fmtDate(l.expiryDate) || '—' }}</td>
+        <td class="num">{{ l.inStock ? '−' + l.boxes : '0' }}</td><td class="num">{{ l.stockBoxes }}<small v-if="l.stockUnits" class="fHint"> + {{ l.stockUnits }} u.</small></td>
+        <td class="num"><b :style="l.stockBoxesAfter < 0 ? 'color:var(--bad-ink)' : ''">{{ l.stockBoxesAfter }}</b><span v-if="l.stockBoxesAfter < 0" class="pill bad" style="margin-left:5px">négatif</span></td>
+      </tr></tbody>
+    </table></div>
+    <template v-if="removing.p.payments.length">
+      <h4 style="margin:14px 0 6px">Paiements retirés</h4>
+      <div v-for="x in removing.p.payments" :key="x.id" class="tRow">
+        <span class="tl">{{ fmtDate(x.date) }} · {{ x.methodLabel }}{{ x.reference ? ' · ' + x.reference : '' }}<br><small style="color:var(--muted)">{{ x.blocker || x.effect }}</small></span><b>{{ m(x.amount) }}</b>
+      </div>
+    </template>
+    <div v-if="removing.p.blockers.length" class="delAlert block" role="alert">
+      <AppIcon name="lock" :size="18" />
+      <div><b>Suppression impossible :</b><ul style="margin:4px 0 0 18px;padding:0"><li v-for="(b, i) in removing.p.blockers" :key="i">{{ b }}</li></ul></div>
+    </div>
+    <div v-else class="field" style="margin-top:12px"><label for="delReason">Motif de la suppression *</label><input id="delReason" v-model="removing.reason" type="text" maxlength="300" placeholder="Ex. : BL saisi deux fois"></div>
+    <p v-if="!removing.p.blockers.length && !canDelete" class="fHint">Vous n'avez pas le droit « Supprimer un achat » : le titulaire (ou un utilisateur qui a ce droit) validera avec son identifiant et son PIN.</p>
+    <template #footer>
+      <button class="btn secondary" @click="removing = null">Annuler</button>
+      <button class="btn danger" :disabled="!!removing.p.blockers.length || !String(removing.reason || '').trim()" @click="confirmDelete"><AppIcon name="trash" :size="15" />Supprimer l'achat</button>
+    </template>
+  </AppModal>
 
   <AppModal v-if="invDetail" :title="'Facture ' + (invDetail.purchase.InvoiceNo || invDetail.purchase.PurchaseID)" icon="wallet" size="lg" @close="invDetail = null">
     <div class="sumChips">
@@ -136,6 +180,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { money, num, r2, fmtNum, fmtDate, statusLabel, todayStr, parseExpiry, expiryState } from '../utils/format.js';
+import { askApproval, approvalNeeded } from '../utils/approval.js';
 
 const PAY_MODES = ['Virement', 'Chèque', 'Wave', 'Orange Money', 'Espèces (coffre)', 'Espèces (tiroir de caisse)'];
 const INV_FILTERS = [['due', 'À payer'], ['late', 'En retard'], ['paid', 'Payées'], ['all', 'Toutes']];
@@ -147,6 +192,7 @@ const rows = ref(null);
 const detail = ref(null);
 const form = ref(null);
 const editing = ref(null);
+const removing = ref(null);
 const suppliers = ref([]);
 const tab = ref('in');
 const inv = ref(null);
@@ -154,6 +200,8 @@ const invFilter = ref('due');
 const invDetail = ref(null);
 const accounts = ref([]);
 const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
+/** Droit « Supprimer un achat » (titulaire par défaut) ; sans lui, la suppression demande le PIN d'un utilisateur qui l'a. */
+const canDelete = computed(() => ((session.permissions && session.permissions.javaPermissions) || []).includes('purchase:delete'));
 const invCols = [
   { key: 'InvoiceNo', label: 'Facture' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
   { key: 'Total', label: 'Total', num: true, format: (v) => m(v) }, { key: 'TaxAmount', label: 'dont TVA', num: true, format: (v) => m(v) },
@@ -288,6 +336,34 @@ async function pay(p) {
   const ok = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(p.PurchaseID) + '/pay', { ...f, amount: num(f.amount) }));
   if (ok) { ui.toast('Paiement enregistré.'); load(); }
 }
+/** BL saisi par erreur (en double…) : récapitulatif de l'achat et de son effet sur le stock, puis suppression avec motif. */
+async function askDelete(row) {
+  const r = await ui.run('Préparation...', () => api.get('/purchases/' + encodeURIComponent(row.PurchaseID) + '/deletion-preview'));
+  if (r) removing.value = { id: row.PurchaseID, p: r.preview, reason: '' };
+}
+async function confirmDelete() {
+  const d = removing.value;
+  const reason = String(d.reason || '').trim();
+  if (!reason) { ui.toast('Indiquez le motif de la suppression.', true); return; }
+  let approvalToken = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    ui.loading(true, "Suppression de l'achat...");
+    try {
+      await api.post('/purchases/' + encodeURIComponent(d.id) + '/delete', { reason, approvalToken });
+      ui.loading(false);
+      ui.toast('Achat ' + d.p.PurchaseID + ' supprimé : stock mis à jour' + (d.p.invoiceNumber ? ', facture annulée.' : '.'));
+      removing.value = null; pos.invalidate(); pos.products = []; load();
+      return;
+    } catch (e) {
+      ui.loading(false);
+      const perm = approvalNeeded(e);
+      if (!perm) { ui.error(e); return; }
+      const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : "Suppression de l'achat " + d.p.PurchaseID + '.');
+      if (!a) return;
+      approvalToken = a.token;
+    }
+  }
+}
 onMounted(load);
 </script>
 
@@ -298,5 +374,8 @@ onMounted(load);
 input.exp-ok { border-color: var(--ok-ink, #1a7f37); }
 input.exp-past, input.exp-bad { border-color: var(--bad-ink, #c62828); }
 input.exp-none { border-color: var(--warn-ink, #b26a00); }
+.delAlert { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; padding: 10px 12px; border-radius: 10px; background: var(--bad-bg); color: var(--bad-ink); border: 1px solid currentColor; line-height: 1.45; }
+.delAlert .ic { flex: none; margin-top: 2px; }
+.delAlert.block { background: var(--warn-bg); color: var(--warn-ink); }
 .expHint { color: var(--warn-ink, #b26a00); }
 </style>

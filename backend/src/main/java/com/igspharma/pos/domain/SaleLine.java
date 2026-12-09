@@ -22,9 +22,12 @@ import java.util.UUID;
 @Entity
 @Table(name = "sale_lines")
 public class SaleLine extends TenantScoped {
-    /** Prélèvement sur un lot (FEFO). */
+    /**
+     * Prélèvement sur un lot (FEFO). {@code outOfStock} : quantité vendue au-delà du stock, portée par le lot
+     * « à régulariser » de l'article.
+     */
     public record Allocation(UUID batchId, String lotNumber, LocalDate expiryDate, int boxes, int units,
-                             int boxesOpened) {
+                             int boxesOpened, boolean outOfStock) {
     }
 
     @Id

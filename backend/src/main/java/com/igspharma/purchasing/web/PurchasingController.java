@@ -265,6 +265,22 @@ public class PurchasingController {
         return purchases.update(id, req);
     }
 
+    @Operation(summary = "Récapitulatif d'un achat avant suppression : lignes, stock avant / après, facture, paiements, blocages")
+    @PreAuthorize("hasAuthority('PERM_purchase:manage')")
+    @GetMapping("/purchases/{id}/deletion-preview")
+    public PurchasingDtos.PurchaseDeletionPreview deletionPreview(@PathVariable UUID id) {
+        return purchases.deletionPreview(id);
+    }
+
+    @Operation(summary = "Supprimer un achat enregistré (droit purchase:delete, titulaire par défaut, ou validation par PIN d'un utilisateur qui l'a) : "
+            + "stock retiré, facture annulée et paiements retirés ; motif obligatoire")
+    @PreAuthorize("hasAuthority('PERM_purchase:manage')")
+    @PostMapping("/purchases/{id}/delete")
+    public PurchasingDtos.PurchaseDeletionPreview deletePurchase(@PathVariable UUID id,
+                                                                 @Valid @RequestBody PurchasingDtos.PurchaseDeleteRequest req) {
+        return purchases.delete(id, req.reason(), req.approvalToken());
+    }
+
     // ------------------------------------------------------ retours fournisseurs
 
     @Operation(summary = "Lots candidats au retour (périmés ou péremption dans N jours)")
