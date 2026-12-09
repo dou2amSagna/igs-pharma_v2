@@ -287,10 +287,12 @@ export const useOffline = defineStore('offline', {
         const stockQty = Math.round((num(l.qty) / ui.perBox) * 1000000) / 1000000;
         return { ProductID: l.productId, ProductName: l.name + (ui.key !== 'box' ? ' (' + ui.name + ')' : ''), Qty: l.qty, StockQty: stockQty, SaleUnit: l.unit || 'box', Price: l.price, ListPrice: num(l.product.SellingPrice), PriceEdited: l.priceEdited ? 'YES' : 'NO', Reimbursable: l.reimbursable ? 'YES' : 'NO', ItemDiscount: num(l.itemDiscount), TaxRate: rate, TaxAmount: roundTo(String(s.PricesIncludeTax ?? 'YES').toUpperCase() !== 'NO' ? gross * rate / (100 + rate) : gross * rate / 100, 2), LineTotal: roundTo(gross, 2), BatchNo: l.product.BatchNo || '', ExpiryDate: l.product.ExpiryDate || '', PrescriptionRequired: l.product.PrescriptionRequired || 'NO' };
       });
+      // comme une facture du serveur : sous-total avant toute remise, remise des lignes et remise globale ensemble
+      const lineDisc = roundTo(items.reduce((a, it) => a + num(it.ItemDiscount), 0), dec);
       const bill = {
         BillID: '', BillNo: '', DateTime: stamp(), OrderType: p.orderType, TableNumber: p.orderType === COUNTER_ORDER_TYPE ? p.tableNumber : '',
         CustomerName: p.customerName || 'Client de passage', Mobile: p.customerMobile || '', Cashier: session.user.username,
-        ItemCount: t.items, Subtotal: t.subtotal, DiscountAmount: t.discount, TaxAmount: t.tax, ServiceCharge: t.serviceCharge, Tip: t.tip, GrandTotal: t.total,
+        ItemCount: t.items, Subtotal: roundTo(t.subtotal + lineDisc, dec), DiscountAmount: roundTo(t.discount + lineDisc, dec), TaxAmount: t.tax, ServiceCharge: t.serviceCharge, Tip: t.tip, GrandTotal: t.total,
         PaidAmount: tendered, ChangeDue: roundTo(tendered - t.patientShare, dec), PaymentMode: modes.length > 1 ? 'Split' : (modes[0] || (t.patientShare <= 0 && ins ? 'Tiers payant' : CASH_MODE)),
         InsurerID: ins ? ins.InsurerID : '', InsurerName: ins ? ins.Name : '', MemberNo: p.memberNo || '', CoverageRate: ins ? num(p.coverageRate) : 0, CoverageRef: p.coverageRef || '',
         InsurerShare: t.insurerShare, PatientShare: t.patientShare, InsurerStatus: t.insurerShare > 0 ? 'Pending' : '',

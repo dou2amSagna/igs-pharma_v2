@@ -13,6 +13,8 @@ export default defineConfig(({ mode }) => {
   const proxy = { target: backend, changeOrigin: true, secure: false, configure: (p) => p.on('proxyReq', (req) => req.removeHeader('origin')) };
   return {
     plugins: [vue(), ...(mode === 'phone' ? [basicSsl()] : [])],
+    // date de construction : affichée au survol du nom d'utilisateur (savoir quelle version tourne sur un poste)
+    define: { __APP_BUILD__: JSON.stringify(new Date().toISOString()) },
     server: {
       port: 5173,
       host: true, // accessible depuis le téléphone sur le même Wi-Fi

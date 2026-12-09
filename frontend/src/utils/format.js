@@ -7,6 +7,13 @@ export const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n :
 export const r2 = (v) => Math.round(num(v) * 100) / 100;
 export const roundTo = (v, d) => { const f = Math.pow(10, d); return Math.round(num(v) * f) / f; };
 export const yes = (v) => String(v).toUpperCase() === 'YES';
+/**
+ * Montant d'une ligne de facture avant remise (Qté × P.U.) : c'est lui qui s'additionne dans le sous-total, la remise
+ * (de la ligne et sa part de la remise globale) vient en déduction en bas. LineTotal est déjà remisé.
+ */
+export const lineGross = (it) => r2(num(it.Qty) * num(it.Price));
+/** Remise portée par une ligne de facture (0 si aucune). */
+export const lineDiscount = (it) => r2(it.ItemDiscount);
 
 /** Format monétaire selon les paramètres (FCFA : 0 décimale, symbole après : "12 500 FCFA"). */
 export function money(v, s = {}) {
