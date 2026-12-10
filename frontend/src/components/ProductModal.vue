@@ -24,6 +24,13 @@
         <select v-model="f.ProductType"><option v-for="o in session.listOpts('Product Type', ['Médicament', 'OTC', 'Complément', 'Matériel', 'Service', 'Autre'])" :key="o">{{ o }}</option></select></div>
       <div class="field"><label>Code produit</label><input v-model="f.ProductCode" type="text" placeholder="généré à partir du nom"></div>
       <div class="field"><label>Code-barres</label><input v-model="f.Barcode" type="text" placeholder="scanner ou saisir"></div>
+      <!-- code de l'article chez chaque grossiste : bons de commande et rapprochement des bons de livraison -->
+      <div class="field full"><label>Codes fournisseurs (CIP des grossistes)</label>
+        <div v-if="supCodes.length" class="supGrid">
+          <div v-for="s in supCodes" :key="s.SupplierID"><small>{{ s.Supplier }}</small>
+            <input v-model="s.Code" type="text" maxlength="60" :placeholder="s.RefCode ? 'référentiel : ' + s.RefCode : 'code chez ce grossiste'"></div>
+        </div>
+        <div class="fHint">{{ supCodes.length ? 'Utilisés sur les bons de commande et pour reconnaître les bons de livraison du grossiste. Case vide : le code du référentiel (en gris) s\'il existe.' : 'Aucun fournisseur actif : ajoutez vos grossistes dans Achats, Fournisseurs.' }}</div></div>
       <div class="field"><label>Laboratoire / fabricant</label><input v-model="f.Brand" type="text"></div>
       <div class="field"><label>Conditionnement</label><input v-model="f.SizeVolume" type="text" placeholder="Boîte de 16 cp / 100 ml"></div>
       <div class="field"><label>Unité de vente</label><ComboBox v-model="f.Unit" :options="session.listOpts('Unit')" /></div>
@@ -96,8 +103,20 @@ const f = reactive({
   OpeningStock: 0, ReorderLevel: p.ReorderLevel ?? 0, PurchaseUnit: p.PurchaseUnit || '', ConversionFactor: p.ConversionFactor || 1,
   BatchNo: p.BatchNo || '', ExpiryDate: p.ExpiryDate || '', PrescriptionRequired: p.PrescriptionRequired === 'YES' ? 'YES' : 'NO',
   DrugList: p.DrugList || '', MaxStock: p.MaxStock || '',
-  RackLocation: p.RackLocation || '', Reimbursable: p.Reimbursable === 'NO' ? 'NO' : 'YES', ImageURL: p.ImageURL || '', Status: p.Status || 'Active', Notes: p.Notes || ''
+  RackLocation: p.RackLocation || '', Reimbursable: p.Reimbursable === 'NO' ? 'NO' : 'YES', ImageURL: p.ImageURL || '', Status: p.Status || 'Active', Notes: p.Notes || '',
+  GlobalProductID: p.GlobalProductID || ''
 });
+/* codes article de chaque grossiste : ceux de la pharmacie, ceux du référentiel en indication */
+const supCodes = ref([]);
+let supLoaded = false;
+async function loadSupCodes(globalProductId = '') {
+  try {
+    const rows = (await api.get('/products/supplier-codes', { productId: p.ProductID || '', globalProductId })).rows;
+    const typed = Object.fromEntries(supCodes.value.map((s) => [s.SupplierID, s.Code]));
+    supCodes.value = rows.map((s) => ({ ...s, Code: typed[s.SupplierID] !== undefined ? typed[s.SupplierID] : s.Code }));
+    supLoaded = true;
+  } catch (e) { supCodes.value = []; }
+}
 /* catalogue de référence commun (console) : remplit la fiche */
 const refQ = ref(''), refRows = ref([]);
 let refT = null;
@@ -106,6 +125,8 @@ function useRef(r) {
   Object.assign(f, { ProductName: r.Dosage && !r.Name.includes(r.Dosage) ? `${r.Name} ${r.Dosage}` : r.Name, ProductCode: f.ProductCode || r.Code, Barcode: f.Barcode || r.Barcode, Category: r.Category || f.Category, Unit: r.Form || f.Unit, DCI: r.Dci || f.DCI, DrugList: r.List || f.DrugList, TaxRate: r.Tva !== null && r.Tva !== undefined ? String(r.Tva) : f.TaxRate });
   if (r.Price) f.SellingPrice = r.Price;
   if (r.List) f.PrescriptionRequired = 'YES';
+  // fiche liée au référentiel : ses codes (grossistes, prix conseillés) restent disponibles pour la pharmacie
+  if (r.GlobalProductID) { f.GlobalProductID = r.GlobalProductID; loadSupCodes(r.GlobalProductID); }
   refRows.value = []; refQ.value = '';
 }
 // DCI déjà connues du catalogue de la pharmacie (même écriture d'une fiche à l'autre : les équivalents s'appuient dessus)
@@ -125,7 +146,7 @@ const packText = computed(() => {
   return t;
 });
 const zones = ref([]);
-onMounted(async () => { try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
+onMounted(async () => { loadSupCodes(); try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
 const preview = computed(() => (pending.value ? pending.value.dataUrl : assetUrl(f.ImageURL)));
 
 async function pickFile(e) {
@@ -150,13 +171,16 @@ async function save() {
     const data = { ...f, ProductID: p.ProductID || '', Packaging: retail.value ? packs.value.filter((l) => String(l.name || '').trim()).map((l) => ({ name: String(l.name).trim(), per: Number(l.per), price: Number(l.price) || 0 })) : [] };
     // le lot et la péremption d'un produit existant viennent de ses lots (réceptions, inventaires)
     if (p.ProductID) { delete data.BatchNo; delete data.ExpiryDate; }
+    delete data.SupplierCodes;
+    if (supLoaded) data.SupplierCodes = supCodes.value.map((s) => ({ SupplierID: s.SupplierID, Code: String(s.Code || '').trim() }));
     const r = await api.post('/modules/products', data);
     if (pending.value) {
       try { await api.post('/products/' + encodeURIComponent(r.id) + '/image', { name: pending.value.name, type: pending.value.type, base64: pending.value.base64 }); }
       catch (e) { ui.toast('Produit enregistré mais l\'envoi de l\'image a échoué : ' + e.message, true); }
     }
     pos.invalidate();
-    ui.toast(`Produit ${r.id} ${r.mode === 'created' ? 'créé' : 'modifié'}.`);
+    if (r.warning) ui.toast(r.warning, true);
+    else ui.toast(`Produit ${r.id} ${r.mode === 'created' ? 'créé' : 'modifié'}.`);
     emit('saved', r);
   });
   busy.value = false;
@@ -168,6 +192,8 @@ async function save() {
 .refList { position: absolute; left: 0; right: 0; z-index: 5; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: 260px; overflow: auto; }
 .refList button { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; cursor: pointer; color: inherit; } .refList button:hover { background: var(--soft); } .refList span { color: var(--muted); font-size: 12px; }
 .packGrid { display: grid; grid-template-columns: 1.3fr 1fr 1.2fr; gap: 8px; }
+.supGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.supGrid small { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .packGrid small { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
 @media (max-width: 640px) { .packGrid { grid-template-columns: 1fr; } }
 .packLine { display: grid; grid-template-columns: 24px 1.4fr 1fr 1.2fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }

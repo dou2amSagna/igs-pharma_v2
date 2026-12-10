@@ -170,7 +170,7 @@ public class DeliveryService {
             l.setFreeQuantity(Math.max(0, p.freeQuantity()));
             l.setLotNumber(p.lot());
             l.setExpiryDate(p.expiry());
-            resolver.match(p.code(), p.label(), s.getGlobalSupplierId()).ifPresent(m -> {
+            resolver.match(p.code(), p.label(), s.getId(), s.getGlobalSupplierId()).ifPresent(m -> {
                 l.setProductId(m.product().getId());
                 l.setMatchMethod(m.method());
             });
@@ -683,7 +683,7 @@ public class DeliveryService {
                 l.setMatchMethod(MatchMethod.MANUAL);
             }
         } else if (l.getProductId() == null && (r.rawCode() != null || r.rawLabel() != null)) {
-            resolver.match(r.rawCode(), r.rawLabel(), s.getGlobalSupplierId()).ifPresent(m -> {
+            resolver.match(r.rawCode(), r.rawLabel(), s.getId(), s.getGlobalSupplierId()).ifPresent(m -> {
                 l.setProductId(m.product().getId());
                 l.setMatchMethod(m.method());
             });
