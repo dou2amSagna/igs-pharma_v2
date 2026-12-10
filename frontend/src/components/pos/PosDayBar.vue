@@ -24,9 +24,9 @@
       </button>
     </template>
 
+    <!-- l'actualisation du catalogue se fait avec le bouton de la barre du haut -->
     <span class="spacer"></span>
     <span class="meta xwideOnly">Catalogue actualisé : <b>{{ pos.refreshedAt ? fmtDate(pos.refreshedAt) : '-' }}</b></span>
-    <button class="btn ghost sm" :title="'Actualiser le catalogue' + (pos.refreshedAt ? ' (actualisé : ' + fmtDate(pos.refreshedAt) + ')' : '')" @click="$emit('refresh')"><AppIcon name="refresh" :size="13" /><span class="xwideOnly">Actualiser</span></button>
 
     <!-- détail : se superpose aux produits sans décaler la page -->
     <section v-if="open && canSee" id="dayPanel" class="dayPanel" role="region" aria-label="Activité du jour">
@@ -114,7 +114,7 @@ import { useOffline } from '../../stores/offline.js';
 import { api } from '../../api.js';
 import { money, fmtNum, fmtDate, todayStr } from '../../utils/format.js';
 
-defineEmits(['open-shift', 'close-shift', 'refresh']);
+defineEmits(['open-shift', 'close-shift']);
 const pos = usePos();
 const session = useSession();
 const off = useOffline();

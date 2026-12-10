@@ -16,7 +16,6 @@
     <button :class="{ on: tab === 'transfers' }" @click="tab = 'transfers'">Historique des transferts</button>
     <button :class="{ on: tab === 'gaps' }" @click="tab = 'gaps'">Écarts de stock<span v-if="sum && sum.openGaps" class="pill bad" style="margin-left:6px">{{ sum.openGaps }}</span></button>
     <button :class="{ on: tab === 'moves' }" @click="tab = 'moves'; loadMoves()">Mouvements</button>
-    <button :class="{ on: tab === 'paudit' }" @click="tab = 'paudit'">Audit d'un produit</button>
     <button :class="{ on: tab === 'oos' }" @click="tab = 'oos'; loadOos()">Ventes hors stock<span v-if="oos && oos.length" class="pill warn" style="margin-left:6px">{{ oos.length }}</span></button>
   </div>
 
@@ -24,17 +23,44 @@
     <div class="sumChips">
       <div v-for="(n, k) in counts" :key="k" class="sumChip" style="cursor:pointer" @click="fStatus = fStatus === k ? '' : k">{{ k }}<b :style="{ color: k === 'Rupture' ? 'var(--danger)' : k === 'Stock bas' ? 'var(--warnc)' : 'var(--ink)' }">{{ n }}</b></div>
     </div>
-    <div class="rowFlex" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
-      <select v-model="fStatus" style="width:auto"><option value="">Tous les statuts</option><option v-for="k in Object.keys(counts)" :key="k">{{ k }}</option></select>
-      <select v-model="fZone" style="width:auto"><option value="">Tous les rayons</option><option v-for="z in zoneNames" :key="z">{{ z }}</option></select>
-      <select v-model="fExp" style="width:auto"><option value="">Toute péremption</option><option value="exp">Périmés</option><option value="30">Sous 1 mois</option><option value="90">Sous 3 mois</option><option value="gt90">Plus de 3 mois</option><option value="none">Sans date</option></select>
-      <select v-model="fCat" style="width:auto"><option value="">Toutes les catégories</option><option v-for="c in catNames" :key="c">{{ c }}</option></select>
+    <!-- filtres : panneau latéral par groupes (type, péremption, stock, rayon, fournisseur, TVA, prix) -->
+    <div class="fltBar">
+      <button type="button" class="btn secondary" :aria-expanded="fOpen ? 'true' : 'false'" @click="fOpen = true"><AppIcon name="filter" :size="15" />Filtres<span v-if="activeTags.length" class="pill bad" style="margin-left:4px">{{ activeTags.length }}</span></button>
+      <span class="fltCount"><b>{{ stockRows.length }}</b> / {{ tracked0.length }} produit(s)</span>
+      <span v-for="a in activeTags" :key="a.k" class="fltTag">{{ a.l }}<button type="button" :aria-label="'Retirer le filtre ' + a.l" @click="a.clear()">✕</button></span>
+      <button v-if="activeTags.length" type="button" class="qReset" @click="resetQuick">⊗ Réinitialiser les filtres</button>
     </div>
-    <!-- filtres rapides (cumulables) -->
-    <div class="qChips">
-      <button v-for="q in QUICK" :key="q.k" type="button" class="qChip" :class="{ on: quick[q.k] }" :title="q.t || q.l" @click="quick[q.k] = !quick[q.k]">{{ q.l }} <small>{{ quickCount[q.k] }}</small></button>
-      <button v-if="Object.values(quick).some(Boolean) || fStatus || fZone || fExp || fCat" type="button" class="qReset" @click="resetQuick">⊗ Réinitialiser</button>
-    </div>
+    <Teleport to="body">
+      <div v-if="fOpen" class="fBack" @mousedown.self="fOpen = false">
+        <aside class="fDrawer" role="dialog" aria-modal="true" aria-label="Filtres des produits">
+          <header class="fHead"><h3><AppIcon name="filter" :size="17" />Filtres</h3><button type="button" class="qReset" @click="resetQuick">Réinitialiser les filtres</button><button type="button" class="fX" aria-label="Fermer" @click="fOpen = false">✕</button></header>
+          <div class="fBody">
+            <section v-for="g in GROUPS" :key="g.t" class="fGrp">
+              <h4>{{ g.t }}</h4>
+              <label v-for="q in g.items" :key="q.k" class="fTog" :title="q.t || q.l"><span>{{ q.l }}</span><small>{{ quickCount[q.k] }}</small><input v-model="quick[q.k]" type="checkbox" class="fSw"></label>
+              <template v-if="g.t === 'Stock'">
+                <div class="fRange"><span>Quantité en stock</span><input v-model.number="fMin" type="number" step="any" placeholder="Min" aria-label="Quantité minimale"><input v-model.number="fMax" type="number" step="any" placeholder="Max" aria-label="Quantité maximale"></div>
+              </template>
+              <template v-if="g.t === 'Code géographique'">
+                <select v-model="fZone" aria-label="Rayon"><option value="">Tous les rayons</option><option v-for="z in zoneNames" :key="z">{{ z }}</option></select>
+                <select v-model="fCat" aria-label="Catégorie"><option value="">Toutes les catégories</option><option v-for="c in catNames" :key="c">{{ c }}</option></select>
+              </template>
+              <template v-if="g.t === 'Prix'">
+                <div class="fRange"><span>Seuil du prix de cession</span><input v-model.number="cessMin" type="number" min="0" step="any" aria-label="Seuil du prix de cession"></div>
+              </template>
+            </section>
+            <section class="fGrp"><h4>Fournisseur par défaut</h4>
+              <select v-model="fSupp" aria-label="Fournisseur par défaut"><option value="">Tous les fournisseurs</option><option value="-">Sans fournisseur (jamais livré)</option><option v-for="x in supplierNames" :key="x">{{ x }}</option></select>
+              <small class="fHint" style="margin:0">Fournisseur du dernier BL validé de l'article.</small>
+            </section>
+            <section class="fGrp"><h4>TVA</h4>
+              <select v-model="fTva" aria-label="TVA"><option value="">Tous les taux</option><option v-for="x in tvaRates" :key="x" :value="x === '' ? 'def' : String(x)">{{ x === '' ? 'Taux par défaut' : x + ' %' }}</option></select>
+            </section>
+          </div>
+          <footer class="fFoot"><button type="button" class="btn ghost" @click="resetQuick">Réinitialiser</button><button type="button" class="btn primary" @click="fOpen = false">Voir {{ stockRows.length }} produit(s)</button></footer>
+        </aside>
+      </div>
+    </Teleport>
     <DataTable :rows="stockRows" :columns="stockCols" export-name="Stock" empty-icon="box" row-key="ProductID">
       <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.DrugList" class="pill bad" style="margin-left:5px">Liste {{ row.DrugList }}</span></template>
       <template #cell-CurrentStock="{ row }"><span class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'" :title="qtyTxt(row, row.CurrentStock)">{{ qtyTxt(row, row.CurrentStock) }}</span><div v-if="packLevels(row).length" class="subTxt">boîte de {{ packLevels(row).map((l) => l.per + ' ' + l.name).join(' de ') }}</div></template>
@@ -47,6 +73,7 @@
       <template #cell-Lots="{ row }"><div v-for="(l, i) in row.Lots || []" :key="l.LotNo + l.ExpiryDate" class="lotLine"><b v-if="i === 0" title="Sort en premier">▶</b> <span :style="{ color: expColor(l.ExpiryDate) }">{{ l.ExpiryDate ? fmtDate(l.ExpiryDate) : 'sans date' }}</span> · reste <b>{{ qtyTxt(row, l.Qty) }}</b></div><span v-if="!(row.Lots || []).length" style="color:var(--muted)">-</span></template>
       <template #cell-ExpiryDate="{ row }"><span :style="{ color: expColor(row.ExpiryDate) }">{{ row.ExpiryDate ? fmtDate(row.ExpiryDate) : '-' }}</span></template>
       <template #actions="{ row }">
+        <button class="rowBtn" title="Audit du produit" @click="$router.push({ path: '/product-audit', query: { product: row.ProductID } })"><AppIcon name="eye" :size="14" /></button>
         <button class="rowBtn" title="Lots et mouvements" @click="openLots(row)"><AppIcon name="layers" :size="14" /></button>
         <button v-if="session.canWrite('inventory')" class="rowBtn" title="Mouvement" @click="openAdjust(row)"><AppIcon name="updown" :size="14" /></button>
       </template>
@@ -57,7 +84,6 @@
   <ShelfReserveTab v-if="tab === 'reserve'" where="reserve" @changed="loadSummary" />
   <TransfersTab v-if="tab === 'transfers'" />
   <StockGapsTab v-if="tab === 'gaps'" @changed="loadSummary(); load(true)" />
-  <ProductAuditTab v-if="tab === 'paudit'" />
 
   <template v-if="tab === 'moves'">
     <div v-if="!rows" class="skel" style="height:380px"></div>
@@ -135,13 +161,14 @@ import ReserveModal from '../components/pos/ReserveModal.vue';
 import ShelfReserveTab from '../components/stock/ShelfReserveTab.vue';
 import TransfersTab from '../components/stock/TransfersTab.vue';
 import StockGapsTab from '../components/stock/StockGapsTab.vue';
-import ProductAuditTab from '../components/stock/ProductAuditTab.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api, java } from '../api.js';
 import { num, fmtNum, fmtDate, statusLabel, money, daysUntil, yes } from '../utils/format.js';
 import { packLevels, describeStock } from '../utils/packaging.js';
+import { fold } from '../utils/search.js';
+import { useRoute } from 'vue-router';
 /** Quantité en boîtes, ou « 5 boîtes + 2 plaquettes » pour un produit vendu au détail. */
 const qtyTxt = (p, v) => (packLevels(p).length ? describeStock(p, v) : fmtNum(v));
 
@@ -168,22 +195,63 @@ const perms = computed(() => (session.permissions && session.permissions.javaPer
 const canMoveReserve = computed(() => session.isAdmin || ['stock:adjust', 'stock:decondition', 'inventory:count'].some((k) => perms.value.includes(k)));
 const restockOf = (p) => num(p.Reserve) > 0 && num(p.ShelfStock) <= num(p.ShelfMin);
 const expDays = (p) => (p.Lots || []).map((l) => daysUntil(l.ExpiryDate)).filter((d) => d !== null);
-const QUICK = [
-  { k: 'reassort', l: 'À réassortir', t: 'Rayon sous son minimum et réserve disponible', f: restockOf },
-  { k: 'inRes', l: 'Avec stock en réserve', f: (p) => num(p.Reserve) > 0 },
-  { k: 'noRes', l: 'Rien en réserve', f: (p) => !(num(p.Reserve) > 0) },
-  { k: 'alert', l: 'Alerte de stock', f: (p) => num(p.CurrentStock) <= num(p.ReorderLevel) },
-  { k: 'zero', l: 'Stock zéro ou négatif', f: (p) => num(p.CurrentStock) <= 0 },
-  { k: 'inStock', l: 'En stock', f: (p) => num(p.CurrentStock) > 0 },
-  { k: 'exp1', l: 'Périment sous 1 mois', f: (p) => expDays(p).some((d) => d >= 0 && d <= 30) },
-  { k: 'noCess', l: 'Sans prix de cession', f: (p) => !(num(p.PurchasePrice) > 0) },
-  { k: 'noGeo', l: 'Sans rayon (code géo)', f: (p) => !String(p.RackLocation || '').trim() },
-  { k: 'ctrl', l: 'Médicaments contrôlés', f: (p) => !!p.DrugList },
-  { k: 'decond', l: 'Avec déconditionnement', f: (p) => packLevels(p).length > 0 },
-  { k: 'rx', l: 'Sur ordonnance', f: (p) => yes(p.PrescriptionRequired) }
+const fOpen = ref(false);
+const fMin = ref('');
+const fMax = ref('');
+const fSupp = ref('');
+const fTva = ref('');
+const cessMin = ref(5000);
+const extraF = ref({ dormant: new Set(), lastSupplier: {} });
+const nameKey = (p) => fold(p.ProductName).replace(/\s+/g, ' ').trim();
+const dupKeys = computed(() => { const c = {}; pos.products.forEach((p) => { const k = nameKey(p); c[k] = (c[k] || 0) + 1; }); return c; });
+// groupes du panneau de filtres ; « Péremption » : un des choix suffit, les autres filtres se cumulent
+const GROUPS = [
+  { t: 'Type', items: [
+    { k: 'archived', l: 'Produits archivés', t: 'Fiches désactivées (cachées par défaut)', f: (p) => p.Archived },
+    { k: 'private', l: 'Produits privés', t: 'Créés par la pharmacie (hors référentiel)', f: (p) => !p.GlobalProductID },
+    { k: 'ref', l: 'Produits du référentiel', f: (p) => !!p.GlobalProductID },
+    { k: 'decond', l: 'Avec déconditionnement', f: (p) => packLevels(p).length > 0 },
+    { k: 'ctrl', l: 'Médicaments contrôlés', t: 'Listes I, II et stupéfiants', f: (p) => !!p.DrugList },
+    { k: 'rx', l: 'Sur ordonnance', f: (p) => yes(p.PrescriptionRequired) }
+  ] },
+  { t: 'Péremption', or: true, items: [
+    { k: 'exp', l: 'Périmés', f: (p) => expDays(p).some((d) => d < 0) },
+    { k: 'exp1', l: 'Périment dans 1 mois', f: (p) => expDays(p).some((d) => d >= 0 && d <= 30) },
+    { k: 'exp3', l: 'Périment dans 3 mois', f: (p) => expDays(p).some((d) => d >= 0 && d <= 90) },
+    { k: 'gt3', l: 'Périme dans plus de 3 mois', f: (p) => expDays(p).length > 0 && expDays(p).every((d) => d > 90) },
+    { k: 'withDate', l: 'Avec date de péremption', f: (p) => expDays(p).length > 0 },
+    { k: 'noDate', l: 'Sans date de péremption', f: (p) => num(p.CurrentStock) > 0 && !expDays(p).length }
+  ] },
+  { t: 'Stock', items: [
+    { k: 'dormant', l: 'Produits dormants', t: 'En stock, aucune vente depuis 90 jours', f: (p) => extraF.value.dormant.has(p.ProductID) },
+    { k: 'dup', l: 'Produits en doublons', t: 'Même nom sur plusieurs fiches', f: (p) => dupKeys.value[nameKey(p)] > 1 },
+    { k: 'alert', l: 'Avec une alerte de stock', f: (p) => num(p.ReorderLevel) > 0 && num(p.CurrentStock) <= num(p.ReorderLevel) },
+    { k: 'zero', l: 'Stock zéro ou négatif', f: (p) => num(p.CurrentStock) <= 0 },
+    { k: 'reassort', l: 'À réassortir', t: 'Rayon sous son minimum et réserve disponible', f: restockOf },
+    { k: 'inRes', l: 'Avec stock en réserve', f: (p) => num(p.Reserve) > 0 },
+    { k: 'noRes', l: 'Rien en réserve', f: (p) => !(num(p.Reserve) > 0) },
+    { k: 'inStock', l: 'Produits en stock', f: (p) => num(p.CurrentStock) > 0 }
+  ] },
+  { t: 'Code géographique', items: [
+    { k: 'noGeo', l: 'Produits sans code géo', t: 'Sans rayon', f: (p) => !String(p.RackLocation || '').trim() }
+  ] },
+  { t: 'Prix', items: [
+    { k: 'cessGe', l: 'Prix de cession ≥ seuil', f: (p) => num(p.PurchasePrice) >= num(cessMin.value) },
+    { k: 'noCess', l: 'Sans prix de cession', f: (p) => !(num(p.PurchasePrice) > 0) }
+  ] }
 ];
+const QUICK = GROUPS.flatMap((g) => g.items.map((q) => ({ ...q, or: !!g.or })));
 const quick = reactive(Object.fromEntries(QUICK.map((q) => [q.k, false])));
-function resetQuick() { Object.keys(quick).forEach((k) => { quick[k] = false; }); fStatus.value = ''; fZone.value = ''; fExp.value = ''; fCat.value = ''; }
+const supplierNames = computed(() => [...new Set(Object.values(extraF.value.lastSupplier))].sort());
+const tvaRates = computed(() => [...new Set(pos.products.map((p) => (p.TaxRate === null || p.TaxRate === undefined ? '' : p.TaxRate)))].sort((a, b) => num(a) - num(b)));
+const route = useRoute();
+function resetQuick() { Object.keys(quick).forEach((k) => { quick[k] = false; }); fStatus.value = ''; fZone.value = ''; fExp.value = ''; fCat.value = ''; fMin.value = ''; fMax.value = ''; fSupp.value = ''; fTva.value = ''; }
+async function loadFilters() {
+  try {
+    const r = await java.get('/stock/filters', { dormantDays: 90 });
+    extraF.value = { dormant: new Set(r.dormant || []), lastSupplier: r.lastSupplier || {} };
+  } catch (e) { /* filtres serveur indisponibles : les autres restent utilisables */ }
+}
 const catNames = computed(() => [...new Set(pos.products.map((p) => p.Category).filter(Boolean))].sort());
 const cols = [
   { key: 'LedgerID', label: 'N°' }, { key: 'DateTime', label: 'Date / heure', format: fmtDate }, { key: 'ProductName', label: 'Produit' },
@@ -207,7 +275,7 @@ const statusOf = (p) => {
   return 'Normal';
 };
 // articles reçus d'abord (rupture, stock bas, normal…), les « jamais reçus » du catalogue de base ensuite
-const tracked0 = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ ...p, ShelfStock: p.ShelfStock ?? p.CurrentStock, Reserve: num(p.Reserve), Status: statusOf(p) }))
+const tracked0 = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ ...p, ShelfStock: p.ShelfStock ?? p.CurrentStock, Reserve: num(p.Reserve), Status: statusOf(p), Archived: p.Status === 'Inactive' }))
   .sort((a, b) => (a.Status === 'Jamais reçu') - (b.Status === 'Jamais reçu')));
 const counts = computed(() => { const c = { Normal: 0, 'Stock bas': 0, Rupture: 0, Surstock: 0, 'Jamais reçu': 0 }; tracked0.value.forEach((p) => { c[p.Status]++; }); return c; });
 const zoneNames = computed(() => [...new Set(pos.products.map((p) => p.RackLocation).filter(Boolean))].sort());
@@ -220,10 +288,29 @@ function expOk(p) {
   if (fExp.value === 'gt90') return d > 90;
   return d >= 0 && d <= Number(fExp.value);
 }
-const activeQuick = computed(() => QUICK.filter((q) => quick[q.k]));
+const activeQuick = computed(() => QUICK.filter((q) => quick[q.k] && q.k !== 'archived'));
 const quickCount = computed(() => Object.fromEntries(QUICK.map((q) => [q.k, tracked0.value.filter(q.f).length])));
-const stockRows = computed(() => tracked0.value.filter((p) => (!fStatus.value || p.Status === fStatus.value) && (!fZone.value || p.RackLocation === fZone.value)
-  && (!fCat.value || p.Category === fCat.value) && expOk(p) && activeQuick.value.every((q) => q.f(p))));
+const activeTags = computed(() => {
+  const out = QUICK.filter((q) => quick[q.k]).map((q) => ({ k: q.k, l: q.k === 'cessGe' ? 'Prix de cession ≥ ' + m(cessMin.value) : q.l, clear: () => { quick[q.k] = false; } }));
+  if (fStatus.value) out.push({ k: 'st', l: fStatus.value, clear: () => { fStatus.value = ''; } });
+  if (fZone.value) out.push({ k: 'z', l: 'Rayon ' + fZone.value, clear: () => { fZone.value = ''; } });
+  if (fCat.value) out.push({ k: 'c', l: fCat.value, clear: () => { fCat.value = ''; } });
+  if (fMin.value !== '' || fMax.value !== '') out.push({ k: 'q', l: 'Stock ' + (fMin.value !== '' ? '≥ ' + fMin.value : '') + (fMin.value !== '' && fMax.value !== '' ? ' et ' : '') + (fMax.value !== '' ? '≤ ' + fMax.value : ''), clear: () => { fMin.value = ''; fMax.value = ''; } });
+  if (fSupp.value) out.push({ k: 's', l: fSupp.value === '-' ? 'Sans fournisseur' : fSupp.value, clear: () => { fSupp.value = ''; } });
+  if (fTva.value !== '') out.push({ k: 't', l: 'TVA ' + (fTva.value === 'def' ? 'par défaut' : fTva.value + ' %'), clear: () => { fTva.value = ''; } });
+  return out;
+});
+const stockRows = computed(() => {
+  const ands = activeQuick.value.filter((q) => !q.or);
+  const ors = activeQuick.value.filter((q) => q.or);
+  const sup = extraF.value.lastSupplier;
+  return tracked0.value.filter((p) => (quick.archived ? p.Archived : !p.Archived)
+    && (!fStatus.value || p.Status === fStatus.value) && (!fZone.value || p.RackLocation === fZone.value)
+    && (!fCat.value || p.Category === fCat.value) && expOk(p) && ands.every((q) => q.f(p)) && (!ors.length || ors.some((q) => q.f(p)))
+    && (fMin.value === '' || num(p.CurrentStock) >= num(fMin.value)) && (fMax.value === '' || num(p.CurrentStock) <= num(fMax.value))
+    && (!fSupp.value || (fSupp.value === '-' ? !sup[p.ProductID] : sup[p.ProductID] === fSupp.value))
+    && (fTva.value === '' || (fTva.value === 'def' ? p.TaxRate === null || p.TaxRate === undefined || p.TaxRate === '' : String(p.TaxRate) === fTva.value)));
+});
 const tracked = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ label: `${p.ProductName} (${fmtNum(p.CurrentStock)} ${p.Unit || ''})`, row: p })));
 const expColor = (d) => { const n = daysUntil(d); return n === null ? '' : n < 0 ? 'var(--danger)' : n <= 90 ? 'var(--warnc)' : ''; };
 
@@ -264,13 +351,43 @@ async function toggleBlock(l) {
   pos.invalidate();
 }
 async function recall(l) { const r = await ui.run('Recherche...', () => api.get('/lots/' + encodeURIComponent(l.LotID) + '/customers')); if (r) { recallRows.value = r.rows; recallLot.value = l.LotNo; } }
-onMounted(() => load());
+onMounted(() => {
+  load();
+  loadFilters();
+  // lien de la cloche : filtre déjà posé (périmés, stock bas, péremption sous 90 jours)
+  const pre = { expired: 'exp', alert: 'alert', exp90: 'exp3', dormant: 'dormant', restock: 'reassort' }[route.query.f];
+  if (pre) quick[pre] = true;
+  if (route.query.tab) tab.value = String(route.query.tab);
+});
 </script>
 
 <style scoped>
 .lotLine { font-size: 12px; white-space: nowrap; }
 .subTxt { display: block; font-size: 11px; color: var(--muted); font-weight: 500; }
 .qChips { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px; }
+.fltBar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.fltCount { color: var(--muted); font-size: 13px; }
+.fltCount b { color: var(--ink); }
+.fltTag { display: inline-flex; align-items: center; gap: 4px; background: var(--brand); color: #fff; border-radius: 99px; padding: 3px 5px 3px 11px; font-size: 12px; font-weight: 700; }
+.fltTag button { border: none; background: rgba(255, 255, 255, .25); color: #fff; width: 18px; height: 18px; border-radius: 50%; font-size: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.fBack { position: fixed; inset: 0; background: rgba(15, 23, 42, .35); z-index: 80; display: flex; justify-content: flex-end; }
+.fDrawer { width: min(420px, 100vw); height: 100%; background: var(--card); color: var(--ink); display: flex; flex-direction: column; box-shadow: -10px 0 30px rgba(0, 0, 0, .2); }
+.fHead { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.fHead h3 { margin: 0; flex: 1; display: flex; gap: 8px; align-items: center; font-size: 17px; }
+.fX { border: none; background: none; font-size: 16px; cursor: pointer; color: var(--muted); }
+.fBody { flex: 1; overflow: auto; padding: 6px 16px 16px; }
+.fGrp { border-bottom: 1px solid var(--line); padding: 10px 0; display: grid; gap: 6px; }
+.fGrp h4 { margin: 2px 0 2px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.fTog { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 3px 0; font-size: 13.5px; font-weight: 600; }
+.fTog span { flex: 1; }
+.fTog small { color: var(--muted); font-weight: 700; min-width: 28px; text-align: right; }
+.fSw { appearance: none; width: 36px; height: 20px; border-radius: 99px; background: var(--line2); position: relative; cursor: pointer; transition: .15s; flex: none; margin: 0; }
+.fSw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: .15s; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
+.fSw:checked { background: var(--brand); }
+.fSw:checked::after { left: 18px; }
+.fRange { display: grid; grid-template-columns: 1fr 90px 90px; gap: 6px; align-items: center; font-size: 13px; font-weight: 600; }
+.fRange input:only-of-type { grid-column: span 2; }
+.fFoot { display: flex; gap: 8px; justify-content: space-between; padding: 12px 16px; border-top: 1px solid var(--line); }
 .qChip { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .qChip small { color: var(--muted); font-weight: 700; margin-left: 2px; }
 .qChip.on { background: var(--brand); border-color: var(--brand); color: #fff; }

@@ -42,6 +42,7 @@ public class CatalogController {
     private final ReferenceCatalogService reference;
     private final ProductMergeService merges;
     private final CatalogCleanupService cleanup;
+    private final ProductSupplierCodeService supplierCodes;
 
     // -------------------------------------------------------------- articles
 
@@ -85,6 +86,22 @@ public class CatalogController {
     @ResponseStatus(HttpStatus.CREATED)
     public CatalogDtos.ProductResponse create(@Valid @RequestBody CatalogDtos.ProductRequest req) {
         return catalog.create(req);
+    }
+
+    @Operation(summary = "Codes article de chaque grossiste (« CIP fournisseur ») : code de la pharmacie et code du référentiel")
+    @PreAuthorize("hasAuthority('PERM_catalog:read')")
+    @GetMapping("/supplier-codes")
+    public List<ProductSupplierCodeService.SupplierCodeRow> supplierCodes(@RequestParam(required = false) UUID productId,
+                                                                         @RequestParam(required = false) UUID globalProductId) {
+        return supplierCodes.list(productId, globalProductId);
+    }
+
+    @Operation(summary = "Enregistrer les codes grossistes d'un article (code vide : supprimé)")
+    @PreAuthorize("hasAuthority('PERM_catalog:write')")
+    @PutMapping("/products/{id}/supplier-codes")
+    public List<ProductSupplierCodeService.SupplierCodeRow> saveSupplierCodes(
+            @PathVariable UUID id, @Valid @RequestBody ProductSupplierCodeService.SupplierCodesRequest req) {
+        return supplierCodes.save(id, req.codes());
     }
 
     @Operation(summary = "Modifier un article (la modification des prix exige le droit price:write)")

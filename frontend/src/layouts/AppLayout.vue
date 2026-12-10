@@ -12,16 +12,15 @@
       </div>
       <div class="tbSpacer"></div>
       <div class="tbIcons">
-        <button v-if="!off.online" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
-        <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
-        <div v-if="hrBell.length" class="bellWrap"><button class="tbBtn bell" title="Alertes : personnel, documents officiels" @click="bellOpen = !bellOpen"><AppIcon name="alert" /><span class="bellN">{{ hrBell.length }}</span></button>
-          <div v-if="bellOpen" class="bellMenu"><div class="bellHead">Personnel (Espace RH) et documents</div><a v-for="(b, i) in hrBell" :key="i" href="#" @click.prevent="bellOpen = false; $router.push(b.to)">{{ b.label }}</a></div></div>
-        <NotifBell />
-        <button v-if="session.has('messages') && off.online" class="tbBtn bell" :title="chat.unread ? chat.unread + ' message(s) non lu(s)' : 'Messagerie de l\'équipe'" @click="$router.push('/messages')"><AppIcon name="mail" /><span v-if="chat.unread" class="bellN">{{ chat.unread }}</span></button>
+        <!-- ordre : session de caisse, notifications de l'application, messages / appels, tiroir-caisse -->
         <button v-if="session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
           <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
         </button>
-        <button v-if="session.has('pos')" class="tbBtn tbHideSm" title="Caisse (F2)" @click="$router.push('/pos')"><AppIcon name="pos" /></button>
+        <button v-if="!off.online" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
+        <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
+        <NotifBell />
+        <TeamPanel v-if="session.has('messages') && off.online" />
+        <CashDrawerButton v-if="session.has('pos') && session.permissions.canCash !== false" />
         <button v-if="session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
         <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
         <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
@@ -109,7 +108,7 @@
     </aside></transition>
 
     <!-- aide et support : bulle toujours accessible (chat d'assistance, WhatsApp, mode d'emploi) -->
-    <div v-if="session.has('help') && route.path !== '/support'" class="helpFab" :class="{ open: helpOpen }">
+    <div v-if="session.has('help') && route.path !== '/support'" class="helpFab" :class="{ open: helpOpen, onPos: route.path === '/pos' }">
       <div v-if="helpOpen" class="helpPanel">
         <div class="hpHead"><b>Besoin d'aide ?</b><small>{{ supportInfo.name || 'Assistance IGS Pharma' }}{{ supportInfo.hours ? ' · ' + supportInfo.hours : '' }}</small></div>
         <button class="hpItem" @click="helpOpen = false; setAi(true)"><AppIcon name="sparkle" :size="18" /><span><b>Assistant IA</b><small>Réponse immédiate à vos questions</small></span></button>
@@ -149,6 +148,8 @@ import { useScanner } from '../stores/scanner.js';
 import { useOffline } from '../stores/offline.js';
 import JournalModal from '../components/JournalModal.vue';
 import NotifBell from '../components/NotifBell.vue';
+import TeamPanel from '../components/chat/TeamPanel.vue';
+import CashDrawerButton from '../components/pos/CashDrawerButton.vue';
 import CallOverlay from '../components/chat/CallOverlay.vue';
 import { useChat } from '../stores/chat.js';
 import AssistantChat from '../components/AssistantChat.vue';
@@ -314,12 +315,6 @@ const onKey = (e) => {
   if (e.key === 'F2' && session.has('pos')) { e.preventDefault(); router.push('/pos'); }
 };
 onBeforeUnmount(() => clearInterval(tickTimer));
-const hrBell = ref([]);
-const bellOpen = ref(false);
-let bellT = null;
-async function loadBell() { if (!session.has('hrspace')) return; try { hrBell.value = (await api.get('/hr/alerts')).rows; } catch (e) { hrBell.value = []; } }
-onMounted(() => { loadBell(); bellT = setInterval(loadBell, 120000); });
-onBeforeUnmount(() => clearInterval(bellT));
 /* rappel des gardes : N jours avant (réglage DutyAlertDays, 2 par défaut), masquable pour la journée */
 const dutyAlert = ref(null);
 const dutyKey = (x) => 'duty-hide-' + x.DutyID + '-' + new Date().toISOString().slice(0, 10);
@@ -391,6 +386,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 .aiSlide-enter-from, .aiSlide-leave-to { transform: translateX(100%); }
 
 .helpFab { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+/* caisse : la bulle d'aide passe à gauche pour ne pas couvrir le bouton Valider */
+.helpFab.onPos { right: auto; left: 10px; bottom: 8px; align-items: flex-start; }
+.helpFab.onPos .fabBtn { width: 38px; height: 38px; }
 .fabBtn { width: 54px; height: 54px; border-radius: 50%; border: none; cursor: pointer; color: #14262E; background: linear-gradient(135deg, #8EBD9D, #FAD564); box-shadow: 0 6px 18px rgba(0,0,0,.22); display: flex; align-items: center; justify-content: center; position: relative; transition: transform .18s; }
 .fabBtn:hover { transform: scale(1.06); }
 .fabBadge { position: absolute; top: -3px; right: -3px; background: #25D366; color: #fff; font-size: 11px; font-weight: 800; border-radius: 99px; padding: 2px 6px; border: 2px solid var(--card); }
@@ -424,10 +422,5 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 .offPill { background: #FAD564 !important; color: #3d2f00 !important; border-color: #FAD564 !important; }
 .offPill .dot { background: #B0573C !important; box-shadow: none !important; }
 .bell { position: relative; }
-.bellWrap { position: relative; }
-.bellMenu { position: absolute; right: 0; top: 44px; z-index: 40; width: 300px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 30px rgba(0, 0, 0, .15); padding: 6px; }
-.bellHead { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; padding: 6px 8px; }
-.bellMenu a { display: block; padding: 8px; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 13px; }
-.bellMenu a:hover { background: var(--softer); }
 .bellN { position: absolute; top: 2px; right: 2px; background: var(--danger); color: #fff; font-size: 9.5px; font-weight: 800; min-width: 16px; height: 16px; border-radius: 99px; display: flex; align-items: center; justify-content: center; }
 </style>

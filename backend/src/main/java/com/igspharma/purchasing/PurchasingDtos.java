@@ -118,6 +118,15 @@ public final class PurchasingDtos {
      * complétion, hors stock ; les autres entrent en stock.
      */
     /**
+     * Correction d'une ligne d'un BL déjà enregistré (erreur de quantité, d'article ou de code) : champs absents
+     * inchangés ; le motif est obligatoire (journal et alerte au titulaire).
+     */
+    public record CorrectLineRequest(@Min(0) Integer quantity, @Min(0) Integer freeQuantity, UUID productId,
+                                     @Size(max = 60) String code, @Size(max = 250) String label,
+                                     @NotBlank @Size(max = 300) String reason) {
+    }
+
+    /**
      * storeMode : rangement des boîtes reçues — shelf (tout au rayon, défaut), reserve (tout en réserve),
      * fill (compléter le rayon jusqu'à son minimum x 2, le reste en réserve).
      */

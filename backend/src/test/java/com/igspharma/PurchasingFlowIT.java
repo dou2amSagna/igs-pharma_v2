@@ -60,6 +60,7 @@ class PurchasingFlowIT extends IntegrationTest {
     @Autowired PdfService pdf;
     @Autowired PurchaseEntryService purchases;
     @Autowired PayablesService payables;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private Tenant demo;
 
@@ -241,6 +242,45 @@ class PurchasingFlowIT extends IntegrationTest {
         asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-DBL-3", null,
                 List.of(entryLine(pid, exp)), null)));
         assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(1);
+    }
+
+    /** BL enregistré corrigé : quantité (stock suit), mauvais article (boîtes transférées), code ; titulaire prévenu. */
+    @Test
+    void recordedDeliveryLineIsCorrectedWithStockMovedAndOwnerAlerted() {
+        var sup = laborex();
+        UUID pid = product("ACHAT Correction BL", null, 0, 0);
+        UUID right = product("ACHAT Bon article", null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+        var d = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-CORR-1", null,
+                List.of(entryLine(pid, exp)), null)));
+        UUID lineId = d.lines().getFirst().id();
+        long alertsBefore = asDemo(() -> jdbc.queryForObject(
+                "select count(*) from notifications where message_type = 'DELIVERY_CORRECTED'", Long.class));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(4);
+
+        // Quantité : 4 -> 6, le stock suit
+        var q = asDemo(() -> deliveries.correctLine(d.id(), lineId,
+                new PurchasingDtos.CorrectLineRequest(6, null, null, null, null, "Quantité mal saisie")));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(6);
+        assertThat(q.totalHt()).isEqualTo(6 * 1000);
+
+        // Mauvais article : les 6 boîtes passent sur le bon, le code fournisseur est corrigé
+        var p = asDemo(() -> deliveries.correctLine(d.id(), lineId,
+                new PurchasingDtos.CorrectLineRequest(null, null, right, "LBX-CORR-77", null, "Mauvais article choisi")));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isZero();
+        assertThat(asDemo(() -> stock.productStock(right)).boxes()).isEqualTo(6);
+        assertThat(p.lines().getFirst().productId()).isEqualTo(right);
+        assertThat(p.lines().getFirst().rawCode()).isEqualTo("LBX-CORR-77");
+
+        // Rien à changer : refusé
+        assertThatThrownBy(() -> asDemo(() -> deliveries.correctLine(d.id(), lineId,
+                new PurchasingDtos.CorrectLineRequest(6, null, right, "LBX-CORR-77", null, "Rien"))))
+                .extracting("code").isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from audit_log where action = 'DELIVERY_LINE_CORRECTED' and entity_id = ?",
+                Long.class, d.id().toString()))).isEqualTo(2);
+        assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from notifications where message_type = 'DELIVERY_CORRECTED'",
+                Long.class))).isGreaterThan(alertsBefore);
     }
 
     private static PurchasingDtos.DeliveryLineRequest entryLine(UUID pid, LocalDate expiry) {

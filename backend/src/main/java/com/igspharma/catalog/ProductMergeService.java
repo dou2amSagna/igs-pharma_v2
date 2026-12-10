@@ -50,9 +50,10 @@ public class ProductMergeService {
 
     /**
      * Tables à une ligne par article (product_id = clé primaire) : les lignes des doublons sont cumulées sur l'article
-     * conservé (réserve : boîtes additionnées, emplacement et minimum au rayon gardés s'ils existent déjà).
+     * conservé (réserve : boîtes additionnées, emplacement et minimum au rayon gardés s'ils existent déjà), ou une ligne
+     * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte).
      */
-    public static final List<String> CUMULATED_TABLES = List.of("product_reserves");
+    public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -145,6 +146,18 @@ public class ProductMergeService {
         jdbc.update("delete from product_reserves where product_id = any(?::uuid[])", ids);
         if (reserves > 0) {
             moved.put("product_reserves", reserves);
+        }
+        // codes grossistes : ceux des doublons rejoignent l'article conservé, sauf chez un fournisseur où il en a déjà un
+        // (le sien est gardé ; entre doublons, le premier code enregistré)
+        jdbc.update("""
+                delete from product_supplier_codes s where s.product_id = any(?::uuid[]) and exists (
+                    select 1 from product_supplier_codes o where o.supplier_id = s.supplier_id
+                      and (o.product_id = ? or (o.product_id = any(?::uuid[]) and (o.updated_at, o.id) < (s.updated_at, s.id))))
+                """, ids, targetId, ids);
+        int supplierCodes = jdbc.update("update product_supplier_codes set product_id = ? where product_id = any(?::uuid[])",
+                targetId, ids);
+        if (supplierCodes > 0) {
+            moved.put("product_supplier_codes", supplierCodes);
         }
         em.clear();
 

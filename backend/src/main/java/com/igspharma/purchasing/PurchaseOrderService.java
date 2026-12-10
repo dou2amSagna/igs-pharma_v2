@@ -391,7 +391,7 @@ public class PurchaseOrderService {
         }
         CodeType type = CodeType.valueOf(profile.get().getConfig().order().codeType());
         return codes.codesFor(productsById(ls.stream().map(PurchaseOrderLine::getProductId).toList()).values(), type,
-                s.getGlobalSupplierId());
+                s.getId(), s.getGlobalSupplierId());
     }
 
     private Map<UUID, Product> productsById(Collection<UUID> ids) {

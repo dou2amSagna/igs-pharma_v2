@@ -31,6 +31,7 @@ import java.util.UUID;
 public class WhatsAppController {
 
     private final WhatsAppService service;
+    private final WatchedProductService watched;
 
     @Operation(summary = "Envoi automatique disponible ? (les écrans gardent le lien wa.me sinon)")
     @GetMapping("/status")
@@ -50,6 +51,19 @@ public class WhatsAppController {
     @PreAuthorize("hasAuthority('PERM_settings:write')")
     public WhatsAppService.Settings save(@Valid @RequestBody WhatsAppService.SettingsRequest req) {
         return service.save(req);
+    }
+
+    @Operation(summary = "Produits surveillés à la vente (alerte au titulaire)")
+    @GetMapping("/watched-products")
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    public WatchedProductService.Watched watched() {
+        return watched.get();
+    }
+
+    @PutMapping("/watched-products")
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    public WatchedProductService.Watched saveWatched(@Valid @RequestBody WatchedProductService.Request req) {
+        return watched.save(req);
     }
 
     @Operation(summary = "Vérifie le numéro auprès de Meta et envoie un message d'essai")

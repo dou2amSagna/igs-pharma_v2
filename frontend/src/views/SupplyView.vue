@@ -1,8 +1,8 @@
 <template>
-  <PageHead title="Approvisionnement" sub="Importer factures et bons de livraison (CSV, Excel, PDF), préparer les commandes fournisseurs avec l'assistant.">
+  <PageHead :compact="!!hub" title="Approvisionnement" sub="Importer factures et bons de livraison (CSV, Excel, PDF), préparer les commandes fournisseurs avec l'assistant.">
     <button class="btn secondary" @click="reloadTab"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
-  <div class="tabs">
+  <div v-if="!hub" class="tabs">
     <button v-for="(l, k) in TABS" :key="k" :class="{ on: tab === k }" @click="go(k)">{{ l }}</button>
   </div>
 
@@ -179,7 +179,7 @@
 <script setup>
 import StoreModeSelect from '../components/StoreModeSelect.vue';
 import { lastStoreMode } from '../utils/storeMode.js';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
@@ -360,7 +360,10 @@ async function saveAi(clear) {
 }
 async function loadSuppliers() { suppliers.value = ((await api.get('/modules/suppliers').catch(() => ({ rows: [] }))).rows || []).filter((s) => s.Status !== 'Inactive'); }
 const route = useRoute();
-onMounted(() => { loadSuppliers(); loadAi(); if (TABS[route.query.tab]) go(route.query.tab); });
+// hub : onglet imposé par la page « Achat / Approvisionnement » (la barre d'onglets propre est alors masquée)
+const props = defineProps({ hub: { type: String, default: '' } });
+watch(() => props.hub, (k) => { if (TABS[k] && k !== tab.value) go(k); });
+onMounted(() => { loadSuppliers(); loadAi(); const k = props.hub || route.query.tab; if (TABS[k]) go(k); });
 </script>
 
 <style scoped>

@@ -62,6 +62,7 @@ public class FinanceController {
     private final OpeningBalanceService openings;
     private final PurchasingDocumentService documents;
     private final MediaService media;
+    private final com.igspharma.finance.FinancialStatementService statements;
 
     // ------------------------------------------------------------- dépenses
 
@@ -326,6 +327,15 @@ public class FinanceController {
     public FinanceDtos.FinancialSummary summary(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                                 @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return reports.summary(from, to);
+    }
+
+    @Operation(summary = "Résumé financier du mois (month=2026-11) ou de l'année (year=2026) : CA, marges, modes de règlement, "
+            + "différés, décaissements, réceptions, trésorerie et courbes")
+    @PreAuthorize(READ)
+    @GetMapping("/statement")
+    public java.util.Map<String, Object> statement(@RequestParam(required = false) java.time.YearMonth month,
+                                                   @RequestParam(required = false) Integer year) {
+        return statements.statement(month, year == null ? null : java.time.Year.of(year));
     }
 
     @Operation(summary = "Journal comptable (ventes, achats, dépenses) en CSV ou Excel pour le cabinet comptable")

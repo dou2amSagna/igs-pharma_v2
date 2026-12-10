@@ -420,6 +420,8 @@ public class InventoryPhoneService {
     public Map<String, Object> catalog(String token) {
         Counter c = counter(token);
         return as(c, () -> {
+            // périmètre de la campagne (rayons choisis, médicaments délivrés sur la période) : null = tout
+            java.util.Set<UUID> scope = inventories.scopeProductIds(c.campaignId());
             Map<UUID, String> codes = new LinkedHashMap<>();
             jdbc.query("select product_id, string_agg(code, ' ' order by code) from product_barcodes group by product_id",
                     rs -> {
@@ -437,6 +439,9 @@ public class InventoryPhoneService {
                     order by p.name, b.expiry_date nulls last
                     """, rs -> {
                 UUID pid = rs.getObject("id", UUID.class);
+                if (scope != null && !scope.contains(pid)) {
+                    return;
+                }
                 String n = rs.getString("name");
                 String d = rs.getString("dosage");
                 String name = d != null && !d.isBlank() && !n.toLowerCase(Locale.ROOT).contains(d.toLowerCase(Locale.ROOT)) ? n + " " + d : n;

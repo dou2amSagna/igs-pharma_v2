@@ -42,4 +42,14 @@ public class InventoryCampaign extends TenantAuditedEntity {
     private Instant closedAt;
     private String closedBy;
     private String notes;
+    /** STOCK, DISPENSATION (médicaments délivrés sur la période) ou OPENING (stock de départ). */
+    @Column(nullable = false)
+    private String kind = "STOCK";
+    /** Rayons du périmètre, séparés par « | » (vide : tous les rayons). */
+    private String zones;
+    /** Avec des rayons choisis : inclure aussi les articles sans rayon. */
+    @Column(nullable = false)
+    private boolean includeNoZone;
+    private LocalDate periodFrom;
+    private LocalDate periodTo;
 }

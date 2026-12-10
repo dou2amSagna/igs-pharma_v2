@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="Journal d'audit" sub="Connexions, ventes, annulations, remboursements, mouvements de stock et modifications." />
+  <PageHead :compact="embedded" title="Journal d'audit" sub="Connexions, ventes, annulations, remboursements, mouvements de stock et modifications." />
   <div v-if="!rows" class="skel" style="height:380px"></div>
   <DataTable v-else :rows="rows" :columns="cols" export-name="Journal_audit" :per="15" empty-icon="shield">
     <template #cell-Action="{ value }"><span class="pill">{{ value }}</span></template>
@@ -8,6 +8,7 @@
 
 <script setup>
 import { ref, onMounted } from 'vue';
+defineProps({ embedded: Boolean }); // onglet « Journal d'activité » d'Administration
 import PageHead from '../components/PageHead.vue';
 import DataTable from '../components/DataTable.vue';
 import { useUi } from '../stores/ui.js';

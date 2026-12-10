@@ -410,7 +410,7 @@ public class DeliveryImportService {
         Product best = null;
         double score = 0;
         if (!l.code().isBlank()) {
-            best = resolver.match(l.code(), l.name(), null).map(ProductCodeResolver.Match::product).orElse(null);
+            best = resolver.match(l.code(), l.name(), null, null).map(ProductCodeResolver.Match::product).orElse(null);
             score = best == null ? 0 : 1;
         }
         Set<String> ta = tokens(l.name());

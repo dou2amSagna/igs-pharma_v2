@@ -218,6 +218,13 @@ public class PurchasingController {
         return deliveries.updateLine(id, lineId, req);
     }
 
+    @Operation(summary = "Corriger une ligne d'un BL déjà enregistré (quantité, article, code) : stock ajusté, titulaire prévenu")
+    @PostMapping("/deliveries/{id}/lines/{lineId}/correct")
+    public PurchasingDtos.DeliveryResponse correctLine(@PathVariable UUID id, @PathVariable UUID lineId,
+                                                       @Valid @RequestBody PurchasingDtos.CorrectLineRequest req) {
+        return deliveries.correctLine(id, lineId, req);
+    }
+
     @DeleteMapping("/deliveries/{id}/lines/{lineId}")
     public PurchasingDtos.DeliveryResponse deleteLine(@PathVariable UUID id, @PathVariable UUID lineId) {
         return deliveries.deleteLine(id, lineId);
