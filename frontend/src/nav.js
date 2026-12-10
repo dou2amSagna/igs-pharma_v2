@@ -1,7 +1,7 @@
 // Menu de l'application : chaque page = un module de droits (meta.module), comme dans l'ancienne version.
 export const NAV = [
   { sec: 'Opérations' },
-  { path: 'pos', module: 'pos', label: 'Caisse / Vente', icon: 'pos', component: () => import('./views/PosView.vue') },
+  { path: 'pos', module: 'pos', label: 'Caisse / Dispensation', icon: 'pos', component: () => import('./views/PosView.vue') },
   { path: 'orders', module: 'orders', label: 'Commandes en attente', icon: 'hold', component: () => import('./views/OrdersView.vue') },
   { path: 'counters', module: 'tables', label: 'Comptoirs', icon: 'table', component: () => import('./views/CountersView.vue') },
   { path: 'dispensing', module: 'kot', label: 'File de dispensation', icon: 'kot', component: () => import('./views/DispensingView.vue') },
@@ -18,9 +18,11 @@ export const NAV = [
   { path: 'products', module: 'products', label: 'Produits', icon: 'box', component: () => import('./views/ProductsView.vue') },
   { path: 'inventory', module: 'inventory', label: 'Gestion des stocks', icon: 'layers', component: () => import('./views/InventoryView.vue') },
   { path: 'inventories', module: 'inventories', label: 'Inventaires', icon: 'list', component: () => import('./views/InventoriesView.vue') },
+  { path: 'product-audit', module: 'inventory', label: 'Audit des produits', icon: 'eye', component: () => import('./views/ProductAuditView.vue') },
   { path: 'requested', module: 'requests', label: 'Produits demandés', icon: 'list', component: () => import('./views/RequestsView.vue') },
-  { path: 'supply', module: 'purchases', option: 'supply', label: 'Approvisionnement', icon: 'truck', component: () => import('./views/SupplyView.vue') },
-  { path: 'purchases', module: 'purchases', label: 'Achats', icon: 'cart', component: () => import('./views/PurchasesView.vue') },
+  { path: 'procurement', module: 'purchases', label: 'Achat / Approvisionnement', icon: 'truck', component: () => import('./views/ProcurementView.vue') },
+  { path: 'supply', module: 'purchases', option: 'supply', label: 'Approvisionnement', icon: 'truck', hide: true, component: () => import('./views/SupplyView.vue') },
+  { path: 'purchases', module: 'purchases', label: 'Achats', icon: 'cart', hide: true, component: () => import('./views/PurchasesView.vue') },
   { path: 'suppliers', module: 'suppliers', label: 'Fournisseurs', icon: 'truck', component: () => import('./views/SuppliersView.vue') },
   { sec: 'Clients & finances' },
   { path: 'customers', module: 'customers', label: 'Clients', icon: 'users', component: () => import('./views/CustomersView.vue') },

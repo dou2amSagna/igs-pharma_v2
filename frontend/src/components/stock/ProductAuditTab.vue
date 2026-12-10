@@ -11,7 +11,7 @@
       <button class="btn ghost sm" :disabled="!productId" @click="load"><AppIcon name="refresh" :size="14" />Actualiser</button>
     </div>
 
-    <div v-if="!productId" class="empty"><div class="eIc"><AppIcon name="search" :size="34" /></div>Choisissez un produit : toutes ses actions entre deux dates (quantité initiale, entrées, sorties, annulations, quantité finale).</div>
+    <div v-if="!productId" class="empty"><div class="eIc"><AppIcon name="eye" :size="34" /></div>Choisissez un produit, ou cliquez sur l'œil dans Produits &amp; stock.</div>
     <template v-else-if="rep">
       <div class="sumChips">
         <div class="sumChip">Quantité initiale<b>{{ q(rep.initial) }}</b><small>au {{ d(rep.from) }}</small></div>
@@ -27,6 +27,7 @@
         <template #cell-typeLabel="{ row }"><span class="pill" :class="row.qty > 0 ? 'ok' : row.qty < 0 ? 'bad' : ''">{{ row.typeLabel }}</span></template>
         <template #cell-qty="{ row }"><b :style="{ color: row.qty > 0 ? 'var(--price)' : row.qty < 0 ? 'var(--danger)' : '' }">{{ row.qty > 0 ? '+' : '' }}{{ fmtNum(row.qty) }}</b></template>
         <template #cell-balance="{ value }"><b>{{ fmtNum(value) }}</b></template>
+        <template #cell-before="{ value }"><span style="color:var(--muted)">{{ fmtNum(value) }}</span></template>
       </DataTable>
     </template>
     <div v-else class="skel" style="height:300px"></div>
@@ -64,11 +65,12 @@ const at = (v) => (v ? new Date(v).toLocaleString('fr-FR', { day: '2-digit', mon
 const d = (v) => (v ? String(v).split('-').reverse().join('/') : '');
 const q = (v) => fmtNum(v) + ' ' + (rep.value ? rep.value.unit : '');
 const cols = [
-  { key: 'day', label: 'Date', format: (v, r) => at(r.at) }, { key: 'typeLabel', label: 'Action' }, { key: 'lotNumber', label: 'Lot' },
-  { key: 'qty', label: 'Quantité', num: true }, { key: 'balance', label: 'Solde', num: true },
-  { key: 'detail', label: 'Motif / commentaire' }, { key: 'reference', label: 'Référence' }, { key: 'userName', label: 'Par' }
+  { key: 'day', label: 'Date et heure', format: (v, r) => at(r.at) }, { key: 'typeLabel', label: 'Action' }, { key: 'reference', label: 'Référence' },
+  { key: 'userName', label: 'Par' }, { key: 'qty', label: 'Quantité', num: true }, { key: 'before', label: 'Avant', num: true },
+  { key: 'balance', label: 'Après', num: true }, { key: 'lotNumber', label: 'Lot' }, { key: 'detail', label: 'Motif / commentaire' }
 ];
-const rows = computed(() => (rep.value ? rep.value.lines.map((l) => ({ ...l, day: String(l.at || '').slice(0, 10), typeLabel: TYPES[l.type] || l.type, detail: [l.reason, l.comment].filter(Boolean).join(' · ') })) : []));
+const rows = computed(() => (rep.value ? rep.value.lines.map((l) => ({ ...l, day: String(l.at || '').slice(0, 10), typeLabel: TYPES[l.type] || l.type,
+  before: Math.round((Number(l.balance) - Number(l.qty)) * 10000) / 10000, detail: [l.reason, l.comment].filter(Boolean).join(' · ') })) : []));
 
 function pick(o) { productId.value = o.row.ProductID; load(); }
 async function load() {

@@ -8,25 +8,27 @@
   <div v-else class="posWrap">
     <!-- ===== colonne produits ===== -->
     <div class="posLeft">
-      <div class="posTop">
-        <button v-if="session.canWrite('products')" class="addItemLink" @click="productModal = true"><AppIcon name="plus" :size="15" />NOUVEAU PRODUIT</button>
-        <button class="heldChip" @click="heldModal = true"><AppIcon name="hold" :size="14" />En attente : {{ pos.heldCount }}</button>
-        <button v-if="off.online && canControl" class="heldChip" title="Compter un produit en rayon et vérifier le stock" @click="ctlModal = true"><AppIcon name="box" :size="14" />Contrôle stock</button>
-        <div class="posSearch">
-          <span class="lead"><AppIcon name="search" :size="16" /></span>
-          <input ref="searchEl" v-model="pos.search" type="text" placeholder="Nom, DCI, code ou code-barres (+ ou F2)" title="Touche +, F2 ou / : aller à la recherche produits" @keydown.enter.prevent="barcodeHit">
-          <button class="goBtn" @click="barcodeHit"><AppIcon name="search" :size="16" /></button>
-        </div>
-        <button class="btn sm phoneBtn" :class="scanner.phoneConnected ? 'teal' : 'secondary'" title="Scanner les boîtes avec un téléphone" @click="phoneModal = true">
-          <AppIcon name="pos" :size="15" />{{ scanner.phoneConnected ? (scanner.phones.length > 1 ? scanner.phones.length + ' téléphones' : 'Téléphone connecté') + (scanner.count ? ' · ' + scanner.count : '') : 'Téléphone' }}
+      <!-- vente en cours et caisse (ouverture / clôture), puis la recherche en grand -->
+      <PosDayBar ref="dayBar" @open-shift="shiftOpen = { resumePay: false }" @close-shift="shiftClose = pos.openShift" />
+      <div class="posSearch bigSearch">
+        <span class="lead"><AppIcon name="search" :size="18" /></span>
+        <input ref="searchEl" v-model="pos.search" type="text" placeholder="Nom, DCI, code ou code-barres (+ ou F2)" title="Touche +, F2 ou / : aller à la recherche produits" aria-label="Rechercher un produit" @keydown.enter.prevent="barcodeHit">
+        <button type="button" class="sIcon cam" :class="{ solo: !voiceOk }" title="Recherche par image : code-barres de la boîte devant la caméra" aria-label="Recherche par image" @click="camModal = true"><AppIcon name="camera" :size="18" /></button>
+        <button v-if="voiceOk" type="button" class="sIcon" :class="{ rec: listening }" :title="listening ? 'J\'écoute… (cliquer pour arrêter)' : 'Recherche vocale : dites le nom du médicament'" :aria-label="listening ? 'Arrêter la recherche vocale' : 'Recherche vocale'" @click="voice"><AppIcon name="mic" :size="18" /></button>
+        <button type="button" class="goBtn" aria-label="Rechercher" @click="barcodeHit"><AppIcon name="search" :size="18" /></button>
+      </div>
+      <div class="posTools">
+        <button v-if="off.online && canControl" type="button" class="heldChip" title="Compter un produit en rayon et vérifier le stock" @click="ctlModal = true"><AppIcon name="box" :size="14" />Contrôle stock</button>
+        <button type="button" class="heldChip" :class="{ on: scanner.phoneConnected }" title="Vente par QR code : scanner les boîtes avec un téléphone" @click="phoneModal = true">
+          <AppIcon name="phone" :size="14" />{{ scanner.phoneConnected ? (scanner.phones.length > 1 ? scanner.phones.length + ' téléphones' : 'Téléphone connecté') + (scanner.count ? ' · ' + scanner.count : '') : 'Téléphone' }}
         </button>
+        <span v-if="listening" class="voiceHint" role="status">🎤 J'écoute… dites le nom du médicament</span>
       </div>
       <div v-for="code in scanner.unknown" :key="code" class="unknownBar">
         <AppIcon name="alert" :size="15" /><span>Code scanné inconnu : <b>{{ code }}</b></span>
         <button v-if="session.canWrite('products')" class="btn primary sm" @click="newFromCode(code)"><AppIcon name="plus" :size="13" />Créer le produit</button>
         <button class="btn ghost sm iconOnly" title="Ignorer" @click="scanner.dismissUnknown(code)"><AppIcon name="x" :size="13" /></button>
       </div>
-      <PosDayBar ref="dayBar" @open-shift="shiftOpen = { resumePay: false }" @close-shift="shiftClose = pos.openShift" @refresh="refresh" />
 
       <div class="prodScroll">
         <div class="prodGrid">
@@ -100,7 +102,10 @@
       <div v-if="pos.sourceOrderId" class="hint" style="padding:6px 16px 0">Commande reprise : <b>{{ pos.sourceOrderId }}</b></div>
       <div v-if="pos.quoteId" class="hint" style="padding:6px 16px 0">Proforma : <b>{{ pos.quoteId }}</b> (transformée en vente à l'encaissement)</div>
       <div v-if="pos.custOrderId" class="hint" style="padding:6px 16px 0">Commande client : <b>{{ pos.custOrderId }}</b> (l'acompte est déduit à l'encaissement)</div>
-      <div class="cartCols"><span>Article</span><span style="text-align:center">Qté</span><span style="text-align:right">Montant</span></div>
+      <div v-if="pos.listedLines.length && !pos.prescriberId && !String(pos.prescriberName || '').trim()" class="rxWarn" role="status">
+        <AppIcon name="alert" :size="15" /><span><b>Produit sur liste sans prescripteur</b> : la vente reste possible, le titulaire sera prévenu. Renseignez le prescripteur à l'encaissement si vous l'avez.</span>
+      </div>
+      <div class="cartCols"><span class="ccArt">Article<button type="button" class="detBtn" title="Afficher le détail en grand" :disabled="!pos.cart.length" @click="detailModal = true"><AppIcon name="expand" :size="12" />Détail</button></span><span style="text-align:center">Qté</span><span style="text-align:right">Montant</span></div>
       <div class="cartItems">
         <div v-if="!pos.cart.length" class="empty"><div class="eIc"><AppIcon name="cart" :size="32" /></div>Panier vide.<br><small>Touchez un produit pour l'ajouter.</small><small v-if="pos.canEditPrice" class="eTip"><AppIcon name="edit" :size="11" /> Le prix d'une ligne se modifie avec son bouton crayon.</small></div>
         <div v-for="c in pos.cart" :key="c.key" class="cartRow">
@@ -146,7 +151,7 @@
         <div v-if="t.discount" class="tRow"><span class="tl">Remise appliquée</span><b style="color:var(--danger)">-{{ m(t.discount) }}</b></div>
         <div v-if="yes(s.TaxEnabled)" class="tRow"><span class="tl">{{ String(s.PricesIncludeTax ?? 'YES').toUpperCase() !== 'NO' ? 'dont ' : '' }}{{ s.TaxName || 'Taxe' }} <span class="pill lime">{{ taxLabel }}</span></span><b>{{ m(t.tax) }}</b></div>
         <div v-if="yes(s.ServiceChargeEnabled)" class="tRow"><span class="tl">Frais de livraison</span><input v-model.number="pos.serviceCharge" type="number" min="0" step="any"></div>
-        <div class="tRow grand"><span class="tl">Total</span><span>{{ m(t.total) }}</span></div>
+        <div class="tRow grand"><span class="tl">Total<button v-if="off.online" type="button" class="btn ghost sm quoteBtn" title="Facture proforma (devis) : aucun stock ne bouge" @click="makeQuote"><AppIcon name="bill" :size="13" />Proforma</button></span><span>{{ m(t.total) }}</span></div>
 
         <!-- Tiers payant : IPM / assurance / mutuelle -->
         <div v-if="pos.insurers.length" class="tRow tp">
@@ -163,21 +168,26 @@
         </template>
 
         <!-- Montant remis et monnaie, visibles avant la validation -->
-        <div class="cashBox">
-          <div class="tRow" style="margin:0"><span class="tl"><AppIcon name="wallet" :size="14" />Montant encaissé</span>
-            <input v-model="pos.received" type="number" min="0" step="any" placeholder="0" class="recv" @focus="$event.target.select()"></div>
-          <div class="tRow changeRow" :class="{ neg: pos.change !== null && pos.change < 0 }" style="margin:0">
+        <div class="cashBox cashDuo">
+          <label class="cbCell"><span class="tl"><AppIcon name="wallet" :size="13" />Montant encaissé</span>
+            <input v-model="pos.received" type="number" min="0" step="any" placeholder="0" class="recv" @focus="$event.target.select()"></label>
+          <div class="cbCell changeRow" :class="{ neg: pos.change !== null && pos.change < 0 }">
             <span class="tl">{{ pos.change !== null && pos.change < 0 ? 'Reste à payer' : 'Monnaie à rendre' }}</span>
             <b>{{ pos.change === null ? '-' : m(Math.abs(pos.change)) }}</b>
           </div>
         </div>
       </div>
       <div class="cartBtns">
-        <button class="btn danger" title="Annuler la commande (touche Alt seule)" @click="cancelOrder"><AppIcon name="x" :size="15" />Annuler</button>
-        <button class="btn secondary" title="Mettre en attente (touche Alt Gr seule)" @click="holdOrder"><AppIcon name="pause" :size="15" />{{ session.permissions.canCash === false ? 'Envoyer à la caisse' : 'Mettre en attente' }}</button>
-        <button v-if="off.online" class="btn ghost" title="Facture proforma (devis) : aucun stock ne bouge" @click="makeQuote"><AppIcon name="bill" :size="15" />Proforma</button>
-        <button v-if="session.permissions.canCash !== false" class="payBtn" title="Encaisser (touche Ctrl seule, Ctrl à nouveau pour valider ; F4)" @click="openPay"><AppIcon name="check" :size="18" /><span>Encaisser ({{ m(t.patientShare) }})</span></button>
-        <div v-else class="fHint" style="text-align:center;margin:4px 0 0">Vous préparez le panier, la caisse encaisse. « Peut aussi encaisser » se coche dans Administration → Équipe.</div>
+        <div class="btnLine">
+          <button class="btn danger" title="Annuler la commande (touche Alt seule)" @click="cancelOrder"><AppIcon name="x" :size="15" />Annuler</button>
+          <button v-if="!pos.cart.length && pos.heldCount" class="btn secondary" title="Reprendre une vente en attente" @click="heldModal = true"><AppIcon name="hold" :size="15" />En attente<span class="pill" style="margin-left:4px">{{ pos.heldCount }}</span></button>
+          <button v-else class="btn secondary" title="Mettre en attente (touche Alt Gr seule)" @click="holdOrder"><AppIcon name="pause" :size="15" />{{ session.permissions.canCash === false ? 'Envoyer à la caisse' : 'En attente' }}</button>
+          <template v-if="session.permissions.canCash !== false">
+            <button v-if="needShift" class="payBtn openShiftBtn" title="Aucune caisse ouverte : ouvrez votre caisse pour encaisser" @click="shiftOpen = { resumePay: pos.cart.length > 0 }"><AppIcon name="play" :size="17" /><span class="pbTxt"><b>Ouvrir</b><small>une caisse</small></span></button>
+            <button v-else class="payBtn" title="Valider et encaisser (touche Ctrl seule, Ctrl à nouveau pour valider ; F4)" @click="openPay"><AppIcon name="check" :size="17" /><span class="pbTxt"><b>Valider</b><small>{{ m(t.patientShare) }}</small></span></button>
+          </template>
+        </div>
+        <div v-if="session.permissions.canCash === false" class="fHint" style="text-align:center;margin:4px 0 0">Vous préparez le panier, la caisse encaisse. « Peut aussi encaisser » se coche dans Administration → Équipe.</div>
       </div>
     </div>
   </div>
@@ -186,7 +196,7 @@
   <PhoneScannerModal v-if="phoneModal" @close="phoneModal = false" />
   <HeldOrdersModal v-if="heldModal" @close="heldModal = false" />
   <CustomerPickModal v-if="customerModal" @close="customerModal = false" />
-  <PayModal v-if="payModal" ref="payEl" @close="payModal = false" @paid="onPaid" @open-shift="payModal = false; shiftOpen = { resumePay: true }" />
+  <PayModal v-if="payModal" ref="payEl" @close="payModal = false" @paid="onPaid" @open-shift="payModal = false; shiftOpen = { resumePay: true }" @hold="payModal = false; holdOrder()" @quote="payModal = false; makeQuote()" />
   <BillSuccessModal v-if="lastSale" :sale="lastSale" @close="lastSale = null" />
   <ShiftOpenModal v-if="shiftOpen" @close="shiftOpen = null" @opened="onShiftOpened" />
   <ShiftCloseModal v-if="shiftClose" :shift="shiftClose" @close="shiftClose = null" @closed="onShiftClosed" />
@@ -194,6 +204,8 @@
   <SubstitutesModal v-if="subsFor" :product="subsFor" :list="subsList" @close="subsFor = null" @add="addSub" @request="requestProduct(subsFor); subsFor = null" />
   <ReserveModal v-if="reserveFor" :product="reserveFor" @close="reserveFor = null" />
   <StockControlModal v-if="ctlModal" @close="ctlModal = false" />
+  <CartDetailModal v-if="detailModal" :can-cash="session.permissions.canCash !== false && !needShift" @close="detailModal = false" @pay="detailModal = false; openPay()" @edit-line="editLine" />
+  <CameraScanModal v-if="camModal" @close="camModal = false" @code="onCamCode" />
 </template>
 
 <script setup>
@@ -213,6 +225,8 @@ import ShiftSummaryModal from '../components/shifts/ShiftSummaryModal.vue';
 import SubstitutesModal from '../components/pos/SubstitutesModal.vue';
 import ReserveModal from '../components/pos/ReserveModal.vue';
 import StockControlModal from '../components/pos/StockControlModal.vue';
+import CartDetailModal from '../components/pos/CartDetailModal.vue';
+import CameraScanModal from '../components/pos/CameraScanModal.vue';
 import { buildDciIndex, substituteCount, substitutesOf } from '../utils/substitutes.js';
 import { useScanner } from '../stores/scanner.js';
 import { ICONS } from '../utils/icons.js';
@@ -250,6 +264,10 @@ const subsFor = ref(null);
 const subsList = ref([]);
 const reserveFor = ref(null);
 const ctlModal = ref(false);
+const detailModal = ref(false);
+const camModal = ref(false);
+// aucune caisse ouverte : le bouton « Ouvrir une caisse » remplace « Valider » (hors ligne, la vente reste possible)
+const needShift = computed(() => off.online && !pos.openShift && session.canWrite('shifts'));
 const perms = computed(() => (session.permissions && session.permissions.javaPermissions) || []);
 const hasPerm = (...k) => session.isAdmin || k.some((x) => perms.value.includes(x));
 const canControl = computed(() => hasPerm('pos:sell', 'inventory:count', 'stock:adjust'));
@@ -411,9 +429,37 @@ function barcodeHit() {
   else if (visible.value.length === 1) { pos.addToCart(visible.value[0].ProductID); pos.search = ''; }
 }
 
-async function refresh() {
-  await ui.run('Actualisation de la caisse...', async () => { await pos.load(true); ui.toast('Caisse actualisée.'); });
+/** Caméra : le code lu passe par le même chemin que le lecteur de codes-barres. */
+function onCamCode(code) {
+  camModal.value = false;
+  pos.search = code;
+  barcodeHit();
+  if (pos.search) ui.toast('Aucun produit avec le code ' + code + ' : vérifiez la fiche ou cherchez par le nom.', true);
 }
+
+/* recherche vocale (Chrome, Edge, Safari) : la phrase dictée remplit la recherche */
+const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+const voiceOk = !!SR;
+const listening = ref(false);
+let rec = null;
+function voice() {
+  if (listening.value && rec) { rec.stop(); return; }
+  try {
+    rec = new SR();
+    rec.lang = 'fr-FR';
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    rec.onresult = (e) => {
+      const txt = Array.from(e.results).map((r) => r[0].transcript).join(' ').trim();
+      pos.search = txt.replace(/[.,;!?]+$/, '');
+    };
+    rec.onerror = (e) => { if (e.error === 'not-allowed') ui.toast('Micro refusé : autorisez le micro dans le navigateur.', true); };
+    rec.onend = () => { listening.value = false; rec = null; searchEl.value && searchEl.value.focus(); };
+    listening.value = true;
+    rec.start();
+  } catch (e) { listening.value = false; ui.toast('Recherche vocale indisponible sur ce navigateur.', true); }
+}
+onBeforeUnmount(() => { if (rec) rec.abort(); });
 
 
 const PRICE_REASONS = ['Prix étiquette', 'Prix négocié', 'Geste commercial', 'Erreur de prix catalogue', 'Alignement sur la concurrence'];
@@ -651,6 +697,45 @@ const onBlur = () => { mod = null; };
 .changeRow b { font-family: 'Sora', sans-serif; font-size: 17px; color: var(--price); }
 .changeRow.neg b, .changeRow.neg .tl { color: var(--danger); }
 .phoneBtn { min-height: 40px; border-radius: 99px; }
+/* recherche en grand (image, voix), outils juste dessous */
+.bigSearch { max-width: none; margin: 10px 0 0; display: flex; align-items: center; flex: none; }
+.bigSearch input { padding: 14px 140px 14px 46px; font-size: 15.5px; border-radius: 14px; border: 1.5px solid var(--line2); box-shadow: 0 2px 8px rgba(0, 0, 0, .04); }
+.bigSearch input:focus { border-color: var(--brand); }
+.bigSearch .lead { left: 16px; }
+.bigSearch .goBtn { width: 40px; height: 40px; border-radius: 11px; right: 6px; }
+.sIcon { position: absolute; top: 50%; transform: translateY(-50%); width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--line2); background: var(--card); color: var(--ink); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.sIcon:hover { color: var(--brand); border-color: var(--brand); }
+.bigSearch .sIcon { right: 50px; }
+.bigSearch .sIcon.cam { right: 94px; }
+.bigSearch .sIcon.cam.solo { right: 50px; }
+.sIcon.rec { background: var(--danger); color: #fff; border-color: var(--danger); animation: recPulse 1.2s infinite; }
+@keyframes recPulse { 50% { opacity: .6; } }
+.posTools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 10px; }
+.posTools .heldChip { padding: 7px 13px; font-size: 12.5px; cursor: pointer; }
+.posTools .heldChip.on { background: var(--brand); color: var(--brand-ink); }
+.voiceHint { font-size: 12.5px; font-weight: 700; color: var(--danger); }
+/* panier : détail, proforma à côté du total, boutons sur une ligne */
+.rxWarn { display: flex; gap: 8px; align-items: flex-start; margin: 8px 12px 0; padding: 8px 10px; border-radius: 10px; background: var(--warn-bg); border: 1px solid var(--warn-ink); color: var(--ink); font-size: 11.5px; line-height: 1.35; }
+.rxWarn :deep(svg) { color: var(--warn-ink); flex: none; margin-top: 1px; }
+.ccArt { display: flex; align-items: center; gap: 8px; }
+.detBtn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line2); background: var(--card); color: var(--brand); border-radius: 7px; padding: 2px 7px; font: inherit; font-size: 10.5px; font-weight: 800; text-transform: none; letter-spacing: 0; cursor: pointer; }
+.detBtn:disabled { opacity: .45; cursor: default; }
+.quoteBtn { margin-left: 8px; padding: 3px 9px !important; font-size: 11.5px !important; vertical-align: middle; }
+.cashDuo { grid-template-columns: 1fr 1fr; gap: 8px; }
+.cbCell { display: grid; gap: 3px; margin: 0; }
+.cbCell .tl { font-size: 11px; font-weight: 700; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+.cashDuo .recv { width: 100% !important; }
+.cbCell.changeRow { align-content: start; }
+.cbCell.changeRow b { line-height: 38px; }
+.cartBtns { display: block !important; }
+.btnLine { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: stretch; }
+.btnLine .btn { padding-left: 8px; padding-right: 8px; white-space: nowrap; font-size: 12.5px; gap: 4px; }
+.btnLine .btn .pill { padding: 1px 6px; font-size: 11px; }
+.cartBtns .btnLine .payBtn { grid-column: auto; padding: 7px 10px; white-space: nowrap; min-width: 0; justify-content: center; }
+.pbTxt { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; min-width: 0; }
+.pbTxt b { font-size: 15px; }
+.pbTxt small { font-size: 12px; font-weight: 700; opacity: .92; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.openShiftBtn { background: var(--warnc, #d98a00) !important; }
 .prodLot { font-size: 10.5px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
 .prodLot b { color: var(--ink); font-weight: 800; }
 .prodLot.near, .prodLot.near b { color: var(--warn-ink); }

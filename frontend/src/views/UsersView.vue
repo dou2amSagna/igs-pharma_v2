@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="Utilisateurs" sub="Comptes de l'équipe, rôles et mots de passe.">
+  <PageHead :compact="embedded" title="Utilisateurs" sub="Comptes de l'équipe, rôles et mots de passe.">
     <button class="btn primary" @click="edit = { Role: 'Cashier', Status: 'Active' }"><AppIcon name="plus" :size="15" />Nouvel utilisateur</button>
   </PageHead>
   <div v-if="!rows" class="skel" style="height:380px"></div>
@@ -50,6 +50,8 @@ import { api } from '../api.js';
 import { roleLabel, assetUrl, fmtDate } from '../utils/format.js';
 
 const session = useSession();
+// embedded : affiché dans l'onglet « Équipe et droits » d'Administration (en-tête réduit aux boutons)
+defineProps({ embedded: Boolean });
 const ui = useUi();
 const rows = ref(null);
 const roles = ref(['Admin', 'Manager', 'Cashier', 'Pharmacist', 'Inventory User', 'Viewer']);

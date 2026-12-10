@@ -85,6 +85,14 @@ public class InventoryController {
         return service.cancel(id);
     }
 
+    @Operation(summary = "Périmètre de l'inventaire : articles concernés (rayons choisis, délivrés sur la période) ; all = tous")
+    @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
+    @GetMapping("/{id}/scope")
+    public java.util.Map<String, Object> scope(@PathVariable UUID id) {
+        java.util.Set<UUID> ids = service.scopeProductIds(id);
+        return java.util.Map.of("all", ids == null, "productIds", ids == null ? java.util.List.of() : ids);
+    }
+
     @Operation(summary = "Résultats valorisés (attendu, compté, écart, valeur)")
     @PreAuthorize("hasAuthority('PERM_inventory:validate')")
     @GetMapping("/{id}/results")

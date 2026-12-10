@@ -12,28 +12,48 @@ const FINISHED = 'igs-inv-finished';
 const finished = () => { try { return JSON.parse(localStorage.getItem(FINISHED) || '[]'); } catch (e) { return []; } };
 const setFinished = (id, on) => { try { const s = new Set(finished()); if (on) s.add(id); else s.delete(id); localStorage.setItem(FINISHED, JSON.stringify([...s])); } catch (e) { /* stockage indisponible */ } };
 
-const STATUS = { PLANNED: 'Created', IN_PROGRESS: 'Counting', CLOSED: 'Validated', CANCELLED: 'Cancelled' };
-const status = (c) => (c.status === 'IN_PROGRESS' && finished().includes(c.id) ? 'Counted' : STATUS[c.status] || c.status);
-const SCOPE = { FULL: 'global', PARTIAL: 'zones' };
+// états de l'écran : brouillon -> comptage -> à valider (fin du comptage, gardée sur le poste) -> validé / annulé
+const STATUS = { PLANNED: 'Draft', IN_PROGRESS: 'Counting', CLOSED: 'Validated', CANCELLED: 'Cancelled' };
+const status = (c) => (c.status === 'IN_PROGRESS' && finished().includes(c.id) ? 'ToValidate' : STATUS[c.status] || c.status);
+const KIND = { STOCK: 'stock', DISPENSATION: 'dispensation', OPENING: 'opening' };
+const KIND_LABEL = { stock: 'Inventaire de stock', dispensation: 'Inventaire de dispensation', opening: 'Inventaire de démarrage' };
 
 function campaignRow(c) {
+  const kind = KIND[c.kind] || 'stock';
+  const zones = c.zones || [];
   return {
-    InvID: alias('INV-' + String(c.id).slice(0, 8).toUpperCase(), c.id), InvUUID: c.id, Title: c.name, Kind: 'stock', KindLabel: 'Inventaire du stock', Mode: 'count', Scope: SCOPE[c.scope] || 'global',
+    InvID: alias('INV-' + String(c.id).slice(0, 8).toUpperCase(), c.id), InvUUID: c.id, Title: c.name, Kind: kind, KindLabel: KIND_LABEL[kind], Mode: 'count',
+    Scope: zones.length || c.includeNoZone ? 'zones' : 'global', ZonesJSON: JSON.stringify(zones), IncludeNoZone: c.includeNoZone ? 'YES' : 'NO',
+    // périmètre « FULL » (anciens inventaires globaux, inventaire de démarrage) : un lot non compté passe à zéro à la validation
+    ZeroUncounted: c.scope === 'FULL',
     Location: c.location, Status: status(c), CreatedAt: dt(c.createdAt), CreatedBy: c.createdBy || '', StartedAt: dt(c.startedAt),
-    ValidatedAt: dt(c.closedAt), ValidatedBy: c.closedBy || '', Notes: c.notes || '', Items: 0, Counted: Number(c.countLines) || 0,
-    Counters: 0, ZonesJSON: '[]', PeriodFrom: day(c.plannedFor), PeriodTo: day(c.plannedFor), qrActive: false
+    ValidatedAt: dt(c.closedAt), ValidatedBy: c.closedBy || '', Notes: c.notes || '', Counted: Number(c.countLines) || 0,
+    PeriodFrom: day(c.periodFrom || c.plannedFor), PeriodTo: day(c.periodTo || c.plannedFor), qrActive: false
   };
+}
+/** Articles du périmètre (null : tout le catalogue suivi en stock). */
+async function scopeOf(id) {
+  const r = await java.get('/inventories/' + id + '/scope').catch(() => ({ all: true }));
+  return r.all ? null : new Set(r.productIds || []);
 }
 const threshold = () => Number(settingsCache.get().InventoryAlertThreshold) || 5;
 
 route('GET', '/inventories', async () => ({ rows: (await java.all('/inventories', {}, 100, 5)).map(campaignRow), threshold: threshold() }));
 
 route('POST', '/inventories', async ({ body }) => {
-  const title = String(body.title || '').trim() || 'Inventaire du ' + new Date().toLocaleDateString('fr-FR');
-  const location = body.location || 'ALL';
-  const c = await java.post('/inventories', { name: title.slice(0, 150), location, scope: body.scope === 'global' ? 'FULL' : 'PARTIAL', plannedFor: body.periodFrom || null, notes: body.notes || null });
-  const catalog = await loadCatalog();
-  const preview = catalog.filter((p) => p.StockTracking === 'YES' && p.Status === 'Active' && (body.scope === 'global' || !body.zones || !body.zones.length || body.zones.includes(p.RackLocation) || (body.includeNoZone && !p.RackLocation))).length;
+  const kind = ['stock', 'dispensation', 'opening'].includes(body.kind) ? body.kind : 'stock';
+  const title = String(body.title || '').trim() || KIND_LABEL[kind] + ' du ' + new Date().toLocaleDateString('fr-FR');
+  const zoned = body.scope === 'zones' && kind !== 'dispensation';
+  if (zoned && !(body.zones || []).length && !body.includeNoZone) throw new Error('Choisissez au moins un rayon (ou « sans rayon »).');
+  // seul l'inventaire de démarrage met à zéro ce qui n'est pas compté ; sinon, les lots non comptés restent inchangés
+  const c = await java.post('/inventories', {
+    name: title.slice(0, 150), location: body.location || 'ALL', scope: kind === 'opening' ? 'FULL' : 'PARTIAL', notes: body.notes || null,
+    kind: kind.toUpperCase(), zones: zoned ? body.zones : [], includeNoZone: zoned && !!body.includeNoZone,
+    periodFrom: kind === 'dispensation' ? body.periodFrom || null : null, periodTo: kind === 'dispensation' ? body.periodTo || null : null,
+    plannedFor: kind === 'dispensation' ? body.periodFrom || null : null
+  });
+  const [catalog, scope] = await Promise.all([loadCatalog(), scopeOf(c.id)]);
+  const preview = catalog.filter((p) => p.StockTracking === 'YES' && p.Status === 'Active' && (!scope || scope.has(p.ProductID))).length;
   return { invId: alias('INV-' + String(c.id).slice(0, 8).toUpperCase(), c.id), preview };
 });
 
@@ -48,11 +68,12 @@ const declared = (id) => { try { return JSON.parse(localStorage.getItem(DECLARED
 const addDeclared = (id, pid) => { try { const s = new Set(declared(id)); s.add(pid); localStorage.setItem(DECLARED + id, JSON.stringify([...s])); } catch (e) { /* stockage indisponible */ } };
 
 async function detail(id) {
-  const [c, counts, catalog, phones] = await Promise.all([
+  const [c, counts, catalog, phones, scope] = await Promise.all([
     java.get('/inventories/' + id),
     java.all('/inventories/' + id + '/counts', {}, 500, 40).catch(() => []),
     loadCatalog(),
-    java.get('/inventories/' + id + '/phones').catch(() => ({ qrActive: false, counters: [], unknowns: [] }))
+    java.get('/inventories/' + id + '/phones').catch(() => ({ qrActive: false, counters: [], unknowns: [] })),
+    scopeOf(id)
   ]);
   const byKey = {};
   counts.forEach((x) => { const k = x.productId + '|' + (x.batchId || ''); (byKey[k] = byKey[k] || []).push(x); });
@@ -64,7 +85,7 @@ async function detail(id) {
   }));
   // lot déclaré (boîte dont le lot n'est pas dans la liste) : compté sans n° de lot
   const extra = new Set(declared(id));
-  catalog.filter((p) => p.StockTracking === 'YES').forEach((p) => {
+  catalog.filter((p) => p.StockTracking === 'YES' && (!scope || scope.has(p.ProductID) || byKey[p.ProductID + '|'])).forEach((p) => {
     const lots = p.Lots.length ? p.Lots : [{ LotID: '', LotNo: '', ExpiryDate: '', Qty: p.CurrentStock }];
     if (p.Lots.length && (extra.has(p.ProductID) || byKey[p.ProductID + '|'])) lots.push({ LotID: '', LotNo: '(lot déclaré)', ExpiryDate: '', Qty: 0 });
     lots.forEach((l) => {
@@ -74,7 +95,8 @@ async function detail(id) {
       if (p.Status !== 'Active' && !entries.length) return;
       const counted = entries.length ? Math.round(entries.reduce((a, e) => a + e.Qty, 0) * 10000) / 10000 : null;
       items.push({ ItemID: k, ProductID: p.ProductID, ProductName: p.ProductName, LotNo: l.LotNo, ExpiryDate: l.ExpiryDate, Zone: p.RackLocation || '', StartQty: l.Qty,
-        Declared: 'YES', counted, expected: l.Qty, gap: counted === null ? null : Math.round((counted - l.Qty) * 10000) / 10000, constat: '', pendingSales: [], entries });
+        Declared: l.LotNo === '(lot déclaré)' ? 'YES' : 'NO', counted, expected: l.Qty, gap: counted === null ? null : Math.round((counted - l.Qty) * 10000) / 10000, constat: '', pendingSales: [], entries,
+        countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
     });
   });
   // comptages sur un lot qui n'apparaît plus (épuisé depuis) : gardés pour ne rien perdre
@@ -83,7 +105,8 @@ async function detail(id) {
     const p = catalog.find((q) => q.ProductID === x.productId) || { ProductName: x.productName, UnitsPerBox: 0 };
     const entries = entriesOf(k, p);
     const counted = entries.reduce((a, e) => a + e.Qty, 0);
-    items.push({ ItemID: k, ProductID: x.productId, ProductName: x.productName, LotNo: '', ExpiryDate: '', Zone: '', StartQty: 0, Declared: 'YES', counted, expected: 0, gap: counted, constat: '', pendingSales: [], entries });
+    items.push({ ItemID: k, ProductID: x.productId, ProductName: x.productName, LotNo: '', ExpiryDate: '', Zone: '', StartQty: 0, Declared: 'YES', counted, expected: 0, gap: counted, constat: '', pendingSales: [], entries,
+      countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
   });
   items.sort((a, b) => a.ProductName.localeCompare(b.ProductName, 'fr') || (a.ExpiryDate || '').localeCompare(b.ExpiryDate || ''));
   const done = items.filter((x) => x.counted !== null);
@@ -106,14 +129,14 @@ async function detail(id) {
     return { ...ctr, partTotal: part.length, partCounted: part.filter((it) => it.counted !== null).length };
   });
   return {
-    inventory: { ...campaignRow(c), KindLabel: 'Inventaire du stock', qrActive: !!phones.qrActive },
+    inventory: { ...campaignRow(c), qrActive: !!phones.qrActive, qrExpiresAt: phones.qrExpiresAt || null },
     items,
     counters,
     unknowns: phones.unknowns || [],
     owner: true,
     results,
     summary: {
-      lots: items.length, counted: done.length, toCount: items.length - done.length, threshold: th,
+      lots: items.length, counted: done.length, toCount: items.length - done.length, threshold: th, zeroUncounted: c.scope === 'FULL',
       overThreshold: done.filter((x) => Math.abs(x.gap) > th).length, pendingDecisions: 0,
       gapValue: results ? results.totalValueDiff : Math.round(done.reduce((a, x) => a + x.gap * (price[x.ProductID] || 0), 0)),
       rackChanges: []

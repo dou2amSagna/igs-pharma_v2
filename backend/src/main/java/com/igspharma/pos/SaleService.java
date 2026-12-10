@@ -98,6 +98,7 @@ public class SaleService {
     private final RxRegisterService rxRegister;
     private final com.igspharma.notification.NotificationService notifications;
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
+    private final com.igspharma.whatsapp.WatchedProductService watchedProducts;
 
     // ================================================================ calcul
 
@@ -462,7 +463,49 @@ public class SaleService {
                     }).toList()));
             notifyPriceOverride(s, repriced, seller);
         }
+        if (rxRegisterNumber != null) {
+            notifyNoPrescriber(s, d, req.prescription(), seller);
+        }
+        notifyWatched(s, d, seller);
         return toResponse(s, d.lines(), saved);
+    }
+
+    /**
+     * Médicament sur liste I / II délivré sans prescripteur : la vente n'est pas bloquée (dépannage, renouvellement),
+     * mais le titulaire est prévenu (notification + WhatsApp si configuré). Les stupéfiants restent bloqués par
+     * {@link RxRegisterService#check}.
+     */
+    private void notifyNoPrescriber(Sale s, Draft d, SaleDtos.PrescriptionRequest rx, SellerContext seller) {
+        boolean hasPrescriber = rx != null && (rx.prescriberId() != null || (rx.prescriber() != null && !rx.prescriber().isBlank()));
+        if (hasPrescriber) {
+            return;
+        }
+        List<String> labels = d.lines().stream().filter(l -> l.getProductId() != null && d.products().get(l.getProductId()) != null
+                        && RxRegisterService.LISTED.contains(d.products().get(l.getProductId()).getDrugSchedule()))
+                .map(SaleLine::getLabel).distinct().toList();
+        if (labels.isEmpty()) {
+            return;
+        }
+        String detail = String.join(", ", labels);
+        audit.record("SALE_RX_NO_PRESCRIBER", "Sale", s.getId(), Map.of("number", s.getNumber(), "by", seller.name(), "products", detail));
+        ownerAlerts.alert("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur · " + s.getNumber(),
+                seller.name() + " · " + detail, "/rx-register",
+                "⚠️ " + ownerAlerts.pharmacyName() + "\nProduit sur liste délivré sans prescripteur (" + s.getNumber() + ") par "
+                        + seller.name() + "\n" + detail, seller.userId(), "Sale", s.getId().toString());
+    }
+
+    /** Produits surveillés à la vente (Administration › WhatsApp) : le titulaire est prévenu, sauf s'il vend lui-même. */
+    private void notifyWatched(Sale s, Draft d, SellerContext seller) {
+        Map<UUID, Integer> qty = new java.util.LinkedHashMap<>();
+        d.lines().stream().filter(l -> l.getProductId() != null).forEach(l -> qty.merge(l.getProductId(), l.getQuantity(), Integer::sum));
+        List<String> hits = watchedProducts.matches(qty, d.products());
+        if (hits.isEmpty()) {
+            return;
+        }
+        String detail = String.join(", ", hits);
+        ownerAlerts.alert("WATCHED_SALE", "Vente d'un produit surveillé · " + s.getNumber(), seller.name() + " · " + detail,
+                "/bills", "👁️ " + ownerAlerts.pharmacyName() + "\nProduit surveillé vendu (" + s.getNumber() + ") par " + seller.name()
+                        + "\n" + detail + "\nMontant de la vente : " + money(s.getTotal()), seller.userId(), "Sale", s.getId().toString());
     }
 
     private static String money(Long v) {

@@ -10,8 +10,8 @@
     </div>
     <DataTable :rows="list || []" :columns="listCols" empty-icon="layers">
       <template #cell-InvID="{ row }"><a href="#" @click.prevent="open(row.InvID)"><b>{{ row.InvID }}</b></a></template>
-      <template #cell-Mode="{ row }">{{ KIND[row.Kind || 'stock'] }}{{ row.Mode === 'check' ? ' (contrôle)' : '' }}</template>
-      <template #cell-Scope="{ row }">{{ SCOPE[row.Scope] }}{{ row.Scope === 'zones' ? ' : ' + JSON.parse(row.ZonesJSON || '[]').join(', ') : '' }}</template>
+      <template #cell-Mode="{ row }">{{ KIND[row.Kind || 'stock'] }}</template>
+      <template #cell-Scope="{ row }">{{ scopeLabel(row) }}</template>
       <template #cell-Status="{ value }"><span class="pill" :class="value === 'Validated' ? 'ok' : value === 'Cancelled' ? 'bad' : 'warn'">{{ IST[value] }}</span></template>
       <template #actions="{ row }"><button class="rowBtn" title="Ouvrir" @click="open(row.InvID)"><AppIcon name="eye" :size="14" /></button></template>
     </DataTable>
@@ -24,14 +24,14 @@
 
   <!-- ===== un inventaire ===== -->
   <template v-else>
-    <PageHead :title="cur.inventory.Title" :sub="cur.inventory.InvID + ' · ' + cur.inventory.KindLabel + ' · ' + (cur.inventory.Mode === 'check' ? 'contrôle de rayon (sans quantités)' : 'comptage des quantités') + (cur.inventory.Kind === 'dispensation' ? ' · délivrés du ' + fmtDate(cur.inventory.PeriodFrom) + ' au ' + fmtDate(cur.inventory.PeriodTo) : ' · ' + SCOPE[cur.inventory.Scope])">
+    <PageHead :title="cur.inventory.Title" :sub="cur.inventory.InvID + ' · ' + cur.inventory.KindLabel + (cur.inventory.Kind === 'dispensation' ? ' · délivrés du ' + fmtDate(cur.inventory.PeriodFrom) + ' au ' + fmtDate(cur.inventory.PeriodTo) : ' · ' + scopeLabel(cur.inventory))">
       <button class="btn ghost" @click="close"><AppIcon name="x" :size="15" />Liste</button>
       <button class="btn secondary" @click="exportXlsx"><AppIcon name="download" :size="15" />Excel</button>
       <template v-if="canW">
         <button v-if="st === 'Draft'" class="btn primary" @click="act('start', 'Démarrer le comptage', 'Le stock de chaque lot est noté maintenant (« Début ») ; les rayons comptés sont verrouillés jusqu\'à la fin.')"><AppIcon name="play" :size="15" />Démarrer le comptage</button>
         <template v-if="st === 'Counting'">
-          <button class="btn teal" @click="showQr"><AppIcon name="pos" :size="15" />Compter par téléphone (QR code)</button>
-          <button class="btn secondary" @click="countHere"><AppIcon name="pos" :size="15" />Compter avec ce téléphone</button>
+          <button class="btn teal" @click="showQr"><AppIcon name="users" :size="15" />Ajouter des compteurs</button>
+          <button class="btn secondary" @click="countHere"><AppIcon name="pos" :size="15" />Compter avec ce poste</button>
           <button class="btn secondary" @click="declare"><AppIcon name="plus" :size="15" />Déclarer un lot</button>
           <button class="btn secondary" @click="unknownForm"><AppIcon name="alert" :size="15" />Produit inconnu</button>
           <button class="btn primary" @click="finish"><AppIcon name="check" :size="15" />Terminer le comptage</button>
@@ -103,7 +103,7 @@
             <template v-if="cur.owner && cur.inventory.Mode === 'count'"><td class="num">{{ fmtNum(it.StartQty) }}</td><td class="num">{{ fmtNum(it.before) }}</td><td class="num">{{ it.pendingSales.length ? '⚠ ' : '' }}{{ fmtNum(it.during) }}</td><td class="num">{{ fmtNum(it.after) }}</td><td class="num">{{ fmtNum(it.expected) }}</td></template>
             <td class="num"><b v-if="cur.inventory.Mode === 'check'">{{ it.constat || '-' }}</b><b v-else>{{ it.counted === null ? '-' : fmtNum(it.counted) }}</b></td>
             <td v-if="cur.owner && cur.inventory.Mode === 'count'" class="num"><b v-if="it.gap !== null" :style="{ color: it.gap < 0 ? 'var(--danger)' : it.gap > 0 ? 'var(--price)' : '' }">{{ it.gap > 0 ? '+' : '' }}{{ fmtNum(it.gap) }}</b></td>
-            <td style="font-size:12px">{{ it.countedBy.join(', ') }}</td>
+            <td style="font-size:12px">{{ (it.countedBy || []).join(', ') }}</td>
             <td style="white-space:nowrap"><button v-if="canCount" class="btn ghost sm" @click="count(it)">{{ it.counted === null ? 'Compter' : '+ Ajouter' }}</button></td>
           </tr>
           <tr v-if="openRows[it.ItemID]" class="detail"><td></td><td :colspan="cur.owner ? 13 : 7">
@@ -133,8 +133,7 @@
     </div>
     <div class="fGrid">
       <template v-if="nw.kind === 'stock'">
-        <div class="field"><label>Méthode</label><select v-model="nw.mode"><option value="count">Comptage des quantités</option><option value="check">Contrôle de rayon (sans quantités)</option></select></div>
-        <div class="field"><label>Périmètre</label><select v-model="nw.scope"><option value="global">Global (tous les médicaments actifs)</option><option value="zones">Partiel (par rayon)</option></select></div>
+        <div class="field full"><label>Périmètre</label><select v-model="nw.scope"><option value="global">Global (tous les médicaments suivis en stock)</option><option value="zones">Partiel (par rayon)</option></select></div>
       </template>
       <template v-if="nw.kind === 'dispensation'">
         <div class="field"><label>Délivrés du</label><input v-model="nw.periodFrom" type="date"></div>
@@ -158,22 +157,41 @@
     <template #footer><button class="btn primary" @click="create"><AppIcon name="check" :size="15" />Créer le brouillon</button></template>
   </AppModal>
 
-  <!-- QR code commun de l'équipe -->
-  <AppModal v-if="qr" title="Compter avec mon téléphone" icon="pos" @close="closeQr">
-    <div class="qrBox">
-      <img :src="qr.img" alt="QR code de l'inventaire">
-      <ol>
-        <li>Ouvrez l'appareil photo du téléphone (ou une application de lecture de QR code).</li>
-        <li>Visez ce QR code et ouvrez le lien proposé.</li>
-        <li>Tapez votre prénom et votre nom, puis « Commencer à compter ».</li>
-      </ol>
-      <a class="qrUrl" :href="qr.url" target="_blank" rel="noopener">{{ qr.url.split('?')[0] }}</a>
-      <div v-if="!phones.length" class="waiting"><span class="spin"></span>En attente du téléphone…</div>
-      <div v-else class="phonesOk"><b>{{ phones.length }} téléphone(s) relié(s)</b><span v-for="p in phones" :key="p.CounterID" class="pill ok">{{ p.Name }}{{ p.Finished === 'YES' ? ' ✓' : '' }}</span></div>
-      <p class="fHint">Même QR code pour toute l'équipe, valable 12 heures, au nom de {{ session.user.name || session.user.username }}. Le téléphone doit être sur le même Wi-Fi que la pharmacie.</p>
+  <!-- ajouter des compteurs : un QR code commun, chaque téléphone relié reçoit sa part (rayons, lettres) -->
+  <AppModal v-if="qr" title="Ajouter des compteurs" icon="users" size="lg" @close="closeQr">
+    <div class="qrGrid">
+      <div class="qrBox">
+        <img :src="qr.img" alt="QR code de l'inventaire">
+        <ol>
+          <li>Faites scanner ce QR code, ou envoyez le lien par WhatsApp.</li>
+          <li>Le compteur ouvre le lien, tape son prénom et son nom, puis compte : <b>scan du code-barres</b>, <b>voix</b> ou <b>recherche</b>.</li>
+          <li>Chaque comptage arrive ici aussitôt. Donnez à chacun ses rayons pour vous répartir le travail.</li>
+        </ol>
+        <a class="qrUrl" :href="qr.url" target="_blank" rel="noopener">{{ qr.url.split('?')[0] }}</a>
+        <div class="waRow">
+          <input v-model="waTo" type="tel" placeholder="Numéro WhatsApp du compteur" aria-label="Numéro WhatsApp du compteur">
+          <button class="btn wa" :disabled="!waTo" @click="sendWa"><AppIcon name="whatsapp" :size="15" />Envoyer le lien</button>
+        </div>
+        <div class="rowFlex" style="gap:6px;justify-content:center;flex-wrap:wrap">
+          <button class="btn ghost sm" @click="copyLink"><AppIcon name="copy" :size="13" />Copier le lien</button>
+          <a class="btn ghost sm" :href="qr.url" target="_blank" rel="noopener"><AppIcon name="pos" :size="13" />Ouvrir sur ce poste</a>
+        </div>
+        <p class="fHint" style="text-align:center">QR code valable 12 heures{{ cur && cur.inventory.qrExpiresAt ? ' (jusqu\'au ' + fmtDateTime(cur.inventory.qrExpiresAt) + ')' : '' }}, au nom de {{ session.user.name || session.user.username }}.
+          En afficher un nouveau remplace l'ancien sans déconnecter les téléphones déjà reliés. Le compteur ne voit jamais le stock attendu.</p>
+      </div>
+      <div class="phList">
+        <h4><AppIcon name="users" :size="15" /> Téléphones reliés <span class="pill">{{ phones.length }}</span></h4>
+        <div v-if="!phones.length" class="waiting"><span class="spin"></span>En attente d'un téléphone…</div>
+        <div v-for="p in phones" :key="p.CounterID" class="phItem">
+          <div class="phTop"><b>{{ p.Name }}</b><span v-if="p.Finished === 'YES'" class="pill ok">✓ a terminé</span><span v-else class="pill">{{ p.entries || 0 }} comptage(s)</span></div>
+          <div class="fHint" style="margin:2px 0 6px">{{ p.zones && p.zones.length ? 'Rayons : ' + p.zones.join(', ') : 'Tous les rayons' }}{{ p.RangeFrom || p.RangeTo ? ' · produits de ' + (p.RangeFrom || 'A') + ' à ' + (p.RangeTo || 'Z') : '' }}{{ p.current ? ' · compte : ' + p.current : '' }}</div>
+          <div class="rowFlex" style="gap:5px"><button class="btn secondary sm" @click="part(p)"><AppIcon name="layers" :size="13" />Rayons</button><button class="btn ghost sm" @click="disconnect(p)">Déconnecter</button></div>
+        </div>
+      </div>
     </div>
     <template #footer>
       <button class="btn secondary" :disabled="!phones.length" @click="disconnectPhones"><AppIcon name="x" :size="15" />Déconnecter les téléphones</button>
+      <button class="btn ghost" @click="disableQr">Désactiver le lien</button>
       <button class="btn primary" @click="closeQr">Fermer</button>
     </template>
   </AppModal>
@@ -181,7 +199,8 @@
   <!-- validation -->
   <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
     <p class="dlgText">Seuls les lots comptés sont corrigés, et seulement de leur écart : les ventes faites depuis le comptage sont conservées. Les lots déclarés qui n'existaient pas sont créés. La validation est définitive.</p>
-    <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés (inchangés)<b>{{ cur.summary.toCount }}</b></div>
+    <p v-if="cur.summary.zeroUncounted" class="dlgText" style="color:var(--danger)"><b>Inventaire de démarrage (ou global de l'ancienne version) : chaque lot en stock qui n'a pas été compté passe à zéro.</b></p>
+    <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés ({{ cur.summary.zeroUncounted ? 'mis à zéro' : 'inchangés' }})<b>{{ cur.summary.toCount }}</b></div>
       <div v-if="cur.inventory.Mode === 'count'" class="sumChip">Écarts au-delà du seuil<b>{{ cur.summary.overThreshold }}</b></div><div class="sumChip">Ventes sans décision (comptées « avant »)<b>{{ cur.summary.pendingDecisions }}</b></div></div>
     <div v-if="cur.summary.rackChanges.length" class="card" style="margin:10px 0"><div class="cardBody">
       <b>Trouvés dans un autre rayon que celui de leur fiche</b>
@@ -237,7 +256,22 @@ const canW = computed(() => session.canWrite('inventories'));
 const st = computed(() => (cur.value ? cur.value.inventory.Status : ''));
 const canCount = computed(() => canW.value && ['Counting', 'ToValidate'].includes(st.value) && (st.value === 'Counting' || cur.value.owner));
 const FILTERS = computed(() => (cur.value && cur.value.inventory.Mode === 'check' ? { all: 'Tous', todo: 'À compter', done: 'Vus', check: 'À vérifier' } : { all: 'Tous', todo: 'À compter', done: 'Comptés', gaps: 'Écarts' }));
-const listCols = [{ key: 'InvID', label: 'N°' }, { key: 'Title', label: 'Nom' }, { key: 'Mode', label: 'Type' }, { key: 'Scope', label: 'Périmètre' }, { key: 'CreatedAt', label: 'Créé', format: fmtDate }, { key: 'Counted', label: 'Comptés', num: true }, { key: 'Items', label: 'Lots', num: true }, { key: 'Counters', label: 'Compteurs', num: true }, { key: 'Status', label: 'État' }];
+const listCols = [{ key: 'InvID', label: 'N°' }, { key: 'Title', label: 'Nom' }, { key: 'Mode', label: 'Type' }, { key: 'Scope', label: 'Périmètre' }, { key: 'CreatedAt', label: 'Créé', format: fmtDate }, { key: 'Counted', label: 'Comptages', num: true }, { key: 'Status', label: 'État' }];
+function scopeLabel(row) {
+  if (row.Kind === 'dispensation') return 'Délivrés du ' + fmtDate(row.PeriodFrom) + ' au ' + fmtDate(row.PeriodTo);
+  if (row.Scope !== 'zones') return row.Kind === 'opening' ? 'Tout le catalogue' : 'Global';
+  const z = JSON.parse(row.ZonesJSON || '[]');
+  return 'Rayons : ' + [...z, ...(row.IncludeNoZone === 'YES' ? ['sans rayon'] : [])].join(', ');
+}
+const waTo = ref('');
+function sendWa() {
+  const n = String(waTo.value || '').replace(/[^0-9]/g, '');
+  const num2 = n.length === 9 ? '221' + n : n;
+  const txt = 'Inventaire ' + (cur.value ? cur.value.inventory.Title : '') + ' : ouvrez ce lien pour compter avec votre téléphone (tapez votre prénom et votre nom) :\n' + qr.value.url;
+  window.open('https://wa.me/' + num2 + '?text=' + encodeURIComponent(txt), '_blank', 'noopener');
+}
+async function copyLink() { try { await navigator.clipboard.writeText(qr.value.url); ui.toast('Lien copié.'); } catch (e) { ui.toast('Copie impossible : sélectionnez le lien.', true); } }
+const fmtDateTime = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); };
 const shown = computed(() => {
   if (!cur.value) return [];
   const t = q.value.toLowerCase();
@@ -287,7 +321,7 @@ async function act(what, title, msg, danger) {
 async function finish() {
   const s = cur.value.summary;
   const pending = cur.value.counters.filter((c) => c.Via === 'phone' && c.Disconnected !== 'YES' && c.Finished !== 'YES').map((c) => c.Name);
-  const msg = `${s.toCount} lot(s) non compté(s) resteront inchangés.` + (pending.length ? `<br><b>${pending.join(', ')}</b> n'a pas encore indiqué avoir terminé : des comptages peuvent encore être sur son téléphone.` : '');
+  const msg = `${s.toCount} lot(s) non compté(s) ${s.zeroUncounted ? '<b>passeront à zéro</b> à la validation (inventaire de démarrage)' : 'resteront inchangés'}.` + (pending.length ? `<br><b>${pending.join(', ')}</b> n'a pas encore indiqué avoir terminé : des comptages peuvent encore être sur son téléphone.` : '');
   act('finish', 'Terminer le comptage', msg);
 }
 async function showQr() {
@@ -317,7 +351,10 @@ async function countHere() {
   try { localStorage.setItem('pharmapos-inv-self-' + id, JSON.stringify({ counterToken: r.counterToken, name: r.name })); } catch (e) { /* stockage indisponible */ }
   location.href = '/inventaire?self=' + encodeURIComponent(id);
 }
-async function disableQr() { await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/qr`)); qr.value = null; open(cur.value.inventory.InvID, true); }
+async function disableQr() {
+  if (!(await ui.confirm('Désactiver le lien', 'Le QR code et le lien ne fonctionneront plus pour de nouveaux téléphones. Les téléphones déjà reliés continuent de compter.', 'Désactiver'))) return;
+  await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/qr`)); qr.value = null; open(cur.value.inventory.InvID, true);
+}
 async function count(it) {
   const f = await ui.form({ title: it.ProductName, icon: 'layers', okLabel: 'Valider', message: `Lot ${it.LotNo || '-'} · ${it.ExpiryDate || 'sans date'}. ${cur.value.inventory.Mode === 'check' ? '1 = présent, 0 = vérifié absent.' : 'Nombre de boîtes (0 = vérifié, absent). Ce comptage s\'ajoute à ceux des autres zones.'}`,
     fields: [{ key: 'qty', label: cur.value.inventory.Mode === 'check' ? 'Présent ?' : 'Boîtes', type: 'number', value: cur.value.inventory.Mode === 'check' ? 1 : '' }, { key: 'zone', label: 'Zone', type: 'text', value: it.Zone, options: zones.value }] });
@@ -378,12 +415,13 @@ async function part(c) {
   if (!f) return;
   const zs = f.zones.split(',').map((x) => x.trim()).filter(Boolean);
   const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/counters/${c.CounterID}/part`, { zones: zs, rangeFrom: f.from, rangeTo: f.to }); return true; });
-  if (ok) open(cur.value.inventory.InvID, true);
+  if (ok) { open(cur.value.inventory.InvID, true); if (qr.value) pollPhones(); }
 }
 async function disconnect(c) {
   if (!(await ui.confirm('Déconnecter', `Retirer le téléphone de <b>${c.Name}</b> ? Ses comptages déjà reçus sont conservés.`, 'Déconnecter', true))) return;
   await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/counters/${c.CounterID}`));
   open(cur.value.inventory.InvID, true);
+  if (qr.value) pollPhones();
 }
 async function validate() {
   const changes = cur.value.summary.rackChanges.filter((rc) => rackSel.value.includes(rc.productId));
@@ -415,6 +453,15 @@ onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.ro
 .kind small { color: var(--muted); font-size: 11.5px; }
 .kind.on { border-color: var(--brand); background: var(--softer); box-shadow: 0 0 0 2px var(--brand) inset; }
 @media (max-width: 560px) { .kinds { grid-template-columns: 1fr; } }
+.qrGrid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 760px) { .qrGrid { grid-template-columns: 1fr; } }
+.phList { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--softer); display: grid; gap: 8px; align-content: start; min-height: 200px; }
+.phList h4 { margin: 0; display: flex; align-items: center; gap: 6px; }
+.phItem { background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 9px 10px; }
+.phTop { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+.waRow { display: flex; gap: 6px; width: 100%; }
+.waRow input { flex: 1; min-width: 0; }
+.btn.wa { background: #25D366; color: #fff; border-color: #25D366; }
 .qrBox { display: grid; justify-items: center; gap: 10px; text-align: left; }
 .qrBox img { width: 220px; height: 220px; border-radius: 12px; border: 1px solid var(--line); padding: 6px; background: #fff; }
 .qrBox ol { margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.6; justify-self: stretch; }

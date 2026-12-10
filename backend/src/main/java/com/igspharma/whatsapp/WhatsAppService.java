@@ -63,6 +63,11 @@ public class WhatsAppService {
         m.put("STOCK_CONTROL_GAP", "Écart de stock constaté à la caisse");
         m.put("PRICE_OVERRIDE", "Prix modifié à la caisse");
         m.put("SALE_CANCELLED", "Vente annulée / avoir");
+        m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
+        m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");
+        m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");
+        m.put("WATCHED_SALE", "Vente d'un produit surveillé");
+        m.put("MONTHLY_STATEMENT", "Résumé financier du mois (le 1er)");
         return m;
     }
 
@@ -129,6 +134,15 @@ public class WhatsAppService {
         List<Map<String, Object>> rows = jdbc.queryForList("select * from whatsapp_settings where tenant_id = ?",
                 TenantContext.requireTenantId());
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * Crée la ligne de réglages de la pharmacie si elle n'existe pas, sans couper les envois : sans ligne, les
+     * alertes partent dès que le numéro de la plateforme est configuré ; la ligne créée garde ce comportement.
+     */
+    public void ensureSettingsRow(UUID tenant) {
+        jdbc.update("insert into whatsapp_settings (tenant_id, enabled) values (?, ?) on conflict (tenant_id) do nothing",
+                tenant, platformAvailable());
     }
 
     private boolean platformAvailable() {

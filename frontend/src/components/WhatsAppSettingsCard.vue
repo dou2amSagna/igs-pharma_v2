@@ -15,10 +15,15 @@
         <div class="field"><label>Numéros supplémentaires (séparés par des virgules)</label><input v-model="w.extraNumbers" type="text" placeholder="221770000000, 221780000000">
           <div v-if="suggest" class="fHint">Le numéro « propriétaire » des réglages de caisse ({{ suggest }}) n'y figure pas. <a href="#" @click.prevent="addSuggest">L'ajouter</a></div></div>
 
-        <b class="secT">Alertes envoyées</b>
-        <div class="alGrid">
-          <label v-for="(l, k) in w.alertLabels" :key="k" class="chk"><input v-model="w.alerts[k]" type="checkbox"> {{ l }}</label>
-        </div>
+        <b class="secT">Alertes au propriétaire</b>
+        <div class="fHint">Le propriétaire reçoit une notification dans l'application et un message WhatsApp quand un membre de l'équipe fait une de ces opérations. Rien n'est envoyé quand c'est le propriétaire lui-même qui agit.</div>
+        <div class="tScroll"><table class="dt alTable">
+          <thead><tr><th>Opération</th><th style="width:170px;text-align:center">Prévenir sur WhatsApp</th></tr></thead>
+          <tbody><tr v-for="(l, k) in w.alertLabels" :key="k">
+            <td><b>{{ l }}</b><small v-if="ALERT_HELP[k]">{{ ALERT_HELP[k] }}</small></td>
+            <td style="text-align:center"><label class="switch" style="margin:0;justify-content:center"><input v-model="w.alerts[k]" type="checkbox" :aria-label="'Prévenir : ' + l"><span class="tr"></span></label></td>
+          </tr></tbody>
+        </table></div>
 
         <details :open="!w.configured || w.source !== 'PLATFORM'">
           <summary><b>Compte Meta WhatsApp Business de la pharmacie</b> <small style="color:var(--muted)">(facultatif si le numéro IGS Pharma est proposé)</small></summary>
@@ -77,6 +82,20 @@ const oCols = [
   { key: 'createdAt', label: 'Date', format: (v) => at(v) }, { key: 'alertLabel', label: 'Alerte' }, { key: 'dest', label: 'Destinataire' },
   { key: 'body', label: 'Message', format: (v) => String(v || '').slice(0, 90) }, { key: 'via', label: 'Envoi' }, { key: 'statusLabel', label: 'État' }
 ];
+// précisions affichées sous chaque type d'alerte (libellés fournis par le serveur)
+const ALERT_HELP = {
+  CASH_SESSION_OPENED: 'Une caisse est ouverte, avec le fond de caisse.',
+  CASH_SESSION_CLOSED: 'Rapport de clôture : ventes, encaissements par mode, écart.',
+  CASH_GAP: "Écart entre le compté et l'attendu au-delà du seuil (Caisse et stock).",
+  STOCK_CONTROL_GAP: 'Contrôle de stock à la caisse qui ne correspond pas au logiciel.',
+  PRICE_OVERRIDE: 'Prix changé à la caisse, avec le motif.',
+  SALE_CANCELLED: 'Vente entière ou ligne annulée, avoir.',
+  RX_NO_PRESCRIBER: "Médicament de la liste I ou II délivré sans prescripteur (la vente n'est pas bloquée).",
+  DRAWER_OPENED: 'Tiroir ouvert sans dispensation, avec le motif.',
+  DELIVERY_CORRECTED: "Quantité, article ou code d'un BL corrigé après son enregistrement.",
+  WATCHED_SALE: 'Produits de la liste « Produits surveillés à la vente » ci-dessous.',
+  MONTHLY_STATEMENT: 'Le 1er du mois : CA, marge, dispensations et trésorerie du mois écoulé (PDF dans Finances › Résumé financier).'
+};
 const digits = (v) => { const x = String(v || '').replace(/\D/g, ''); return x.length === 9 ? '221' + x : x; };
 const suggest = computed(() => {
   const p = digits(session.settings && session.settings.CloseNotifyPhone);
@@ -135,7 +154,7 @@ onMounted(load);
 <style scoped>
 .cardHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .secT { display: block; margin: 12px 0 4px; font-size: 13.5px; }
-.alGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 12px; }
+.alTable td small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 details { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
 summary { cursor: pointer; }
 .waBtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
