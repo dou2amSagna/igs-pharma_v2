@@ -300,6 +300,14 @@ route('GET', '/catalog', async ({ query }) => {
   return { rows, total: r.totalElements || rows.length };
 });
 
+/* -------------------------------------------- classement du catalogue (référentiel) */
+// contrôle à blanc (apply false) puis enregistrement ; seuls les champs vides des articles sont remplis
+route('POST', '/tenants/:code/catalog/classify', async ({ params, body }) => {
+  const id = await tenantIdOf(params.code);
+  const q = new URLSearchParams({ apply: String(!!body?.apply), shelves: String(!!body?.shelves) });
+  return c.post('/tenants/' + id + '/catalog/classify?' + q, {});
+});
+
 /* -------------------------------------------------------------- migration IGS v1 */
 route('GET', '/tenants/:code/migration', async ({ params }) => {
   const id = await tenantIdOf(params.code);

@@ -161,6 +161,9 @@
       <div class="chk"><label v-for="c in info.checklist" :key="c.k" class="cxChk"><input type="checkbox" :checked="!!plan.Checklist[c.k]" @change="toggleCheck(c.k, $event.target.checked)"> <span>{{ c.label }}<small v-if="plan.Checklist[c.k]"> · {{ fd(plan.Checklist[c.k].at) }}, {{ plan.Checklist[c.k].by }}</small></span></label></div>
     </div>
 
+    <!-- ============ classement du catalogue ============ -->
+    <CClassify :code="code" :name="name" />
+
     <!-- ============ historique ============ -->
     <div class="cxCard"><h2>Historique des imports</h2>
       <p v-if="!info.batches.length" class="cxEmpty">Aucun import pour l'instant.</p>
@@ -175,6 +178,7 @@
 <script setup>
 import { ref, computed, reactive, onMounted } from 'vue';
 import AppIcon from '../../components/AppIcon.vue';
+import CClassify from './CClassify.vue';
 import { useUi } from '../../stores/ui.js';
 import { capi, consoleToken } from '../../utils/consoleApi.js';
 import { API_ORIGIN, fileToBase64 } from '../../utils/format.js';
