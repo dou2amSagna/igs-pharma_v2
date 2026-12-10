@@ -87,6 +87,8 @@
       </div></div>
 
       <ReadingTypesCard />
+
+      <WhatsAppSettingsCard v-if="canWa" style="grid-column:1/-1" />
     </div>
 
     <ArchivePanel style="margin-top:16px" />
@@ -103,6 +105,7 @@ import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import ArchivePanel from '../components/ArchivePanel.vue';
 import ReadingTypesCard from '../components/ReadingTypesCard.vue';
+import WhatsAppSettingsCard from '../components/WhatsAppSettingsCard.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -119,6 +122,7 @@ Toggle.props = ['modelValue', 'label'];
 Toggle.emits = ['update:modelValue'];
 
 const session = useSession();
+const canWa = (() => { const p = (session.permissions && session.permissions.javaPermissions) || []; return session.isAdmin || p.includes('settings:write'); })();
 const pos = usePos();
 const ui = useUi();
 const s = ref(null);

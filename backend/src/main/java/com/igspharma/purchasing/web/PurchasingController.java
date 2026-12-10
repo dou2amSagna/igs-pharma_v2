@@ -232,7 +232,7 @@ public class PurchasingController {
     @Operation(summary = "Valider le BL : entrée en stock par lot, prix d'achat, détail CH, suivi de la commande")
     @PostMapping("/deliveries/{id}/validate")
     public PurchasingDtos.DeliveryResponse validate(@PathVariable UUID id,
-                                                    @RequestBody(required = false) PurchasingDtos.ValidateRequest req) {
+                                                    @jakarta.validation.Valid @RequestBody(required = false) PurchasingDtos.ValidateRequest req) {
         return deliveries.validate(id, req);
     }
 

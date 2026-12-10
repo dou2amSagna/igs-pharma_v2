@@ -17,6 +17,7 @@
         <div v-if="hrBell.length" class="bellWrap"><button class="tbBtn bell" title="Alertes : personnel, documents officiels" @click="bellOpen = !bellOpen"><AppIcon name="alert" /><span class="bellN">{{ hrBell.length }}</span></button>
           <div v-if="bellOpen" class="bellMenu"><div class="bellHead">Personnel (Espace RH) et documents</div><a v-for="(b, i) in hrBell" :key="i" href="#" @click.prevent="bellOpen = false; $router.push(b.to)">{{ b.label }}</a></div></div>
         <NotifBell />
+        <button v-if="session.has('messages') && off.online" class="tbBtn bell" :title="chat.unread ? chat.unread + ' message(s) non lu(s)' : 'Messagerie de l\'équipe'" @click="$router.push('/messages')"><AppIcon name="mail" /><span v-if="chat.unread" class="bellN">{{ chat.unread }}</span></button>
         <button v-if="session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
           <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
         </button>
@@ -59,6 +60,7 @@
             <router-link v-else :to="'/' + n.path" class="navItem" :class="{ offDim: !off.online && !OFFLINE_OK.includes(n.module) }" active-class="active" @click="sideOpen = false">
               <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}
               <span v-if="n.path === 'orders' && pos.heldCount" class="badge">{{ pos.heldCount }}</span>
+              <span v-if="n.path === 'messages' && chat.unread" class="badge">{{ chat.unread }}</span>
             </router-link>
           </template>
         </nav>
@@ -119,6 +121,8 @@
       <button class="fabBtn" :title="helpOpen ? 'Fermer' : 'Aide et support'" @click="toggleHelp"><AppIcon :name="helpOpen ? 'x' : 'help'" :size="22" /><span v-if="supportUnread && !helpOpen" class="fabBadge">{{ supportUnread }}</span></button>
     </div>
     <div id="scrim" :class="{ show: sideOpen }" @click="sideOpen = false"></div>
+    <!-- appels audio / vidéo : sonnerie et appel en cours visibles sur toutes les pages -->
+    <CallOverlay v-if="session.has('messages')" />
 
     <nav id="mobileTabs">
       <div class="inner">
@@ -145,6 +149,8 @@ import { useScanner } from '../stores/scanner.js';
 import { useOffline } from '../stores/offline.js';
 import JournalModal from '../components/JournalModal.vue';
 import NotifBell from '../components/NotifBell.vue';
+import CallOverlay from '../components/chat/CallOverlay.vue';
+import { useChat } from '../stores/chat.js';
 import AssistantChat from '../components/AssistantChat.vue';
 import { assistantOpen } from '../utils/assistant.js';
 const setAi = (v) => { assistantOpen.value = v; };
@@ -155,6 +161,7 @@ import { assetUrl, roleLabel } from '../utils/format.js';
 
 const session = useSession();
 const pos = usePos();
+const chat = useChat();
 const ui = useUi();
 const router = useRouter();
 const route = useRoute();
@@ -251,6 +258,7 @@ const navItems = computed(() => {
     if (n.sec) { pending = n; return; }
     if (!session.sees(n)) return;
     if (rhItems.value.length && ['hrspace', 'clock'].includes(n.module)) return;
+    if (n.hide) return; // page ouverte par un onglet d'une autre (ex. proformas dans Factures)
     if (n.bottom) return; // regroupé en bas du menu (assistant, aide et support, administration)
     if (pending) { out.push(pending); pending = null; }
     out.push(n);
@@ -293,6 +301,7 @@ async function refreshAll() {
 async function signOut() {
   if (!(await ui.confirm('Déconnexion', 'Se déconnecter de la caisse ?', 'Se déconnecter'))) return;
   useScanner().stop();
+  chat.stop();
   off.endOfflineSession();
   await session.logout();
   pos.$reset();
@@ -348,6 +357,8 @@ onMounted(async () => {
   if (off.online && session.token !== 'offline') off.afterLogin();
   document.addEventListener('keydown', onKey);
   session.loadLists();
+  // messagerie temps réel (messages, présence, appels entrants)
+  if (off.online && session.token !== 'offline' && session.has('messages')) chat.start();
   // charge la session de caisse ouverte pour la pastille du bandeau
   if (session.has('pos') && !pos.loaded) { try { await pos.load(); } catch (e) { /* affiché par la page */ } }
 });

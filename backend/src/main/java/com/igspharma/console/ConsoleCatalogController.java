@@ -6,6 +6,7 @@ import com.igspharma.importexport.ImportJob;
 import com.igspharma.importexport.ImportService;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantAdminService;
+import com.igspharma.reference.CatalogClassifyService;
 import com.igspharma.reference.CatalogLoadService;
 import com.igspharma.reference.ReferenceCatalogService;
 import com.igspharma.reference.domain.GlobalCategory;
@@ -46,6 +47,7 @@ public class ConsoleCatalogController {
 
     private final ReferenceCatalogService reference;
     private final CatalogLoadService loader;
+    private final CatalogClassifyService classifier;
     private final ImportService imports;
     private final TenantAdminService tenants;
 
@@ -175,6 +177,22 @@ public class ConsoleCatalogController {
     public CatalogLoadService.LoadResult load(@PathVariable UUID tenantId, @RequestBody CatalogLoadService.LoadRequest req) {
         Tenant t = tenants.load(tenantId);
         return TenantContext.asTenant(t.getId(), t.getCode(), () -> loader.load(req));
+    }
+
+    @Operation(summary = "Classer le catalogue d'une pharmacie selon le référentiel (catégories R1 à R22, rubrique, famille, rayons)",
+            description = "Pour une pharmacie reprise d'un autre logiciel. Par défaut, contrôle à blanc : rien n'est enregistré, le "
+                    + "rapport donne pour chaque article le rayon proposé et la façon dont il a été trouvé (fiche liée, code, nom "
+                    + "identique ou approché, forme lue dans le nom…). apply=true enregistre. Seuls les champs vides sont remplis : "
+                    + "le classement déjà saisi, le stock, les prix et les ventes ne changent pas. shelves=true crée aussi les "
+                    + "rayons R1 à R22 et y range les articles qui n'ont pas de rayon.")
+    @PreAuthorize(ConsoleRoles.WRITE)
+    @PostMapping("/tenants/{tenantId}/catalog/classify")
+    public CatalogClassifyService.Report classify(@PathVariable UUID tenantId,
+                                                  @RequestParam(defaultValue = "false") boolean apply,
+                                                  @RequestParam(defaultValue = "false") boolean shelves) {
+        Tenant t = tenants.load(tenantId);
+        return TenantContext.asTenant(t.getId(), t.getCode(),
+                () -> classifier.classify(new CatalogClassifyService.Options(apply, shelves)));
     }
 
     @Operation(summary = "Importer pour une pharmacie : catalogue (PRODUCTS), inventaire (OPENING_STOCK), CATEGORIES")

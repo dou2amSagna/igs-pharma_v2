@@ -49,7 +49,9 @@ public class SyncDataService {
     public record BatchLine(UUID id, String lotNumber, LocalDate expiryDate, int sealedBoxes, int looseUnits) {
     }
 
-    public record CatalogItem(ProductResponse product, List<BatchLine> batches) {
+    /** reserve : boîtes rangées en réserve (null si l'article n'a pas de réserve enregistrée). */
+    public record CatalogItem(ProductResponse product, List<BatchLine> batches,
+                              com.igspharma.stock.ShelfReserveService.ReserveInfo reserve) {
     }
 
     /** {@code next} : valeur de {@code since} à utiliser une fois toutes les pages reçues. */
@@ -77,6 +79,7 @@ public class SyncDataService {
     private final com.igspharma.pos.domain.CashSessionRepository cashSessions;
     private final TenantRepository tenants;
     private final UserRepository users;
+    private final com.igspharma.stock.ShelfReserveService shelfReserve;
 
     @Transactional(readOnly = true)
     public CatalogPage catalog(Instant since, int page, int size) {
@@ -89,9 +92,11 @@ public class SyncDataService {
                 .sorted(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsLast(Comparator.naturalOrder())))
                 .collect(Collectors.groupingBy(Batch::getProductId, Collectors.mapping(b -> new BatchLine(b.getId(),
                         b.getLotNumber(), b.getExpiryDate(), b.getSealedBoxes(), b.getLooseUnits()), Collectors.toList())));
+        Map<UUID, com.igspharma.stock.ShelfReserveService.ReserveInfo> reserves =
+                shelfReserve.reservesFor(p.getContent().stream().map(Product::getId).toList());
         List<CatalogItem> items = new ArrayList<>();
         for (ProductResponse r : responses) {
-            items.add(new CatalogItem(r, lots.getOrDefault(r.id(), List.of())));
+            items.add(new CatalogItem(r, lots.getOrDefault(r.id(), List.of()), reserves.get(r.id())));
         }
         return new CatalogPage(items, page, p.hasNext(), next, p.getTotalPages());
     }

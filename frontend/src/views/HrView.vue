@@ -5,6 +5,8 @@
   <div v-if="alerts.length" class="hrBell"><AppIcon name="alert" :size="15" /><span v-for="a in alerts" :key="a.label" class="pill warn" style="cursor:pointer" @click="followAlert(a)">{{ a.label }}</span></div>
   <div class="tabs hrTopTabs"><button v-for="(l, k) in TABS" :key="k" :class="{ on: tab === k }" @click="$router.replace({ query: { tab: k } })">{{ l }}</button></div>
 
+  <StaffDeskPanel v-if="tab === 'desk' && full" />
+
   <!-- ================= TABLEAU DE BORD (courbes) ================= -->
   <template v-if="tab === 'dash'">
     <div v-if="!dash" class="skel" style="height:420px"></div>
@@ -685,6 +687,7 @@ import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import PlanningPublishBar from '../components/hr/PlanningPublishBar.vue';
 import PlanningRequestsCard from '../components/hr/PlanningRequestsCard.vue';
+import StaffDeskPanel from '../components/hr/StaffDeskPanel.vue';
 import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import { useSession } from '../stores/session.js';
@@ -702,7 +705,7 @@ const m = (v) => money(v, session.settings);
 const full = computed(() => session.has('hr'));
 const W = computed(() => session.canWrite('hr') || session.canWrite('hrstaff'));
 const staffOk = computed(() => session.has('hr') || session.has('hrstaff'));
-const TABS = computed(() => ({ dash: 'Tableau de bord', ...(staffOk.value ? { emp: 'Employés', plan: 'Planning et gardes', att: 'Présences', leave: 'Congés et absences' } : {}), ...(full.value || session.has('payview') ? { pay: full.value ? 'Paie et avances' : 'Paie (lecture seule)' } : {}) }));
+const TABS = computed(() => ({ dash: 'Tableau de bord', ...(staffOk.value ? { emp: 'Employés', plan: 'Planning et gardes', att: 'Présences', leave: 'Congés et absences' } : {}), ...(full.value || session.has('payview') ? { pay: full.value ? 'Paie et avances' : 'Paie (lecture seule)' } : {}), ...(full.value ? { desk: 'Demandes et notes' } : {}) }));
 const LTABS = { pending: 'Demandes à traiter', all: 'Tous les congés', bal: 'Soldes', hol: 'Jours fériés' };
 const PTABS = computed(() => (full.value ? { month: 'Paie du mois', adv: 'Avances', sav: 'Épargne', decl: 'Déclarations', params: 'Réglages de la paie', sim: 'Simulateur' } : { month: 'Paie du mois', decl: 'Déclarations' }));
 const MARITAL = ['Célibataire', 'Marié(e)', 'Divorcé(e)', 'Veuf(ve)'];
@@ -757,13 +760,13 @@ function go(k) {
   if (k === 'pay') loadPayTab();
 }
 // le menu « Espace RH » change d'onglet par l'adresse (?tab=)
-watch(() => route.query.tab, (t) => { if (t && t !== tab.value && ['dash', 'emp', 'plan', 'att', 'leave', 'pay', 'journal'].includes(t) && (['pay', 'dash'].includes(t) || staffOk.value)) go(t); });
+watch(() => route.query.tab, (t) => { if (t && t !== tab.value && ['dash', 'emp', 'plan', 'att', 'leave', 'pay', 'journal', 'desk'].includes(t) && (['pay', 'dash'].includes(t) || staffOk.value)) go(t); });
 onMounted(async () => {
   api.get('/assistant/info').then((r) => { aiOn.value = !!r.ai; }).catch(() => {});
   if (route.query.access && session.isAdmin) openAccess();
   if (staffOk.value) loadAlerts();
   const t = route.query.tab; if (route.query.flag) onlyFlag.value = true;
-  go(t && ['dash', 'emp', 'plan', 'att', 'leave', 'pay', 'journal'].includes(t) && (staffOk.value || ['dash', 'pay'].includes(t)) ? t : staffOk.value ? 'dash' : 'pay');
+  go(t && ['dash', 'emp', 'plan', 'att', 'leave', 'pay', 'journal', 'desk'].includes(t) && (staffOk.value || ['dash', 'pay'].includes(t)) ? t : staffOk.value ? 'dash' : 'pay');
   if (full.value) { try { const u = await api.get('/hr/users'); users.value = u.rows; staffCustomers.value = u.staffCustomers; } catch (e) { users.value = []; } }
   try { accOpts.value = (await api.get('/hr/pay-accounts')).rows; } catch (e) { accOpts.value = []; }
 });

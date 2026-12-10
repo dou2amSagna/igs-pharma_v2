@@ -20,6 +20,7 @@
         <select v-if="f.type === 'select'" v-model="f.value">
           <option v-for="o in f.options" :key="o && typeof o === 'object' ? o.value : o" :value="o && typeof o === 'object' ? o.value : o">{{ o && typeof o === 'object' ? o.label : o }}</option>
         </select>
+        <textarea v-else-if="f.type === 'textarea'" :ref="(el) => { if (i === 0) firstInput = el; }" v-model="f.value" rows="4" :placeholder="f.placeholder || ''"></textarea>
         <template v-else>
           <input :ref="(el) => { if (i === 0) firstInput = el; }" v-model="f.value" :type="f.type" :placeholder="f.placeholder || ''" :step="f.type === 'number' ? 'any' : undefined" :list="f.options ? 'dl-' + f.key : undefined">
           <datalist v-if="f.options" :id="'dl-' + f.key"><option v-for="o in f.options" :key="o" :value="o" /></datalist>

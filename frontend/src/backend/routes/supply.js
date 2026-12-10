@@ -65,7 +65,7 @@ route('POST', '/supply/orders/:id/receive', async ({ params, body }) => {
   const o = await java.get('/purchasing/orders/' + params.id);
   const lines = (body.lines || []).map((l) => ({ productId: l.productId, quantity: Math.round(Number(l.qty) * (Number(l.factor) || 1)), freeQuantity: 0, lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0) }));
   let d = await java.post('/purchasing/deliveries', { supplierId: o.supplierId, orderId: o.id, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(), lines });
-  d = await validateOrDiscard(d, { allowMissingExpiry: false });
+  d = await validateOrDiscard(d, { allowMissingExpiry: false, storeMode: body.storeMode || null });
   return { purchaseId: d.number };
 });
 

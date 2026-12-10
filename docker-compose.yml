@@ -136,7 +136,24 @@ services:
       MAIL_PASSWORD: ${MAIL_PASSWORD:-}
       MAIL_SMTP_AUTH: ${MAIL_SMTP_AUTH:-false}
       MAIL_STARTTLS: ${MAIL_STARTTLS:-false}
+      # port 465 : SSL direct (activé automatiquement sur ce port)
+      MAIL_SSL: ${MAIL_SSL:-false}
       MAIL_FROM: ${MAIL_FROM:-IGS Pharma <no-reply@igs-pharma.com>}
+      MAIL_REPLY_TO: ${MAIL_REPLY_TO:-}
+      # API HTTP de Brevo (port 443) si l'hébergeur filtre les ports SMTP : renseigner BREVO_API_KEY suffit
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      # WhatsApp Business (Cloud API Meta) : valeurs par défaut, chaque pharmacie peut saisir les siennes
+      WA_TOKEN: ${WA_TOKEN:-}
+      WA_PHONE_ID: ${WA_PHONE_ID:-}
+      WA_API_VERSION: ${WA_API_VERSION:-v21.0}
+      WA_TEMPLATE: ${WA_TEMPLATE:-}
+      WA_TEMPLATE_LANG: ${WA_TEMPLATE_LANG:-fr}
+      WA_ALERT_TEMPLATE: ${WA_ALERT_TEMPLATE:-}
+      # Appels audio / vidéo (WebRTC) : serveur TURN conseillé pour les appels hors du Wi-Fi de la pharmacie
+      CALL_TURN_URLS: ${CALL_TURN_URLS:-}
+      CALL_TURN_USERNAME: ${CALL_TURN_USERNAME:-}
+      CALL_TURN_CREDENTIAL: ${CALL_TURN_CREDENTIAL:-}
       PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-admin@igs-pharma.com}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-Admin@12345}
       CONSOLE_MFA_REQUIRED: ${CONSOLE_MFA_REQUIRED:-false}

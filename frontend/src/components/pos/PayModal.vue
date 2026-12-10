@@ -206,6 +206,8 @@ async function confirm() {
   busy.value = false;
   if (r) emit('paid', r);
 }
+// raccourci de la caisse : Ctrl seul valide l'encaissement ouvert
+defineExpose({ confirm, busy });
 </script>
 
 <style scoped>

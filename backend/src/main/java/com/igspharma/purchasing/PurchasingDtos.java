@@ -117,9 +117,18 @@ public final class PurchasingDtos {
      * {@code deferIncomplete} : les lignes sans péremption valide (absente ou déjà passée) restent en attente de
      * complétion, hors stock ; les autres entrent en stock.
      */
-    public record ValidateRequest(Boolean allowMissingExpiry, Boolean deferIncomplete) {
+    /**
+     * storeMode : rangement des boîtes reçues — shelf (tout au rayon, défaut), reserve (tout en réserve),
+     * fill (compléter le rayon jusqu'à son minimum x 2, le reste en réserve).
+     */
+    public record ValidateRequest(Boolean allowMissingExpiry, Boolean deferIncomplete,
+                                  @jakarta.validation.constraints.Pattern(regexp = "shelf|reserve|fill") String storeMode) {
         public ValidateRequest(Boolean allowMissingExpiry) {
-            this(allowMissingExpiry, null);
+            this(allowMissingExpiry, null, null);
+        }
+
+        public ValidateRequest(Boolean allowMissingExpiry, Boolean deferIncomplete) {
+            this(allowMissingExpiry, deferIncomplete, null);
         }
     }
 
@@ -138,7 +147,12 @@ public final class PurchasingDtos {
     public record PurchaseEntryRequest(@NotNull UUID supplierId, LocalDate deliveredOn,
                                        @Size(max = 60) String invoiceNumber, @Size(max = 1000) String notes,
                                        @NotEmpty List<@Valid DeliveryLineRequest> lines,
-                                       @Valid com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment) {
+                                       @Valid com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment,
+                                       @jakarta.validation.constraints.Pattern(regexp = "shelf|reserve|fill") String storeMode) {
+        public PurchaseEntryRequest(UUID supplierId, LocalDate deliveredOn, String invoiceNumber, String notes,
+                                    List<DeliveryLineRequest> lines, com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment) {
+            this(supplierId, deliveredOn, invoiceNumber, notes, lines, payment, null);
+        }
     }
 
     @Schema(description = "Suppression d'un achat enregistré (BL saisi deux fois…) : motif obligatoire")

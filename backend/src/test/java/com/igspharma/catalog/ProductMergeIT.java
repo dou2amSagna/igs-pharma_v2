@@ -12,6 +12,7 @@ import com.igspharma.demo.DemoDataLoader;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
 import com.igspharma.security.JwtService;
+import com.igspharma.stock.ShelfReserveService;
 import com.igspharma.stock.StockDtos;
 import com.igspharma.stock.StockService;
 import com.igspharma.support.IntegrationTest;
@@ -46,6 +47,7 @@ class ProductMergeIT extends IntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JwtService jwtService;
     @Autowired CustomFieldService fields;
+    @Autowired ShelfReserveService shelfReserve;
 
     private Tenant demo;
 
@@ -86,8 +88,9 @@ class ProductMergeIT extends IntegrationTest {
                 where c.contype = 'f' and c.confrelid = 'products'::regclass and a.attname = 'product_id'
                 """, String.class));
         assertThat(referencing).as("Nouvelle table liée aux articles : l'ajouter à ProductMergeService.REFERENCING_TABLES")
-                .isEqualTo(new TreeSet<>(java.util.stream.Stream.concat(ProductMergeService.REFERENCING_TABLES.stream(),
-                        ProductMergeService.HISTORICAL_TABLES.stream()).toList()));
+                .isEqualTo(new TreeSet<>(java.util.stream.Stream.of(ProductMergeService.REFERENCING_TABLES,
+                        ProductMergeService.HISTORICAL_TABLES, ProductMergeService.CUMULATED_TABLES)
+                        .flatMap(List::stream).toList()));
     }
 
     @Test
@@ -122,6 +125,29 @@ class ProductMergeIT extends IntegrationTest {
                 .isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> asDemo(() -> merges.merge(target, new ProductMergeService.MergeRequest(List.of(dup), null))))
                 .isInstanceOf(ApiException.class).hasMessageContaining("déjà été fusionné");
+    }
+
+    @Test
+    void reservesOfDuplicatesAreAddedToTheKeptProduct() {
+        UUID target = product("Amoxicilline 500 mg gél B/12", "6111000000031", 1, 3, 0, null);
+        UUID dup = product("AMOXICILLINE 500MG GEL", "6111000000048", 1, 2, 0, null);
+        asDemo(() -> shelfReserve.transfer(target, new ShelfReserveService.TransferRequest(2,
+                ShelfReserveService.Direction.TO_RESERVE, "Magasin A", "test", null)));
+        asDemo(() -> shelfReserve.transfer(dup, new ShelfReserveService.TransferRequest(1,
+                ShelfReserveService.Direction.TO_RESERVE, "Magasin B", "test", null)));
+
+        var result = asDemo(() -> merges.merge(target, new ProductMergeService.MergeRequest(List.of(dup), "doublon")));
+
+        assertThat(result.moved()).containsEntry("product_reserves", 1).containsEntry("reserve_transfers", 1);
+        var row = asDemo(() -> shelfReserve.rowsFor(java.util.Set.of(target))).get(target);
+        assertThat(row.reserve()).as("boîtes en réserve cumulées").isEqualTo(3);
+        assertThat(row.total()).isEqualByComparingTo("5");
+        assertThat(row.shelf()).as("au rayon = total - réserve").isEqualByComparingTo("2");
+        assertThat(row.location()).as("emplacement de l'article conservé gardé").isEqualTo("Magasin A");
+        Long left = asDemo(() -> jdbc.queryForObject("select count(*) from product_reserves where product_id = ?", Long.class, dup));
+        assertThat(left).isZero();
+        Long history = asDemo(() -> jdbc.queryForObject("select count(*) from reserve_transfers where product_id = ?", Long.class, target));
+        assertThat(history).as("historique des transferts rattaché").isEqualTo(2);
     }
 
     @Test

@@ -258,6 +258,9 @@ export const usePos = defineStore('pos', {
         const p = this.product(it.ProductID);
         if (!p || !yes(p.StockTracking)) return;
         p.CurrentStock = Math.max(it.OutOfStock === 'YES' ? 0 : -Infinity, num(p.CurrentStock) - (num(it.StockQty) || num(it.Qty)));
+        // la réserve ne dépasse jamais les boîtes restantes (le serveur la recale de même)
+        if (num(p.Reserve) > 0) p.Reserve = Math.max(0, Math.min(num(p.Reserve), Math.floor(num(p.CurrentStock) + 1e-6)));
+        p.ShelfStock = Math.round((num(p.CurrentStock) - num(p.Reserve)) * 10000) / 10000;
         // lots réellement sortis (FEFO) : la quantité restante de chaque lot est mise à jour aussitôt
         if (!Array.isArray(p.Lots)) return;
         let used = [];

@@ -19,7 +19,7 @@
     <div class="fGrid">
       <div class="field"><label>Nom du produit *</label><input v-model="f.ProductName" type="text"></div>
       <div class="field"><label>Catégorie</label><ComboBox v-model="f.Category" :options="catOptions" /></div>
-      <div class="field"><label>DCI / composition</label><ComboBox v-model="f.SubCategory" :options="session.listOpts('Product Sub Category')" placeholder="ex. Paracétamol" /></div>
+      <div class="field"><label>DCI / composition</label><ComboBox v-model="f.DCI" :options="dciOptions" placeholder="ex. Paracétamol" /></div>
       <div class="field"><label>Type de produit</label>
         <select v-model="f.ProductType"><option v-for="o in session.listOpts('Product Type', ['Médicament', 'OTC', 'Complément', 'Matériel', 'Service', 'Autre'])" :key="o">{{ o }}</option></select></div>
       <div class="field"><label>Code produit</label><input v-model="f.ProductCode" type="text" placeholder="généré à partir du nom"></div>
@@ -89,7 +89,7 @@ const fileEl = ref(null);
 const pending = ref(null);
 
 const f = reactive({
-  ProductName: p.ProductName || '', Category: p.Category || '', SubCategory: p.SubCategory || '', ProductType: p.ProductType || 'Médicament',
+  ProductName: p.ProductName || '', Category: p.Category || '', SubCategory: p.SubCategory || '', DCI: p.DCI || '', ProductType: p.ProductType || 'Médicament',
   ProductCode: p.ProductCode || '', Barcode: p.Barcode || '', Brand: p.Brand || '', SizeVolume: p.SizeVolume || '', Unit: p.Unit || '',
   SellingPrice: p.SellingPrice ?? '', PurchasePrice: p.PurchasePrice ?? '', TaxRate: p.TaxRate === null || p.TaxRate === undefined ? '' : String(p.TaxRate),
   StockTracking: p.ProductID ? (p.StockTracking === 'YES' ? 'YES' : 'NO') : 'YES', // correction : suivi du stock activé par défaut
@@ -103,11 +103,13 @@ const refQ = ref(''), refRows = ref([]);
 let refT = null;
 function searchRef() { clearTimeout(refT); refT = setTimeout(async () => { if (refQ.value.trim().length < 2) { refRows.value = []; return; } try { refRows.value = (await api.get('/refcatalog', { q: refQ.value })).rows; } catch (e) { refRows.value = []; } }, 250); }
 function useRef(r) {
-  Object.assign(f, { ProductName: r.Dosage && !r.Name.includes(r.Dosage) ? `${r.Name} ${r.Dosage}` : r.Name, ProductCode: f.ProductCode || r.Code, Barcode: f.Barcode || r.Barcode, Category: r.Category || f.Category, Unit: r.Form || f.Unit, DrugList: r.List || f.DrugList, TaxRate: r.Tva !== null && r.Tva !== undefined ? String(r.Tva) : f.TaxRate });
+  Object.assign(f, { ProductName: r.Dosage && !r.Name.includes(r.Dosage) ? `${r.Name} ${r.Dosage}` : r.Name, ProductCode: f.ProductCode || r.Code, Barcode: f.Barcode || r.Barcode, Category: r.Category || f.Category, Unit: r.Form || f.Unit, DCI: r.Dci || f.DCI, DrugList: r.List || f.DrugList, TaxRate: r.Tva !== null && r.Tva !== undefined ? String(r.Tva) : f.TaxRate });
   if (r.Price) f.SellingPrice = r.Price;
   if (r.List) f.PrescriptionRequired = 'YES';
   refRows.value = []; refQ.value = '';
 }
+// DCI déjà connues du catalogue de la pharmacie (même écriture d'une fiche à l'autre : les équivalents s'appuient dessus)
+const dciOptions = computed(() => [...new Set(pos.products.map((x) => String(x.DCI || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr')).slice(0, 3000));
 const catOptions = computed(() => [...new Set([...pos.categories.map((c) => c.CategoryName), ...session.listOpts('Product Category')])]);
 const packs = ref(packLevels(p).map((l) => ({ name: l.name, per: l.per, price: l.price || '' })));
 const retail = ref(packs.value.length > 0);
