@@ -12,6 +12,9 @@ igs:
     console-mfa-required: false
   mail:
     enabled: false
+  # aucun message WhatsApp ne part vers Meta pendant les tests : faux serveur Graph local (WhatsAppAlertIT)
+  whatsapp:
+    graph-url: http://127.0.0.1:18089
   storage:
     type: fs
     fs-path: target/test-media

@@ -89,6 +89,7 @@ public class DeliveryService {
     private final ProductCodeResolver resolver;
     private final CatalogService catalog;
     private final StockService stock;
+    private final com.igspharma.stock.ShelfReserveService shelfReserve;
     private final MediaService media;
     private final DocumentNumberService numbers;
     private final AuditService audit;
@@ -317,6 +318,17 @@ public class DeliveryService {
         List<Map<String, Object>> priceChanges = new ArrayList<>();
         for (DeliveryLine l : toReceive) {
             receive(d, s, l, prods.get(l.getProductId()), priceChanges);
+        }
+        String storeMode = req == null ? null : req.storeMode();
+        if (storeMode != null && !"shelf".equals(storeMode)) {
+            // rangement des boîtes reçues en réserve (tout, ou ce qui dépasse le besoin du rayon)
+            Map<UUID, Integer> received = new java.util.LinkedHashMap<>();
+            for (DeliveryLine l : toReceive) {
+                if (prods.get(l.getProductId()).isTrackStock()) {
+                    received.merge(l.getProductId(), l.getQuantity() + l.getFreeQuantity(), Integer::sum);
+                }
+            }
+            received.forEach((pid, boxes) -> shelfReserve.storeReceipt(pid, boxes, storeMode, "BL " + d.getNumber()));
         }
         for (DeliveryLine l : pending) {
             l.setAwaitingCompletion(true);

@@ -91,7 +91,8 @@ route('POST', '/purchases', async ({ body }) => {
   const paid = Math.round(Number(body.paidAmount) || 0);
   const d = await java.post('/purchasing/purchases', {
     supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines,
-    payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null
+    payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null,
+    storeMode: body.storeMode || null
   });
   return { purchaseId: d.number, pendingLines: d.pendingLines || 0 };
 });
@@ -255,6 +256,6 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
     lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: 0,
       lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0), vatRate: Number(l.taxRate) || 0 }))
   });
-  d = await validateOrDiscard(d, { allowMissingExpiry: true });
+  d = await validateOrDiscard(d, { allowMissingExpiry: true, storeMode: body.storeMode || null });
   return { mode: 'reception', purchaseId: d.number, created: 0 };
 });

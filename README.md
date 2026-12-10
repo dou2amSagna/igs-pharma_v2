@@ -3,9 +3,11 @@
 Plateforme SaaS multi-pharmacies (Sénégal, XOF) : caisse, stock par lot (FEFO, vente en boîte ou au détail CH),
 inventaires, tiers payant, finance, RH — avec une **console** pour l'équipe backoffice.
 
-> Phases 0 à 4 livrées côté backend : socle et console, catalogue / stock / inventaire, caisse, achats / finance,
-> **mobile et hors ligne** (pointage géolocalisé avec QR tournant, synchronisation et conflits).
-> Le front (Vue 3 + PWA) sera développé ensuite sur ce backend. Cahier des charges : `../IGS_v2_CAHIER_DES_CHARGES.md`.
+> Phases 0 à 4 livrées : socle et console, catalogue / stock / inventaire, caisse, achats / finance, **mobile et hors
+> ligne** (pointage géolocalisé avec QR tournant, synchronisation et conflits), front Vue 3 + PWA.
+> Décembre 2026 : parité avec IGS en ligne (stock rayon / réserve, contrôles et écarts, audit d'un produit, messagerie
+> et appels audio / vidéo, cartes de visite, Mon espace, courrier, téléphones compteurs d'inventaire, audit financier,
+> alertes WhatsApp automatiques, envoi des e-mails par l'API Brevo). Cahier des charges : `../IGS_v2_CAHIER_DES_CHARGES.md`.
 
 ## Démarrage rapide (local)
 
@@ -53,6 +55,7 @@ node scripts/smoke-test-phase3.mjs http://localhost:8094   # phase 3 : achats, B
 node scripts/smoke-test-catalogue-base.mjs http://localhost:8094   # rayons et catalogue de base IGS v1, chargement d'une pharmacie
 node scripts/smoke-test-phase4.mjs http://localhost:8094   # champs personnalisés, pointage QR + GPS, synchronisation hors ligne
 node scripts/smoke-test-parite-pilltrack.mjs http://localhost:8094   # rapports, export complet, stats, lots bloqués, scanner mobile, pointage par code, charges récurrentes
+node scripts/smoke-test-parite-igs-api.mjs http://localhost:8094      # rayon / réserve, écarts, audit produit, messagerie et appels, cartes, Mon espace, courrier, audit financier, WhatsApp, téléphones d'inventaire
 ```
 
 ### Qualité et sécurité (vérifiées à chaque build)
@@ -68,9 +71,11 @@ node scripts/smoke-test-parite-pilltrack.mjs http://localhost:8094   # rapports,
 | Dernier lot disputé, renvois hors ligne simultanés, numérotation continue | `ConcurrencyIT` |
 | Règles d'architecture (contrôleurs, entités tenant, audit, socle) | `ArchitectureTest` |
 | Configuration de production sûre (secrets, démo, cookies, MFA, CORS) | `ProductionSafetyCheckTest` |
+| Toute table liée aux articles est prise en charge par la fusion de doublons | `ProductMergeIT` |
+| Alertes de caisse envoyées en arrière-plan par l'API WhatsApp Business (faux serveur Graph) | `WhatsAppAlertIT` |
 
 Rapport de couverture JaCoCo : `backend/target/site/jacoco/index.html` (seuils bloquants dans `pom.xml`).
-La CI ajoute la pile Docker complète avec les 7 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
+La CI ajoute la pile Docker complète avec les 8 scénarios de bout en bout, gitleaks, Trivy et CodeQL.
 
 ### Reprise d'une pharmacie IGS v1
 
@@ -133,6 +138,8 @@ igs-pharma_v2/
 │     audit/ notification/ media/ device/
 │     reference/           référentiel global (catalogue, catégories, fournisseurs, listes, propositions)
 │     catalog/ stock/ inventory/ importexport/
+│     pos/ purchasing/ finance/ hr/   caisse, achats, finance (dont audit financier), personnel
+│     chat/ office/ whatsapp/         messagerie et appels, bureau (cartes, Mon espace, courrier), WhatsApp Business
 │     demo/                données de démonstration
 ├─ frontend/               Vue 3 + Vite + Pinia (application de la pharmacie, PWA)
 │  └─ src/backend/         traduction des appels des écrans vers l'API Java (/api/v1)

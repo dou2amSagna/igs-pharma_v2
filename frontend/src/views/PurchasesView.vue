@@ -117,6 +117,7 @@
       <div class="field"><label>Fournisseur *</label><ComboBox v-model="form.supplierName" :options="supplierOpts" :free="false" @pick="(o) => form.supplierId = o.row.SupplierID" /></div>
       <div class="field"><label>Date</label><input v-model="form.date" type="date"></div>
       <div class="field"><label>N° facture fournisseur</label><input v-model="form.invoiceNo" type="text"></div>
+      <StoreModeSelect v-model="form.storeMode" />
       <div v-if="owner" class="field"><label>Payer maintenant (montant)</label><input v-model.number="form.paidAmount" type="number" step="any" min="0"></div>
       <template v-if="owner && num(form.paidAmount) > 0">
         <div class="field"><label>Moyen</label><select v-model="form.paymentMode"><option v-for="x in PAY_MODES" :key="x">{{ x }}</option></select></div>
@@ -168,6 +169,8 @@
 </template>
 
 <script setup>
+import StoreModeSelect from '../components/StoreModeSelect.vue';
+import { lastStoreMode } from '../utils/storeMode.js';
 import { ref, computed, onMounted } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
@@ -273,7 +276,7 @@ async function openNew() {
     if (owner.value) await loadAccounts();
     return true;
   });
-  if (ok) form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', lines: [blankLine()] };
+  if (ok) form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', storeMode: lastStoreMode(), lines: [blankLine()] };
 }
 function pickProduct(ln, p) {
   ln.productId = p.ProductID;
@@ -295,7 +298,7 @@ async function save() {
     const go = await ui.confirm('Lignes sans péremption valide', waiting.length + ' ligne(s) sans date de péremption valide (' + waiting.map((l) => l.name).join(', ') + ') : elles seront enregistrées en attente de complétion et n\'entreront en stock qu\'une fois complétées (bouton Modifier du tableau). Les autres lignes entrent en stock tout de suite.', 'Enregistrer quand même');
     if (!go) return;
   }
-  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, items }));
+  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), items }));
   if (r) {
     ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
     form.value = null; pos.invalidate(); pos.products = []; load();

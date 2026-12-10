@@ -50,6 +50,17 @@ spring:
     properties:
       mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
       mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+      # port 465 : SSL direct (SMTPS) ; 587 : STARTTLS. MailDispatcher active le SSL tout seul sur le port 465.
+      mail.smtp.ssl.enable: ${MAIL_SSL:false}
+      # sans délais, un port SMTP filtré par l'hébergeur bloquait l'envoi indéfiniment (et les autres tâches planifiées)
+      mail.smtp.connectiontimeout: ${MAIL_CONNECT_TIMEOUT_MS:10000}
+      mail.smtp.timeout: ${MAIL_READ_TIMEOUT_MS:20000}
+      mail.smtp.writetimeout: ${MAIL_WRITE_TIMEOUT_MS:20000}
+  task:
+    scheduling:
+      # plusieurs tâches planifiées (e-mails, WhatsApp, appairages, rappels) : une tâche lente ne bloque plus les autres
+      pool:
+        size: ${SCHEDULER_POOL_SIZE:4}
 
 server:
   port: ${PORT:8080}
@@ -122,6 +133,25 @@ igs:
   mail:
     enabled: ${MAIL_ENABLED:true}
     from: ${MAIL_FROM:IGS Pharma <no-reply@igs-pharma.com>}
+    # smtp | brevo-api (vide : API Brevo si BREVO_API_KEY est fournie, sinon SMTP)
+    transport: ${MAIL_TRANSPORT:}
+    brevo-api-key: ${BREVO_API_KEY:}
+    reply-to: ${MAIL_REPLY_TO:}
+  # WhatsApp Business (Cloud API Meta) : valeurs par défaut de la plateforme, la pharmacie peut saisir les siennes
+  whatsapp:
+    token: ${WA_TOKEN:}
+    phone-id: ${WA_PHONE_ID:}
+    api-version: ${WA_API_VERSION:v21.0}
+    template: ${WA_TEMPLATE:}
+    template-lang: ${WA_TEMPLATE_LANG:fr}
+    alert-template: ${WA_ALERT_TEMPLATE:}
+    graph-url: ${WA_GRAPH_URL:https://graph.facebook.com}
+  # Appels audio / vidéo de la messagerie (WebRTC) : STUN public par défaut, TURN conseillé hors du réseau local
+  calls:
+    stun-urls: ${CALL_STUN_URLS:stun:stun.l.google.com:19302,stun:global.stun.twilio.com:3478}
+    turn-urls: ${CALL_TURN_URLS:}
+    turn-username: ${CALL_TURN_USERNAME:}
+    turn-credential: ${CALL_TURN_CREDENTIAL:}
   platform:
     bootstrap-admin-email: ${PLATFORM_ADMIN_EMAIL:admin@igs-pharma.com}
     bootstrap-admin-password: ${PLATFORM_ADMIN_PASSWORD:}

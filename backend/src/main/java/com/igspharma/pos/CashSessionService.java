@@ -115,6 +115,7 @@ public class CashSessionService {
     private final DocumentNumberService numbers;
     private final NotificationService notifications;
     private final AuditService audit;
+    private final com.igspharma.notification.OwnerAlertService ownerAlerts;
 
     @Transactional
     public SessionResponse open(OpenRequest req, SellerContext seller) {
@@ -134,6 +135,13 @@ public class CashSessionService {
         counts.save(count);
         audit.record("CASH_SESSION_OPENED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "openingFloat", s.getOpeningFloat(), "team", String.valueOf(s.getTeam())));
+        // WhatsApp automatique au titulaire (en arrière-plan, sans ouvrir WhatsApp sur le poste)
+        ownerAlerts.alert("CASH_SESSION_OPENED", null, null, null,
+                "🟢 " + ownerAlerts.pharmacyName() + "\nCaisse " + s.getNumber() + " ouverte par " + seller.name()
+                        + " le " + ownerAlerts.time(java.time.Instant.now())
+                        + (s.getTeam() == null ? "" : " (équipe " + s.getTeam() + ")")
+                        + "\nFond de caisse : " + com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()),
+                seller.userId(), "CashSession", s.getId().toString());
         return toResponse(s);
     }
 
@@ -213,6 +221,8 @@ public class CashSessionService {
                 }
             }
         }
+        ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, closing.getTotal(), difference,
+                req.differenceReason()), seller.userId(), "CashSession", s.getId().toString());
         audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "expected", expected, "counted", closing.getTotal(), "difference", difference));
         return toResponse(s);
@@ -352,6 +362,37 @@ public class CashSessionService {
         // seule la part rendue en espèces sort du tiroir (un avoir peut être réparti entre espèces et Wave…)
         long cashRefunds = creditNotes.findBySessionId(s.getId()).stream().mapToLong(c -> c.refundedBy("CASH")).sum();
         return s.getOpeningFloat() + cashSales + cashCollected + in - out - cashRefunds;
+    }
+
+    /** Rapport de clôture envoyé au titulaire par WhatsApp. */
+    @SuppressWarnings("unchecked")
+    private String closeReport(CashSession s, Map<String, Object> sum, long expected, long counted, long difference, String why) {
+        StringBuilder b = new StringBuilder();
+        b.append(difference == 0 ? "🔴 " : "⚠️ ").append(ownerAlerts.pharmacyName()).append("\nCaisse ").append(s.getNumber())
+                .append(" clôturée par ").append(s.getCashierName()).append(" le ").append(ownerAlerts.time(java.time.Instant.now()));
+        b.append("\nVentes : ").append(sum.getOrDefault("salesCount", 0)).append(" · CA ")
+                .append(com.igspharma.notification.OwnerAlertService.money(((Number) sum.getOrDefault("revenue", 0L)).longValue()));
+        Object byMethod = sum.get("byPaymentMethod");
+        if (byMethod instanceof Map<?, ?> bm && !bm.isEmpty()) {
+            b.append("\n");
+            b.append(((Map<String, Object>) bm).entrySet().stream()
+                    .map(e -> e.getKey() + " " + com.igspharma.notification.OwnerAlertService.money(((Number) e.getValue()).longValue()))
+                    .collect(java.util.stream.Collectors.joining(" · ")));
+        }
+        b.append("\nEspèces attendues ").append(com.igspharma.notification.OwnerAlertService.money(expected))
+                .append(" · comptées ").append(com.igspharma.notification.OwnerAlertService.money(counted));
+        if (difference != 0) {
+            b.append("\nÉCART : ").append(difference > 0 ? "+" : "").append(com.igspharma.notification.OwnerAlertService.money(difference))
+                    .append(why == null || why.isBlank() ? "" : " (" + why.trim() + ")");
+        } else {
+            b.append("\nAucun écart.");
+        }
+        Number voided = (Number) sum.get("voidedCount");
+        if (voided != null && voided.longValue() > 0) {
+            b.append("\nAnnulations : ").append(voided).append(" (")
+                    .append(com.igspharma.notification.OwnerAlertService.money(((Number) sum.getOrDefault("voidedTotal", 0L)).longValue())).append(")");
+        }
+        return b.toString();
     }
 
     Map<String, Object> summary(CashSession s) {

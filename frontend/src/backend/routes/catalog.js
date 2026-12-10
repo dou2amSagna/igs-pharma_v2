@@ -57,7 +57,15 @@ async function fetchCatalog() {
   pages.forEach((res) => res.items.forEach((it) => {
     if (seen.has(it.product.id)) return;
     seen.add(it.product.id);
-    out.push(productFromJava(it.product, it.batches, r.byId, r.shelvesById));
+    const p = productFromJava(it.product, it.batches, r.byId, r.shelvesById);
+    // stock rayon / réserve : boîtes fermées rangées en réserve, le reste est au rayon
+    const rv = it.reserve || null;
+    const reserve = rv ? Math.max(0, Math.min(Number(rv.boxes) || 0, Math.floor(p.CurrentStock + 1e-6))) : 0;
+    p.Reserve = reserve;
+    p.ShelfStock = Math.round((p.CurrentStock - reserve) * 10000) / 10000;
+    p.ReserveLocation = rv && rv.location ? rv.location : '';
+    p.ShelfMin = rv && rv.shelfMin != null ? Number(rv.shelfMin) : Math.max(2, Number(p.ReorderLevel) || 0);
+    out.push(p);
   }));
   const coll = new Intl.Collator('fr');
   return out.sort((a, b) => coll.compare(a.ProductName, b.ProductName));

@@ -47,12 +47,21 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
 
     List<Product> findByStatus(CatalogEnums.ProductStatus status);
 
-    /** Synchronisation des postes : articles modifiés, ou dont un lot a bougé, depuis {@code since}. */
-    @Query("""
-            select p from Product p
-            where p.updatedAt > :since
-               or exists (select 1 from Batch b where b.productId = p.id and b.updatedAt > :since)
-            """)
+    /**
+     * Synchronisation des postes : articles modifiés, dont un lot a bougé ou dont la réserve a changé (rangement,
+     * réassort du rayon) depuis {@code since}.
+     */
+    @Query(value = """
+            select p.* from products p
+            where p.updated_at > :since
+               or exists (select 1 from batches b where b.product_id = p.id and b.updated_at > :since)
+               or exists (select 1 from product_reserves r where r.product_id = p.id and r.updated_at > :since)
+            """, countQuery = """
+            select count(*) from products p
+            where p.updated_at > :since
+               or exists (select 1 from batches b where b.product_id = p.id and b.updated_at > :since)
+               or exists (select 1 from product_reserves r where r.product_id = p.id and r.updated_at > :since)
+            """, nativeQuery = true)
     Page<Product> changedSince(@Param("since") java.time.Instant since, Pageable pageable);
 
     boolean existsByGlobalProductId(UUID globalProductId);

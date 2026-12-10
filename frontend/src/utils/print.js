@@ -240,3 +240,16 @@ export function stampBlock(s) {
   return `<div style="display:flex;justify-content:flex-end;margin-top:22px"><div style="text-align:center;min-width:200px;font-size:12px;color:#333">${esc(s.SignatureLabel || '')}` +
     (s.StampImageURL ? `<br><img src="${esc(absUrl(s.StampImageURL))}" style="max-width:170px;max-height:120px;object-fit:contain;transform:rotate(-6deg);opacity:.92;margin-top:4px">` : '<div style="height:60px"></div>') + '</div></div>';
 }
+
+/** Liste A4 simple (stock rayon, réserve, transferts, écarts...) : titre, sous-titre, en-têtes et lignes déjà formatées. */
+export function printList(title, subtitle, headers, rows, s = {}, opts = {}) {
+  const num = opts.num || [];
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>` +
+    `@page{size:A4 ${opts.landscape ? 'landscape' : 'portrait'};margin:12mm}body{font-family:Arial,sans-serif;font-size:11.5px;color:#222}h1{font-size:17px;margin:0 0 2px;color:#1B475D}p{margin:0 0 12px;color:#555}` +
+    'table{width:100%;border-collapse:collapse}th{background:#EAF0EF;text-align:left;padding:6px 8px;font-size:10.5px;text-transform:uppercase}td{padding:5.5px 8px;border-bottom:1px solid #ddd}.n{text-align:right}.box{display:inline-block;width:46px;height:16px;border:1px solid #999}</style></head><body>' +
+    `<h1>${esc(s.BusinessName || '')}${s.BusinessName ? ' - ' : ''}${esc(title)}</h1><p>${esc(subtitle || '')} | imprimé le ${esc(new Date().toLocaleString('fr-FR'))}</p>` +
+    `<table><thead><tr>${headers.map((h, i) => `<th class="${num.includes(i) ? 'n' : ''}">${esc(h)}</th>`).join('')}</tr></thead><tbody>` +
+    rows.map((r) => `<tr>${r.map((v, i) => `<td class="${num.includes(i) ? 'n' : ''}">${v === '[ ]' ? '<span class="box"></span>' : esc(v)}</td>`).join('')}</tr>`).join('') +
+    '</tbody></table></body></html>';
+  printHtml(html);
+}

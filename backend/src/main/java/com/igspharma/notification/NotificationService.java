@@ -5,8 +5,6 @@ import com.igspharma.config.AppProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,7 +30,7 @@ public class NotificationService {
 
     private final EmailMessageRepository emails;
     private final NotificationRepository notifications;
-    private final JavaMailSender mailSender;
+    private final MailDispatcher dispatcher;
     private final AppProperties props;
 
     @Transactional
@@ -76,13 +74,7 @@ public class NotificationService {
                 EmailMessage.Status.PENDING, MAX_ATTEMPTS, PageRequest.of(0, 50));
         for (EmailMessage m : batch) {
             try {
-                var mime = mailSender.createMimeMessage();
-                var helper = new MimeMessageHelper(mime, "UTF-8");
-                helper.setFrom(props.mail().from());
-                helper.setTo(m.getToAddress());
-                helper.setSubject(m.getSubject());
-                helper.setText(m.getBodyHtml(), true);
-                mailSender.send(mime);
+                dispatcher.send(m.getToAddress(), m.getSubject(), m.getBodyHtml());
                 m.setStatus(EmailMessage.Status.SENT);
                 m.setSentAt(Instant.now());
                 if (SENSITIVE_TYPES.contains(m.getMessageType())) {

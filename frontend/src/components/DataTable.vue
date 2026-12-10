@@ -5,11 +5,38 @@
         <span class="lead" aria-hidden="true"><AppIcon name="search" :size="15" /></span>
         <input v-model="q" type="search" :placeholder="searchPlaceholder" :aria-label="searchPlaceholder.replace(/\.+$/, '') + ' dans le tableau'" @input="page = 1">
       </div>
-      <span class="tCount" role="status" aria-live="polite">{{ filtered.length }} enregistrement{{ filtered.length > 1 ? 's' : '' }}</span>
+      <button v-if="filterable" type="button" class="btn sm" :class="activeFilters.length ? 'primary' : 'secondary'" :aria-expanded="fOpen" title="Filtrer sur plusieurs colonnes à la fois" @click="fOpen = !fOpen"><AppIcon name="filter" :size="14" />Filtres<span v-if="activeFilters.length" class="fBadge">{{ activeFilters.length }}</span></button>
+      <span class="tCount" role="status" aria-live="polite">{{ filtered.length }} enregistrement{{ filtered.length > 1 ? 's' : '' }}<template v-if="filtered.length !== rows.length"> sur {{ rows.length }}</template></span>
       <span class="spacer"></span>
       <slot name="tools" />
       <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en Excel" @click="exportXlsx"><AppIcon name="download" :size="14" />Excel</button>
       <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en CSV (séparateur ;)" @click="exportCsvFile"><AppIcon name="download" :size="14" />CSV</button>
+    </div>
+    <!-- filtres multicritères : chaque critère rempli s'ajoute aux autres (et à la recherche) -->
+    <div v-if="filterable && fOpen" class="fPanel">
+      <div v-for="d in filterDefs" :key="d.key" class="fItem">
+        <label :for="uid + d.key">{{ d.label }}</label>
+        <div v-if="d.kind === 'num'" class="fRange">
+          <input :id="uid + d.key" v-model="fv[d.key + ':min']" type="number" step="any" placeholder="min" @input="page = 1">
+          <input v-model="fv[d.key + ':max']" type="number" step="any" placeholder="max" :aria-label="d.label + ' maximum'" @input="page = 1">
+        </div>
+        <div v-else-if="d.kind === 'date'" class="fRange">
+          <input :id="uid + d.key" v-model="fv[d.key + ':from']" type="date" :aria-label="d.label + ' du'" @change="page = 1">
+          <input v-model="fv[d.key + ':to']" type="date" :aria-label="d.label + ' au'" @change="page = 1">
+        </div>
+        <select v-else-if="d.kind === 'list'" :id="uid + d.key" v-model="fv[d.key]" @change="page = 1">
+          <option value="">Tous</option>
+          <option v-for="o in d.options" :key="o.v" :value="o.v">{{ o.l }}</option>
+        </select>
+        <input v-else :id="uid + d.key" v-model="fv[d.key]" type="text" placeholder="contient..." @input="page = 1">
+      </div>
+      <div class="fFoot">
+        <button type="button" class="btn ghost sm" :disabled="!activeFilters.length" @click="resetFilters"><AppIcon name="x" :size="13" />Réinitialiser</button>
+      </div>
+    </div>
+    <div v-if="activeFilters.length" class="fChips">
+      <span v-for="a in activeFilters" :key="a.id" class="fChip">{{ a.text }}<button type="button" :aria-label="'Retirer le filtre ' + a.text" @click="clearFilter(a)">×</button></span>
+      <button type="button" class="fClear" @click="resetFilters">Tout effacer</button>
     </div>
     <div class="tScroll" tabindex="0" :aria-label="caption || 'Tableau'" role="region">
       <table class="dt">
@@ -47,7 +74,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, toRaw, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, toRaw, onBeforeUnmount } from 'vue';
 import { fold, searchWords, matchesAll, collator } from '../utils/search.js';
 import AppIcon from './AppIcon.vue';
 import { exportRows, exportCsv } from '../utils/excel.js';
@@ -65,8 +92,107 @@ const props = defineProps({
   emptyText: { type: String, default: 'Aucun enregistrement.' },
   emptyIcon: { type: String, default: 'box' },
   rowKey: { type: String, default: '' },
-  caption: { type: String, default: '' }
+  caption: { type: String, default: '' },
+  // panneau de filtres multicritères (colonne : filter: false pour l'exclure, 'num' | 'date' | 'list' | 'text' pour forcer)
+  filters: { type: Boolean, default: true }
 });
+
+/* ---------- filtres multicritères ---------- */
+const uid = 'dtf' + Math.random().toString(36).slice(2, 8) + '-';
+const fOpen = ref(false);
+const fv = reactive({});
+const DATE_KEY = /(date|Date|DateTime|At|Time|Jour|Day)$/;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}/;
+const dayOf = (v) => {
+  if (v === null || v === undefined || v === '') return '';
+  const t = String(v);
+  if (ISO_DAY.test(t)) return t.slice(0, 10);
+  const m = t.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (m) return m[3] + '-' + m[2] + '-' + m[1];
+  return '';
+};
+const shown = (c, r) => { const v = r[c.key]; if (c.format) { try { return c.format(v, r); } catch (e) { return v; } } return v; };
+const filterable = computed(() => props.filters && props.columns.some((c) => c.filter !== false));
+/** Type de filtre de chaque colonne : imposé par la colonne, sinon déduit des valeurs (échantillon). */
+const filterDefs = computed(() => {
+  if (!fOpen.value && !Object.keys(fv).length) return [];
+  const sample = props.rows.length > 3000 ? props.rows.slice(0, 3000) : props.rows;
+  const defs = [];
+  for (const c of props.columns) {
+    if (c.filter === false) continue;
+    let kind = typeof c.filter === 'string' ? c.filter : '';
+    const vals = sample.map((r) => toRaw(r)[c.key]).filter((v) => v !== undefined && v !== null && v !== '');
+    const complex = vals.some((v) => typeof v === 'object');
+    if (!kind) {
+      if (c.num) kind = 'num';
+      else if (!complex && vals.length && (c.date || DATE_KEY.test(c.key)) && vals.every((v) => dayOf(v))) kind = 'date';
+      else if (complex && !c.format) continue;
+      else kind = 'list';
+    }
+    if (kind === 'list') {
+      const seen = new Map();
+      for (const r of sample) {
+        const raw = toRaw(r)[c.key];
+        if (raw === undefined || raw === null || raw === '' || typeof raw === 'object') continue;
+        const k = String(raw);
+        if (!seen.has(k)) seen.set(k, String(shown(c, r) ?? k));
+        if (seen.size > 40) break;
+      }
+      if (seen.size > 40 || seen.size < 2) kind = 'text';
+      else { defs.push({ key: c.key, label: c.label, kind, options: [...seen].map(([v, l]) => ({ v, l })).sort((a, b) => collator.compare(a.l, b.l)) }); continue; }
+    }
+    defs.push({ key: c.key, label: c.label, kind });
+  }
+  return defs;
+});
+const colOf = (k) => props.columns.find((c) => c.key === k) || { key: k, label: k };
+const activeFilters = computed(() => {
+  const out = [];
+  for (const [id, v] of Object.entries(fv)) {
+    if (v === '' || v === null || v === undefined) continue;
+    const [key, part] = id.split(':');
+    const c = colOf(key);
+    let text = c.label + ' ';
+    if (part === 'min') text += '≥ ' + v;
+    else if (part === 'max') text += '≤ ' + v;
+    else if (part === 'from') text += 'du ' + v.split('-').reverse().join('/');
+    else if (part === 'to') text += 'au ' + v.split('-').reverse().join('/');
+    else {
+      const d = filterDefs.value.find((x) => x.key === key);
+      const o = d && d.options ? d.options.find((x) => x.v === v) : null;
+      text += (d && d.kind === 'list' ? '= ' : '∋ ') + (o ? o.l : v);
+    }
+    out.push({ id, key, part, value: v, text });
+  }
+  return out;
+});
+function clearFilter(a) { delete fv[a.id]; page.value = 1; }
+function resetFilters() { Object.keys(fv).forEach((k) => delete fv[k]); page.value = 1; }
+function passes(r) {
+  for (const a of activeFilters.value) {
+    const c = colOf(a.key);
+    const raw = toRaw(r)[a.key];
+    if (a.part === 'min' || a.part === 'max') {
+      const n = Number(raw);
+      if (raw === '' || raw === null || raw === undefined || !Number.isFinite(n)) return false;
+      if (a.part === 'min' && n < Number(a.value)) return false;
+      if (a.part === 'max' && n > Number(a.value)) return false;
+    } else if (a.part === 'from' || a.part === 'to') {
+      const d = dayOf(raw);
+      if (!d) return false;
+      if (a.part === 'from' && d < a.value) return false;
+      if (a.part === 'to' && d > a.value) return false;
+    } else {
+      const d = filterDefs.value.find((x) => x.key === a.key);
+      if (d && d.kind === 'list') { if (String(raw ?? '') !== a.value) return false; }
+      else {
+        const words = searchWords(a.value);
+        if (!matchesAll(fold(String(shown(c, r) ?? '') + ' ' + String(raw ?? '')), words)) return false;
+      }
+    }
+  }
+  return true;
+}
 
 const q = ref('');
 const page = ref(1);
@@ -115,8 +241,9 @@ const sorted = computed(() => {
 });
 const filtered = computed(() => {
   const words = searchWords(query.value);
-  if (!words.length) return sorted.value;
-  return sorted.value.filter((r) => matchesAll(hayOf(r), words));
+  const base = activeFilters.value.length ? sorted.value.filter(passes) : sorted.value;
+  if (!words.length) return base;
+  return base.filter((r) => matchesAll(hayOf(r), words));
 });
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / props.per)));
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * props.per, page.value * props.per));
@@ -142,3 +269,18 @@ function exportCsvFile() {
   } catch (e) { useUi().error(e); }
 }
 </script>
+
+<style scoped>
+.fBadge { margin-left: 5px; background: #fff; color: var(--brand); border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 800; }
+.fPanel { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; padding: 10px 12px; margin: 0 0 8px; border: 1px solid var(--line2); border-radius: 12px; background: var(--softer); }
+.fItem { display: grid; gap: 3px; min-width: 0; }
+.fItem label { font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fItem input, .fItem select { min-width: 0; padding: 6px 8px; font-size: 12.5px; }
+.fRange { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.fFoot { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+.fChips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 0 0 8px; }
+.fChip { display: inline-flex; align-items: center; gap: 4px; background: var(--softer); border: 1px solid var(--line2); color: var(--ink); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; font-weight: 600; }
+.fChip button { border: none; background: none; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 4px; border-radius: 50%; }
+.fChip button:hover { color: var(--danger); }
+.fClear { border: none; background: none; color: var(--brand); font: inherit; font-size: 12px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+</style>

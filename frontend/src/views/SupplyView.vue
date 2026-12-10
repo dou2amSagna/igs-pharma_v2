@@ -98,6 +98,7 @@
         <div v-if="imp.mode === 'reception'" class="fGrid" style="margin-top:10px">
           <div class="field"><label>Fournisseur *<small v-if="pv.head.supplierGuess" style="color:var(--muted)"> (lu : {{ pv.head.supplierGuess }})</small></label><select v-model="imp.supplierId"><option value="">Choisir…</option><option v-for="s in suppliers" :key="s.SupplierID" :value="s.SupplierID">{{ s.SupplierName }}</option></select></div>
           <div class="field"><label>N° de facture / BL</label><input v-model="imp.invoiceNo" type="text"></div>
+          <StoreModeSelect v-model="imp.storeMode" />
           <div class="field"><label>Date</label><input v-model="imp.date" type="date"></div>
           <div class="field"><label>Bon de commande reçu</label><select v-model="imp.orderId"><option value="">(aucun)</option><option v-for="o in (orders || []).filter((x) => ['Envoyée', 'Reçue partiellement'].includes(x.Status))" :key="o.OrderID" :value="o.OrderID">{{ o.OrderID }} · {{ o.SupplierName }}</option></select></div>
         </div>
@@ -162,7 +163,7 @@
         <td class="num">{{ it.ReceivedQty || 0 }}</td><td class="num">{{ m(it.UnitCost) }}</td><td class="num">{{ m(it.Qty * it.UnitCost) }}</td>
         <template v-if="receiving"><td class="num"><input v-model.number="it.rq" type="number" min="0" style="width:70px;text-align:right"></td><td><input v-model="it.lot" type="text" style="width:90px"></td><td><input v-model="it.exp" type="date" style="width:140px"></td><td class="num"><input v-model.number="it.rp" type="number" min="0" style="width:90px;text-align:right"></td></template>
       </tr></tbody></table></div>
-    <div v-if="receiving" class="fGrid" style="margin-top:10px"><div class="field"><label>N° de facture / BL</label><input v-model="recv.invoiceNo" type="text"></div><div class="field"><label>Date</label><input v-model="recv.date" type="date"></div></div>
+    <div v-if="receiving" class="fGrid" style="margin-top:10px"><div class="field"><label>N° de facture / BL</label><input v-model="recv.invoiceNo" type="text"></div><StoreModeSelect v-model="recv.storeMode" /><div class="field"><label>Date</label><input v-model="recv.date" type="date"></div></div>
     <template #footer>
       <button class="btn ghost" @click="printOrder"><AppIcon name="print" :size="15" />Imprimer</button>
       <button class="btn secondary wabtn" @click="sendWhatsApp"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
@@ -176,6 +177,8 @@
 </template>
 
 <script setup>
+import StoreModeSelect from '../components/StoreModeSelect.vue';
+import { lastStoreMode } from '../utils/storeMode.js';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
@@ -207,12 +210,12 @@ const aiRes = ref(null);
 const orders = ref(null);
 const ord = ref(null);
 const receiving = ref(false);
-const recv = reactive({ invoiceNo: '', date: todayStr() });
+const recv = reactive({ invoiceNo: '', date: todayStr(), storeMode: lastStoreMode() });
 const fileEl = ref(null);
 const dragOver = ref(false);
 const pv = ref(null);
 const showText = ref(false);
-const imp = reactive({ mode: 'reception', useAi: false, fileName: '', kind: '', rows: null, base64: '', mapping: {}, supplierId: '', invoiceNo: '', date: todayStr(), orderId: '', createMissing: false });
+const imp = reactive({ mode: 'reception', useAi: false, fileName: '', kind: '', rows: null, base64: '', mapping: {}, supplierId: '', invoiceNo: '', date: todayStr(), orderId: '', createMissing: false, storeMode: lastStoreMode() });
 const ordCols = [{ key: 'OrderID', label: 'Bon' }, { key: 'CreatedAt', label: 'Créé le', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' }, { key: 'Lines', label: 'Lignes', num: true }, { key: 'Total', label: 'Montant', num: true, format: (v) => m(v) }, { key: 'Status', label: 'Statut' }, { key: 'CreatedBy', label: 'Par' }];
 
 const chosen = computed(() => (sg.value ? sg.value.lines.filter((l) => l.on && num(l.qty) > 0) : []));
@@ -266,7 +269,7 @@ function startReceive() { ord.value.items.forEach((i) => { i.rq = Math.max(0, i.
 async function doReceive() {
   const lines = ord.value.items.filter((i) => num(i.rq) > 0).map((i) => ({ productId: i.ProductID, qty: num(i.rq), price: num(i.rp), factor: i.Factor, lot: i.lot, expiry: i.exp }));
   if (!lines.length) { ui.toast('Saisissez au moins une quantité livrée.', true); return; }
-  const r = await ui.run('Réception...', () => api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/receive', { invoiceNo: recv.invoiceNo, date: recv.date, lines }));
+  const r = await ui.run('Réception...', () => api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/receive', { invoiceNo: recv.invoiceNo, date: recv.date, storeMode: recv.storeMode, lines }));
   if (r) { ui.toast('Réception ' + r.purchaseId + ' enregistrée : stock mis à jour.'); openOrder(ord.value.order.OrderID); loadOrders(); }
 }
 function orderText() {
@@ -345,7 +348,7 @@ async function confirm() {
   if (missing && !imp.createMissing) { ui.toast(missing + ' ligne(s) sans produit : choisissez la fiche, décochez la ligne ou cochez « Créer les fiches ».', true); return; }
   const msg = imp.mode === 'count' ? `Le stock de <b>${lines.length}</b> produit(s) sera mis à la quantité du fichier (écarts tracés).` : `Entrée en stock de <b>${lines.length}</b> ligne(s) pour <b>${m(lines.reduce((a, l) => a + num(l.qty) * num(l.price), 0))}</b>.`;
   if (!(await ui.confirm('Valider l\'import', msg, 'Valider'))) return;
-  const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, createMissing: imp.createMissing, fileName: imp.fileName, reference: imp.fileName, lines }));
+  const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, createMissing: imp.createMissing, fileName: imp.fileName, reference: imp.fileName, storeMode: imp.storeMode, lines }));
   if (r) { ui.toast(r.mode === 'count' ? `Stock mis à jour : ${r.changed} produit(s) modifié(s).` : `Entrée ${r.purchaseId} enregistrée${r.created ? ', ' + r.created + ' fiche(s) créée(s)' : ''}.`); pv.value = null; }
 }
 

@@ -97,6 +97,7 @@ public class SaleService {
     private final PaymentMethodService paymentMethods;
     private final RxRegisterService rxRegister;
     private final com.igspharma.notification.NotificationService notifications;
+    private final com.igspharma.notification.OwnerAlertService ownerAlerts;
 
     // ================================================================ calcul
 
@@ -475,13 +476,10 @@ public class SaleService {
                         + (l.getPriceNote() == null ? "" : " (" + l.getPriceNote() + ")"))
                 .collect(java.util.stream.Collectors.joining(" ; "));
         String body = seller.name() + " · " + detail;
-        for (User u : users.findAll()) {
-            if (u.getStatus() == User.Status.ACTIVE && !u.getId().equals(seller.userId())
-                    && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
-                notifications.notifyUser(u.getId(), "PRICE_OVERRIDE", "Prix modifié en caisse · " + s.getNumber(),
-                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/dashboard#prix-modifies");
-            }
-        }
+        // notification dans l'application + WhatsApp automatique (si WhatsApp Business est configuré)
+        ownerAlerts.alert("PRICE_OVERRIDE", "Prix modifié en caisse · " + s.getNumber(), body, "/dashboard#prix-modifies",
+                "✏️ " + ownerAlerts.pharmacyName() + "\nPrix modifié en caisse (" + s.getNumber() + ") par " + seller.name()
+                        + "\n" + detail, seller.userId(), "Sale", s.getId().toString());
     }
 
     // ===================================================== attente / proforma
@@ -605,6 +603,9 @@ public class SaleService {
         rxRegister.markVoided(s.getId(), req.reason());
         audit.record("SALE_VOIDED", "Sale", s.getId(), Map.of("number", s.getNumber(), "total", s.getTotal(),
                 "reason", req.reason(), "approvedBy", String.valueOf(approver)));
+        ownerAlerts.alert("SALE_CANCELLED", null, null, null, "↩️ " + ownerAlerts.pharmacyName() + "\nVente " + s.getNumber()
+                        + " annulée par " + s.getVoidedBy() + " · " + money(s.getTotal()) + "\nMotif : " + req.reason(),
+                seller.userId(), "Sale", s.getId().toString());
         return get(id);
     }
 

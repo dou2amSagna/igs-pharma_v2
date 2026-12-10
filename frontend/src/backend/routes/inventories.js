@@ -43,11 +43,16 @@ route('POST', '/inventories/:id/finish', async ({ params }) => { setFinished(par
 route('POST', '/inventories/:id/reopen', async ({ params }) => { setFinished(params.id, false); return {}; });
 
 /** Détail : un élément par lot (ou par article sans lot), stock attendu, comptages et écart. */
+const DECLARED = 'igs-inv-declared-';
+const declared = (id) => { try { return JSON.parse(localStorage.getItem(DECLARED + id) || '[]'); } catch (e) { return []; } };
+const addDeclared = (id, pid) => { try { const s = new Set(declared(id)); s.add(pid); localStorage.setItem(DECLARED + id, JSON.stringify([...s])); } catch (e) { /* stockage indisponible */ } };
+
 async function detail(id) {
-  const [c, counts, catalog] = await Promise.all([
+  const [c, counts, catalog, phones] = await Promise.all([
     java.get('/inventories/' + id),
     java.all('/inventories/' + id + '/counts', {}, 500, 40).catch(() => []),
-    loadCatalog()
+    loadCatalog(),
+    java.get('/inventories/' + id + '/phones').catch(() => ({ qrActive: false, counters: [], unknowns: [] }))
   ]);
   const byKey = {};
   counts.forEach((x) => { const k = x.productId + '|' + (x.batchId || ''); (byKey[k] = byKey[k] || []).push(x); });
@@ -57,8 +62,11 @@ async function detail(id) {
   const entriesOf = (k, p) => (byKey[k] || []).map((x) => ({
     EntryID: x.id, Qty: Math.round((x.boxes + x.units / perBox(p)) * 10000) / 10000, Zone: p.RackLocation || '', CounterName: x.countedBy || '', CountedAt: dt(x.countedAt), History: ''
   }));
+  // lot déclaré (boîte dont le lot n'est pas dans la liste) : compté sans n° de lot
+  const extra = new Set(declared(id));
   catalog.filter((p) => p.StockTracking === 'YES').forEach((p) => {
     const lots = p.Lots.length ? p.Lots : [{ LotID: '', LotNo: '', ExpiryDate: '', Qty: p.CurrentStock }];
+    if (p.Lots.length && (extra.has(p.ProductID) || byKey[p.ProductID + '|'])) lots.push({ LotID: '', LotNo: '(lot déclaré)', ExpiryDate: '', Qty: 0 });
     lots.forEach((l) => {
       const k = p.ProductID + '|' + (l.LotID || '');
       seen.add(k);
@@ -83,11 +91,25 @@ async function detail(id) {
   const price = Object.fromEntries(catalog.map((p) => [p.ProductID, p.PurchasePrice]));
   let results = null;
   if (c.status === 'CLOSED') results = await java.get('/inventories/' + id + '/results').catch(() => null);
+  // compteurs : part (rayons, lettres) et avancement de chacun
+  const inPart = (ctr, it) => {
+    const z = ctr.zones || [];
+    if (z.length && !z.includes(it.Zone)) return false;
+    const first = (it.ProductName || '').charAt(0).toUpperCase();
+    if (ctr.RangeFrom && first < ctr.RangeFrom.charAt(0)) return false;
+    if (ctr.RangeTo && first > ctr.RangeTo.charAt(0)) return false;
+    return true;
+  };
+  const counters = (phones.counters || []).map((ctr) => {
+    const scoped = (ctr.zones || []).length || ctr.RangeFrom || ctr.RangeTo;
+    const part = scoped ? items.filter((it) => inPart(ctr, it)) : [];
+    return { ...ctr, partTotal: part.length, partCounted: part.filter((it) => it.counted !== null).length };
+  });
   return {
-    inventory: { ...campaignRow(c), KindLabel: 'Inventaire du stock', qrActive: false },
+    inventory: { ...campaignRow(c), KindLabel: 'Inventaire du stock', qrActive: !!phones.qrActive },
     items,
-    counters: [],
-    unknowns: [],
+    counters,
+    unknowns: phones.unknowns || [],
     owner: true,
     results,
     summary: {
@@ -111,8 +133,10 @@ route('POST', '/inventories/:id/entries', async ({ params, body }) => {
   return {};
 });
 
-route('PUT', '/inventories/:id/entries/:entryId', async () => {
-  throw new Error('Un comptage enregistré ne se modifie pas sur IGS Pharma v2 : ajoutez un comptage complémentaire pour le lot.');
+// correction (erreur de saisie, heure gardée) ou recomptage (remplace, heure du nouveau comptage)
+route('PUT', '/inventories/:id/entries/:entryId', async ({ params, body }) => {
+  await java.put('/inventories/' + params.id + '/counts/' + params.entryId, { qty: Number(body.qty), mode: body.mode === 'recount' ? 'recount' : 'correct' });
+  return {};
 });
 
 route('POST', '/inventories/:id/validate', async ({ params, body }) => {
@@ -124,5 +148,36 @@ route('POST', '/inventories/:id/validate', async ({ params, body }) => {
   return { corrected: r ? r.linesWithGap : 0 };
 });
 
-// téléphones des compteurs (QR commun de l'équipe) : non porté en v2, le comptage se fait depuis les postes connectés
-route('GET', '/inventories/:id/phones', async () => ({ rows: [] }));
+// ---------------------------------------------------------------- téléphones compteurs (QR commun de l'équipe)
+route('POST', '/inventories/:id/qr', async ({ params }) => {
+  const r = await java.post('/inventories/' + params.id + '/phone-session', {});
+  return { token: r.token, expiresAt: r.expiresAt, lanUrls: r.lanUrls || [] };
+});
+route('DELETE', '/inventories/:id/qr', async ({ params }) => { await java.del('/inventories/' + params.id + '/phone-session'); return {}; });
+route('GET', '/inventories/:id/phones', async ({ params }) => {
+  const r = await java.get('/inventories/' + params.id + '/phones');
+  return { rows: (r.counters || []).filter((c) => c.Via === 'phone' && c.Disconnected !== 'YES'), qrActive: !!r.qrActive };
+});
+route('POST', '/inventories/:id/phones/disconnect', async ({ params }) => { await java.post('/inventories/' + params.id + '/phones/disconnect', {}); return {}; });
+route('POST', '/inventories/:id/join-self', async ({ params }) => java.post('/inventories/' + params.id + '/counters/self', {}));
+route('POST', '/inventories/:id/counters/:cid/part', async ({ params, body }) => {
+  await java.post('/inventories/' + params.id + '/counters/' + params.cid + '/part', { zones: body.zones || [], rangeFrom: body.rangeFrom || null, rangeTo: body.rangeTo || null });
+  return {};
+});
+route('DELETE', '/inventories/:id/counters/:cid', async ({ params }) => { await java.del('/inventories/' + params.id + '/counters/' + params.cid); return {}; });
+route('POST', '/inventories/:id/unknowns', async ({ params, body }) => {
+  await java.post('/inventories/' + params.id + '/unknowns', { name: body.name || null, barcode: body.barcode || null, lotNo: body.lotNo || null, expiryDate: body.expiryDate || null, qty: Number(body.qty) || 0, zone: body.zone || null });
+  return {};
+});
+route('POST', '/inventories/:id/unknowns/:uid', async ({ params, body }) => {
+  await java.post('/inventories/' + params.id + '/unknowns/' + params.uid, { action: body.action, productId: body.productId || null, price: body.price == null ? null : Number(body.price) });
+  return {};
+});
+// lot trouvé absent de la liste (depuis l'ordinateur) : il est compté sans n° de lot, l'écart se répartit à la validation
+route('POST', '/inventories/:id/lots', async ({ params, body }) => {
+  if (!body.productId) throw new Error('Choisissez le médicament.');
+  addDeclared(params.id, body.productId);
+  return { itemId: body.productId + '|' };
+});
+// ventes pendant le comptage : non suivies en v2 (le stock attendu est lu à la validation)
+route('POST', '/inventories/:id/decision', async () => ({}));

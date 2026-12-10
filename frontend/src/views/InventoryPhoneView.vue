@@ -164,11 +164,31 @@ const fmt = (v) => String(Math.round(num(v) * 100) / 100).replace('.', ',');
 const saveQ = () => { try { localStorage.setItem(QKEY, JSON.stringify(queue.value)); } catch (e) { /* stockage plein */ } };
 const say = (m) => { toast.value = m; setTimeout(() => { toast.value = ''; }, 2200); };
 
+/** Serveur Java : /api/v1/public/inventory-phone/… (jeton du compteur dans l'en-tête X-Counter-Token). */
 async function call(method, path, body) {
-  const res = await fetch(API_ORIGIN + '/api' + path, { method, headers: { 'Content-Type': 'application/json', 'x-counter-token': me.value ? me.value.counterToken : '' }, body: body ? JSON.stringify(body) : undefined });
+  const url = API_ORIGIN + '/api/v1/public/inventory-phone' + path.replace(/^\/inv-phone/, '');
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Counter-Token': me.value ? me.value.counterToken : '' }, body: body ? JSON.stringify(body) : undefined });
   const j = await res.json().catch(() => ({ ok: false, error: 'Réponse invalide du serveur.' }));
-  if (!res.ok || !j.ok) { const e = new Error(j.error || 'Erreur ' + res.status); e.status = res.status; throw e; }
+  if (!res.ok || !j.ok) { const e = new Error(j.detail || j.message || j.error || 'Erreur ' + res.status); e.status = res.status; throw e; }
   return j;
+}
+/** Liste des lots : chargée une fois (et après une déclaration), l'état léger est relu toutes les 6 s. */
+const cat = ref(null);
+async function loadCat() { cat.value = await call('GET', '/inv-phone/catalog'); }
+function inPart(c, x) {
+  if (c.zones.length && !c.zones.includes(x.zone)) return false;
+  const f = (x.name || '').charAt(0).toUpperCase();
+  if (c.rangeFrom && f < c.rangeFrom.charAt(0)) return false;
+  if (c.rangeTo && f > c.rangeTo.charAt(0)) return false;
+  return true;
+}
+async function readState() {
+  if (!cat.value) await loadCat();
+  const s = await call('GET', '/inv-phone/state');
+  const done = new Set(s.counted || []);
+  const items = cat.value.items.map((x) => ({ ...x, counted: done.has(x.itemId) }));
+  const scoped = s.counter.zones.length || s.counter.rangeFrom || s.counter.rangeTo;
+  return { ...s, items, products: cat.value.products, zones: cat.value.zones, part: scoped ? items.filter((x) => inPart(s.counter, x)) : [] };
 }
 const closed = computed(() => st.value && (st.value.counter.finished || st.value.inventory.Status !== 'Counting'));
 const list = computed(() => {
@@ -181,7 +201,7 @@ const itemName = (id) => { const x = st.value && st.value.items.find((i) => i.it
 
 async function refresh() {
   if (!me.value) return;
-  try { st.value = await call('GET', '/inv-phone/state'); error.value = ''; flush(); }
+  try { st.value = await readState(); error.value = ''; flush(); }
   catch (e) {
     if (e.status === 401) { error.value = e.message; needJoin.value = true; }
     else if (!navigator.onLine || e.message === 'Failed to fetch') { /* Wi-Fi coupé : tout reste sur le téléphone */ }
@@ -201,9 +221,9 @@ function openItem(x) {
   zone.value = x.zone && (!mine.length || mine.includes(x.zone)) ? x.zone : (zone.value || x.zone || 'Rayon');
   qty.value = '';
   sub.value = (x.packs || []).map(() => '');
-  call('POST', '/inv-phone/current', { itemId: x.itemId }).catch(() => {});
+  call('POST', '/inv-phone/current', { label: x.name + (x.lotNo ? ' (lot ' + x.lotNo + ')' : '') }).catch(() => {});
 }
-function closeItem() { item.value = null; boxMode.value = false; stopCam(); call('POST', '/inv-phone/current', { itemId: 0 }).catch(() => {}); }
+function closeItem() { item.value = null; boxMode.value = false; stopCam(); call('POST', '/inv-phone/current', { label: '' }).catch(() => {}); }
 /** Le comptage reste sur le téléphone tant que l'ordinateur ne l'a pas reçu (même si le Wi-Fi coupe). */
 function send(n) {
   if (n === '' || n === null || num(n) < 0) { say('Saisissez le nombre de boîtes.'); return; }
@@ -223,7 +243,7 @@ async function flush() {
       queue.value.shift();
       saveQ();
     }
-    st.value = await call('GET', '/inv-phone/state');
+    st.value = await readState();
   } catch (e) { if (e.status && e.status !== 409) say(e.message); } finally { flushing = false; }
 }
 async function fix(e, mode) {
@@ -245,7 +265,7 @@ async function saveDecl() {
     const r = await call('POST', '/inv-phone/lots', { productId: p.ProductID, lotNo: declOpen.value.lotNo, expiryDate: declOpen.value.expiryDate });
     declOpen.value = null;
     await refresh();
-    const x = st.value.items.find((i) => i.itemId === r.itemId);
+    const x = st.value.items.find((i) => i.itemId === r.itemId) || r.item;
     if (x) openItem(x);
   } catch (e) { say(e.message); }
 }
@@ -278,7 +298,8 @@ function onCode(text) {
   const g = parseGs1(text);
   const code = g ? g.gtin.replace(/^0/, '') : String(text).trim();
   lastCode.value = code;
-  const p = st.value.products.find((x) => x.Barcode && (x.Barcode === code || x.Barcode.replace(/^0+/, '') === code.replace(/^0+/, '')));
+  const norm = (v) => String(v).replace(/^0+/, '');
+  const p = st.value.products.find((x) => (x.Codes && x.Codes.length ? x.Codes : [x.Barcode]).some((b) => b && (b === code || norm(b) === norm(code))));
   if (boxMode.value && item.value) {
     if (!p || p.ProductID !== item.value.productId) { flash.value = '✗ Autre produit : refusé'; setTimeout(() => { flash.value = ''; }, 900); return; }
     qty.value = num(qty.value) + 1;
@@ -293,7 +314,7 @@ function onCode(text) {
     const hit = lots.find((x) => (!g.lot || x.lotNo === g.lot) && (!g.expiry || x.expiryDate === g.expiry));
     if (hit) { openItem(hit); return; }
     // lot absent de la liste : ajouté tout de suite, même pour un médicament rangé dans un autre rayon
-    call('POST', '/inv-phone/lots', { productId: p.ProductID, lotNo: g.lot || '', expiryDate: g.expiry || '' }).then(async (r) => { await refresh(); const x = st.value.items.find((i) => i.itemId === r.itemId); if (x) openItem(x); }).catch((e) => say(e.message));
+    call('POST', '/inv-phone/lots', { productId: p.ProductID, lotNo: g.lot || '', expiryDate: g.expiry || '' }).then(async (r) => { await refresh(); const x = st.value.items.find((i) => i.itemId === r.itemId) || r.item; if (x) openItem(x); }).catch((e) => say(e.message));
     return;
   }
   if (lots.length === 1) openItem(lots[0]);

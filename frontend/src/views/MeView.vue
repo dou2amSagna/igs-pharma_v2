@@ -28,7 +28,7 @@
       </div>
     </div>
 
-    <div class="tabs" style="margin-top:16px"><button v-for="(l, k) in TABS" :key="k" :class="{ on: tab === k }" @click="tab = k">{{ l }}</button></div>
+    <div class="tabs" style="margin-top:16px"><button v-for="(l, k) in TABS" :key="k" :class="{ on: tab === k }" @click="tab = k">{{ l }}<span v-if="k === 'desk' && deskUnread" class="pill info" style="margin-left:5px">{{ deskUnread }}</span></button></div>
 
     <div v-if="tab === 'plan'" class="card"><div class="cardBody">
       <div class="viewSw"><button :class="{ on: planMode === 'list' }" @click="planMode = 'list'">Deux semaines</button><button :class="{ on: planMode === 'month' }" @click="loadMyMonth()">Mois</button></div>
@@ -85,7 +85,11 @@
         <span class="spacer"></span><span>{{ fmtH(x.minutes) }}</span><span class="pill">{{ x.state }}</span></div>
       <div v-if="!d.attendance.days.length" class="empty">Rien ce mois-ci.</div>
     </div></div>
+    <MeDesk v-if="tab === 'profile'" mode="profile" />
+    <MeDesk v-if="tab === 'desk'" mode="desk" @unread="(n) => (deskUnread = n)" />
   </template>
+  <!-- sans fiche du personnel : coordonnées et demandes à la direction restent disponibles -->
+  <MeDesk v-if="d && !d.linked" mode="desk" style="margin-top:14px" />
 
   <AppModal v-if="codeOpen" title="Choisissez votre code" icon="lock" @close="() => {}">
     <p>Pour votre première connexion, choisissez votre propre code à 6 chiffres (ni six fois le même chiffre, ni une suite comme 123456). Personne d'autre ne le connaîtra.</p>
@@ -110,7 +114,9 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
+import MeDesk from '../components/me/MeDesk.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import PunchScanModal from '../components/PunchScanModal.vue';
@@ -123,10 +129,12 @@ import { printPayslip, periodLabel } from '../utils/print.js';
 const session = useSession();
 const ui = useUi();
 const m = (v) => money(v, session.settings);
-const TABS = { plan: 'Mon planning', leaves: 'Mes congés', slips: 'Mes bulletins de paie', money: 'Avances et épargne', hours: 'Mes heures' };
+const route = useRoute();
+const TABS = { plan: 'Mon planning', leaves: 'Mes congés', slips: 'Mes bulletins de paie', money: 'Avances et épargne', hours: 'Mes heures', profile: 'Mon profil', desk: 'Communications' };
+const deskUnread = ref(0);
 const LS = { Pending: 'En attente', Approved: 'Accordé', Rejected: 'Refusé', Cancelled: 'Annulé' };
 const AS = { Requested: 'Demandée', Paid: 'Versée', Refused: 'Refusée', Cancelled: 'Annulée' };
-const d = ref(null), tab = ref('plan'), busy = ref(false), month = ref(todayStr().slice(0, 7));
+const d = ref(null), tab = ref(Object.keys(TABS).includes(String(route.query.tab)) ? String(route.query.tab) : 'plan'), busy = ref(false), month = ref(todayStr().slice(0, 7));
 const now = ref(''), longDate = ref('');
 const codeOpen = ref(false), code1 = ref(''), code2 = ref('');
 const fmtH = (min) => `${Math.floor(num(min) / 60)} h ${String(Math.round(num(min) % 60)).padStart(2, '0')}`;

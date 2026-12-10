@@ -51,7 +51,7 @@ public class PurchaseEntryService {
             payables.checkNumberFree(s, invoiceNo, null);
         }
         DeliveryResponse d = deliveries.create(new DeliveryRequest(s.getId(), null, invoiceNo, date, req.notes(), req.lines()));
-        d = deliveries.validate(d.id(), new PurchasingDtos.ValidateRequest(false, true));
+        d = deliveries.validate(d.id(), new PurchasingDtos.ValidateRequest(false, true, req.storeMode()));
         if (invoiceNo != null || paid > 0) {
             if (paid > d.totalTtc()) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "Paiement (" + paid + ") supérieur au total de l'achat ("
