@@ -39,7 +39,7 @@
     </template>
     <p v-if="b.VoidRefundReason" class="fHint" style="margin-top:10px">Motif : {{ b.VoidRefundReason }}</p>
     <div style="margin-top:16px;border-top:1px dashed var(--line2);padding-top:14px">
-      <DocumentActions :bill="b" :items="data.items" />
+      <DocumentActions :bill="b" :items="data.items" :payments="(data.payments || []).filter((p) => p.Type === 'Sale' || !p.Type)" />
     </div>
   </AppModal>
 </template>

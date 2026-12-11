@@ -19,8 +19,8 @@
       </div>
       <div class="posTools">
         <button v-if="off.online && canControl" type="button" class="heldChip" title="Compter un produit en rayon et vérifier le stock" @click="ctlModal = true"><AppIcon name="box" :size="14" />Contrôle stock</button>
-        <button type="button" class="heldChip" :class="{ on: scanner.phoneConnected }" title="Vente par QR code : scanner les boîtes avec un téléphone" @click="phoneModal = true">
-          <AppIcon name="phone" :size="14" />{{ scanner.phoneConnected ? (scanner.phones.length > 1 ? scanner.phones.length + ' téléphones' : 'Téléphone connecté') + (scanner.count ? ' · ' + scanner.count : '') : 'Téléphone' }}
+        <button type="button" class="heldChip" :class="{ on: scanner.phoneConnected }" title="Scanner les boîtes avec un téléphone : il se connecte par QR code et lit les codes-barres" @click="phoneModal = true">
+          <AppIcon name="mobilescan" :size="15" />{{ scanner.phoneConnected ? (scanner.phones.length > 1 ? scanner.phones.length + ' téléphones' : 'Téléphone connecté') + (scanner.count ? ' · ' + scanner.count : '') : 'Scanner avec un téléphone' }}
         </button>
         <span v-if="listening" class="voiceHint" role="status">🎤 J'écoute… dites le nom du médicament</span>
       </div>
@@ -198,6 +198,7 @@
   <CustomerPickModal v-if="customerModal" @close="customerModal = false" />
   <PayModal v-if="payModal" ref="payEl" @close="payModal = false" @paid="onPaid" @open-shift="payModal = false; shiftOpen = { resumePay: true }" @hold="payModal = false; holdOrder()" @quote="payModal = false; makeQuote()" />
   <BillSuccessModal v-if="lastSale" :sale="lastSale" @close="lastSale = null" />
+  <QuotePreviewModal v-if="quotePreview" :quote="quotePreview" from-pos @close="quotePreview = null" @clear="quotePreview = null; pos.resetCart()" />
   <ShiftOpenModal v-if="shiftOpen" @close="shiftOpen = null" @opened="onShiftOpened" />
   <ShiftCloseModal v-if="shiftClose" :shift="shiftClose" @close="shiftClose = null" @closed="onShiftClosed" />
   <ShiftSummaryModal v-if="shiftSummary" :id="shiftSummary" @close="shiftSummary = null" />
@@ -217,6 +218,7 @@ import HeldOrdersModal from '../components/pos/HeldOrdersModal.vue';
 import CustomerPickModal from '../components/pos/CustomerPickModal.vue';
 import PayModal from '../components/pos/PayModal.vue';
 import BillSuccessModal from '../components/pos/BillSuccessModal.vue';
+import QuotePreviewModal from '../components/QuotePreviewModal.vue';
 import PhoneScannerModal from '../components/pos/PhoneScannerModal.vue';
 import PosDayBar from '../components/pos/PosDayBar.vue';
 import ShiftOpenModal from '../components/shifts/ShiftOpenModal.vue';
@@ -235,7 +237,6 @@ import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api, java } from '../api.js';
 import { useOffline } from '../stores/offline.js';
-import { printQuote } from '../utils/print.js';
 import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { packLevels, unitInfo, describeStock } from '../utils/packaging.js';
 import { money, num, yes, fmtNum, fmtDate, daysUntil, r2 } from '../utils/format.js';
@@ -254,6 +255,7 @@ const customerModal = ref(false);
 const payModal = ref(false);
 const lastSale = ref(null);
 const phoneModal = ref(false);
+const quotePreview = ref(null);
 const productDraft = ref(null);
 const dayBar = ref(null);
 const shiftOpen = ref(null); // { resumePay } : ouverture demandée depuis l'encaissement -> on y revient ensuite
@@ -307,10 +309,7 @@ async function makeQuote() {
   if (needReason()) return;
   const r = await ui.run('Création de la proforma...', () => api.post('/quotes', pos.payload()));
   if (!r) return;
-  const ch = await ui.ask({ title: 'Proforma ' + r.quote.QuoteID, icon: 'bill', message: `Devis de <b>${m(r.quote.GrandTotal)}</b> valable jusqu'au ${fmtDate(r.quote.ValidUntil)}. Aucun stock n'a bougé.`,
-    buttons: [{ label: 'Garder le panier', value: 'keep', cls: 'secondary' }, { label: 'Imprimer et vider', value: 'print', cls: 'primary' }] });
-  printQuote(r.quote, s.value);
-  if (ch === 'print') pos.resetCart();
+  quotePreview.value = r.quote;
 }
 // produit inconnu scanné par le téléphone : fiche pré-remplie avec le code-barres
 function newFromCode(code) { productDraft.value = { Barcode: code }; productModal.value = true; scanner.dismissUnknown(code); }

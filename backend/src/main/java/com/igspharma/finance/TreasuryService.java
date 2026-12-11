@@ -83,6 +83,7 @@ public class TreasuryService {
 
     /** Moyens de paiement qui débitent un compte bancaire. */
     static final Set<ExpenseMethod> BANK_METHODS = Set.of(ExpenseMethod.CARD, ExpenseMethod.CHEQUE, ExpenseMethod.TRANSFER);
+    static final Set<ExpenseMethod> MOBILE_METHODS = Set.of(ExpenseMethod.WAVE, ExpenseMethod.ORANGE_MONEY, ExpenseMethod.FREE_MONEY);
 
     private final ExpenseCategoryRepository categories;
     private final ExpenseRepository expenses;
@@ -144,8 +145,11 @@ public class TreasuryService {
     public ExpenseResponse createExpense(ExpenseRequest req, SellerContext user) {
         ExpenseCategory cat = categories.findById(req.categoryId()).filter(ExpenseCategory::isActive)
                 .orElseThrow(() -> ApiException.notFound("Catégorie de dépense"));
-        if (req.paidFrom() == PaidFrom.CASH_REGISTER && req.paymentMethod() != ExpenseMethod.CASH) {
+        if (req.paidFrom().drawer() && req.paymentMethod() != ExpenseMethod.CASH) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Une dépense prise dans la caisse se paie en espèces");
+        }
+        if (req.paidFrom() == PaidFrom.MOBILE_MONEY && !MOBILE_METHODS.contains(req.paymentMethod())) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Dépense prise sur le compte mobile : Wave, Orange Money ou Free Money");
         }
         if (req.paidFrom() == PaidFrom.BANK && (req.bankAccountId() == null || !BANK_METHODS.contains(req.paymentMethod()))) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Dépense bancaire : compte et moyen (carte, chèque, virement) requis");
@@ -165,12 +169,13 @@ public class TreasuryService {
         e.setAttachmentMediaId(req.attachmentMediaId());
         expenses.save(e);
         switch (req.paidFrom()) {
-            case CASH_REGISTER -> {
+            case CASH_REGISTER, CASH_FLOAT -> {
                 // Petite dépense : sortie d'espèces de la session de caisse ouverte de l'utilisateur
                 CashSession s = sessions.findByCashierIdAndStatus(user.userId(), SessionStatus.OPEN)
                         .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
                 cashSessions.addMovement(s.getId(), new CashSessionService.MovementRequest(CashMovementType.CASH_OUT,
-                        e.getAmount(), "Dépense " + e.getNumber() + " : " + e.getLabel()), user);
+                        e.getAmount(), "Dépense " + e.getNumber() + (req.paidFrom() == PaidFrom.CASH_FLOAT ? " (fond de caisse)" : "")
+                                + " : " + e.getLabel()), user);
                 e.setSessionId(s.getId());
             }
             case BANK -> {
@@ -185,8 +190,9 @@ public class TreasuryService {
                             + e.getLabel(), null, null, "EXPENSE", e.getId());
                 }
             }
-            case OTHER -> {
-                // payée hors caisse et hors banque (ex. Wave du gérant) : simple enregistrement
+            case MOBILE_MONEY, WORKING_CAPITAL, DEPOSITS, OTHER -> {
+                // payée hors tiroir et hors banque (compte Wave de la pharmacie, fond de roulement, versements) :
+                // simple enregistrement, l'origine reste lisible dans la liste et dans le journal
             }
         }
         expenses.save(e);
@@ -202,7 +208,7 @@ public class TreasuryService {
         if (e.getStatus() == ExpenseStatus.CANCELLED) {
             throw new ApiException(ErrorCode.CONFLICT, "Dépense déjà annulée");
         }
-        if (e.getPaidFrom() == PaidFrom.CASH_REGISTER) {
+        if (e.getPaidFrom().drawer()) {
             CashSession s = sessions.findById(e.getSessionId()).orElseThrow();
             if (s.getStatus() != SessionStatus.OPEN || !s.getCashierId().equals(user.userId())) {
                 throw new ApiException(ErrorCode.CASH_SESSION_STATE, "La session de caisse de cette dépense est clôturée "

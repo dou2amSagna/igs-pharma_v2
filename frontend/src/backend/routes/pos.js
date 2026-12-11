@@ -192,8 +192,9 @@ route('GET', '/modules/orders', async () => ({ rows: list(await java.get('/sales
 /* ------------------------------------------------------------------- proformas */
 route('POST', '/quotes', async ({ body }) => {
   const s = await java.post('/sales/quotes', await saleRequest(body, { kind: 'QUOTE' }));
+  // même forme que la liste et le détail : numéro lisible et lignes (aperçu de la proforma au format du modèle)
   const q = saleFromJava(s, knownProducts());
-  return { quote: { ...q.bill, QuoteID: s.id, QuoteNo: s.number, Status: 'Open' }, items: q.items, id: s.id, number: s.number };
+  return { quote: { ...quoteFromJava(s), QuoteNo: s.number, Status: 'Open' }, items: q.items, id: s.id, number: s.number };
 });
 
 // liste des proformas : numéro lisible affiché (QuoteID), UUID Java retrouvé pour le détail

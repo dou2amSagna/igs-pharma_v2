@@ -22,11 +22,17 @@ async function categoryId(label) {
 }
 const METHOD = { 'Espèces': 'CASH', Wave: 'WAVE', 'Orange Money': 'ORANGE_MONEY', 'Free Money': 'FREE_MONEY', 'Carte bancaire': 'CARD', 'Chèque': 'CHEQUE', Virement: 'TRANSFER' };
 const METHOD_FR = Object.fromEntries(Object.entries(METHOD).map(([k, v]) => [v, k]));
+/** Origine de l'argent dépensé (serveur : PaidFrom). */
+export const FUND_SOURCES = {
+  CASH_REGISTER: 'Caisse (recettes du jour)', CASH_FLOAT: 'Fond de caisse', WORKING_CAPITAL: 'Fond de roulement', BANK: 'Compte bancaire',
+  MOBILE_MONEY: 'Compte Wave / Orange Money', DEPOSITS: 'Versements (recettes remises)', OTHER: 'Autre origine'
+};
 
 function expenseFromJava(e) {
   return {
-    ExpenseID: alias(e.number, e.id), ExpenseUUID: e.id, Date: day(e.expenseDate), Category: e.categoryLabel, CategoryID: e.categoryId, PaidTo: e.beneficiary || e.label,
+    ExpenseID: alias(e.number, e.id), ExpenseUUID: e.id, Date: day(e.expenseDate), Category: e.categoryLabel, CategoryID: e.categoryId, PaidTo: e.beneficiary || '',
     Label: e.label, Amount: e.amount, VatAmount: e.vatAmount, PaymentMode: METHOD_FR[e.paymentMethod] || e.paymentMethod, PaidFrom: e.paidFrom,
+    PaidFromLabel: FUND_SOURCES[e.paidFrom] || e.paidFrom,
     ShiftID: e.sessionId || '', AccountID: e.bankAccountId || '', Reference: e.reference || '', AttachmentURL: e.attachmentMediaId ? '/api/v1/media/' + e.attachmentMediaId + '/content' : '',
     Cancelled: e.status === 'CANCELLED' ? 'YES' : 'NO', CancelReason: e.cancelReason || '', Kind: 'Expense', Source: 'Saisie', CreatedBy: e.createdBy || '', CreatedAt: dt(e.createdAt)
   };
@@ -37,10 +43,13 @@ async function expenseRequest(x) {
   const mode = x.PaymentMode || x.mode || 'Espèces';
   const method = METHOD[mode] || 'CASH';
   const account = x.AccountID || x.accountId || null;
+  // origine choisie dans le formulaire ; à défaut (anciens écrans) : déduite du mode et du compte
+  const from = FUND_SOURCES[x.PaidFrom || x.paidFrom] ? (x.PaidFrom || x.paidFrom) : method === 'CASH' && !account ? 'CASH_REGISTER' : account ? 'BANK' : 'OTHER';
+  const label = String(x.Label || x.label || x.PaidTo || x.paidTo || x.Category || x.category || 'Dépense').trim().slice(0, 300);
   return {
-    expenseDate: x.Date || x.date || today(), categoryId: await categoryId(x.Category || x.category), label: String(x.PaidTo || x.paidTo || x.Category || x.category || 'Dépense').slice(0, 300),
+    expenseDate: x.Date || x.date || today(), categoryId: x.CategoryID || x.categoryId || await categoryId(x.Category || x.category), label,
     beneficiary: (x.PaidTo || x.paidTo || null), amount: Math.round(Number(x.Amount ?? x.amount)), vatAmount: Math.round(Number(x.VatAmount ?? x.vatAmount) || 0),
-    paymentMethod: method, paidFrom: method === 'CASH' && !account ? 'CASH_REGISTER' : account ? 'BANK' : 'OTHER', bankAccountId: account, reference: x.Reference || null,
+    paymentMethod: method, paidFrom: from, bankAccountId: from === 'BANK' ? account : null, reference: x.Reference || x.reference || null,
     attachmentMediaId: mediaId(x.AttachmentURL)
   };
 }
@@ -59,6 +68,24 @@ route('POST', '/finance/expenses/:id/correct', async ({ params, body }) => {
 route('POST', '/finance/expenses/:id/cancel', async ({ params, body }) => { await java.post('/finance/expenses/' + params.id + '/cancel', { reason: body.reason || 'Annulation' }); return {}; });
 route('DELETE', '/modules/expenses/:id', async ({ params }) => { await java.post('/finance/expenses/' + params.id + '/cancel', { reason: 'Supprimée par l\'utilisateur' }); return {}; });
 route('GET', '/finance/expenses/last-account', async () => ({ accountId: '' }));
+
+// catégories de dépenses : créées et renommées par la pharmacie (désactivée = plus proposée, historique gardé)
+const KIND_FR = { OPERATING: 'Fonctionnement', PETTY: 'Petite dépense', ENERGY: 'Énergie (Woyofal, eau)', SALARY: 'Salaires', TAX: 'Impôts et taxes', BANK: 'Frais bancaires', OTHER: 'Autre' };
+export { KIND_FR as EXPENSE_KINDS };
+route('GET', '/finance/expense-categories', async () => { cats = null; return { rows: (await categories()).map((c) => ({ ...c, kindLabel: KIND_FR[c.kind] || c.kind })) }; });
+route('POST', '/finance/expense-categories', async ({ body }) => {
+  const label = String(body.label || '').trim();
+  if (!label) throw new Error('Nom de la catégorie obligatoire.');
+  const code = label.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30) || 'AUTRE';
+  const c = await java.post('/finance/expense-categories', { code, label, kind: body.kind || 'OPERATING' });
+  cats = null;
+  return c;
+});
+route('PUT', '/finance/expense-categories/:id', async ({ params, body }) => {
+  const c = await java.put('/finance/expense-categories/' + params.id, { code: body.code, label: String(body.label || '').trim(), kind: body.kind || 'OPERATING', active: body.active !== false, sortOrder: body.sortOrder ?? null });
+  cats = null;
+  return c;
+});
 
 // justificatif joint (photo, PDF) : stocké par le serveur, lien vers le média
 route('POST', '/uploads', async ({ body }) => {

@@ -162,7 +162,7 @@ public class PurchaseEntryService {
             if (u.getStatus() == User.Status.ACTIVE && !u.getId().equals(actor)
                     && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
                 notifications.notifyUser(u.getId(), "PURCHASE_DELETED", "Achat supprimé · " + d.number(),
-                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/procurement?tab=purchases");
+                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/purchasing?tab=purchases");
             }
         }
     }

@@ -159,6 +159,7 @@ import { api } from '../api.js';
 import HrNotified from '../components/hr/HrNotified.vue';
 import ForcePassword from '../components/ForcePassword.vue';
 import { assetUrl, roleLabel } from '../utils/format.js';
+import { startWorkstation } from '../utils/workstation.js';
 
 const session = useSession();
 const pos = usePos();
@@ -299,6 +300,30 @@ async function refreshAll() {
   });
 }
 
+/**
+ * Ordre de la Supervision reçu par ce poste : message affiché, ou fermeture de session / verrouillage. Le panier en
+ * cours est d'abord mis en attente (rien n'est perdu), puis l'utilisateur revient à l'écran de connexion.
+ */
+async function onStationCommand(c) {
+  const by = c.by ? ' (' + c.by + ')' : '';
+  const clean = (t) => String(t || '').replace(/[<>&]/g, '');
+  if (c.action === 'MESSAGE') {
+    ui.ask({ title: 'Message de la direction' + by, icon: 'chat', message: clean(c.text), buttons: [{ label: 'Bien reçu', value: true, cls: 'primary' }] });
+    return;
+  }
+  if (pos.cart.length) { try { await api.post('/orders/hold', pos.payload({ sendKot: false, orderId: pos.sourceOrderId })); } catch (e) { /* panier gardé tel quel */ } }
+  useScanner().stop();
+  chat.stop();
+  off.endOfflineSession();
+  await session.logout();
+  pos.$reset();
+  router.push('/login');
+  ui.ask({ title: c.action === 'LOCK' ? 'Poste verrouillé à distance' : 'Session fermée à distance', icon: 'lock',
+    message: (c.action === 'LOCK' ? 'Ce poste a été verrouillé' : 'Votre session a été fermée') + ' depuis la supervision' + by + '.' + (c.text ? '<br>' + clean(c.text) : '') + '<br>Le panier en cours a été mis en attente. Reconnectez-vous pour continuer.',
+    buttons: [{ label: 'OK', value: true, cls: 'primary' }] });
+}
+let stopStation = null;
+
 async function signOut() {
   if (!(await ui.confirm('Déconnexion', 'Se déconnecter de la caisse ?', 'Se déconnecter'))) return;
   useScanner().stop();
@@ -357,7 +382,9 @@ onMounted(async () => {
   // charge la session de caisse ouverte pour la pastille du bandeau
   if (session.has('pos') && !pos.loaded) { try { await pos.load(); } catch (e) { /* affiché par la page */ } }
 });
-onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
+// état du poste pour la Supervision (utilisateur, écran, caisse, tiroir) et ordres reçus
+onMounted(() => { stopStation = startWorkstation({ session, pos, route, off, onCommand: onStationCommand }); });
+onBeforeUnmount(() => { document.removeEventListener('keydown', onKey); if (stopStation) stopStation(); });
 </script>
 
 <style scoped>

@@ -1,6 +1,9 @@
 // Génération des PDF (reçu 80 mm ou facture A4) dans le navigateur, avec jsPDF chargé à la demande.
 // Le même PDF sert au téléchargement, au partage WhatsApp et à la pièce jointe de l'e-mail.
+import QRCode from 'qrcode';
 import { money, num, fmtDate, lineGross, lineDiscount } from './format.js';
+import { billDoc, billStamp } from './invoiceDoc.js';
+import { numberToWords } from './print.js';
 
 // Les polices standard des PDF ne gèrent pas les espaces fines insécables du format français.
 const t = (v) => String(v ?? '').replace(/[  ]/g, ' ');
@@ -10,7 +13,8 @@ export const pdfFileName = (bill, kind) => `${kind === 'invoice' ? 'Facture' : '
 
 export async function makeBillPdf(bill, items, s, kind) {
   const { jsPDF } = await import('jspdf');
-  const doc = kind === 'invoice' ? invoicePdf(jsPDF, bill, items, s) : receiptPdf(jsPDF, bill, items, s);
+  const imgs = kind === 'invoice' ? { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL) } : {};
+  const doc = kind === 'invoice' ? invoicePdf(jsPDF, bill, items, s, imgs) : receiptPdf(jsPDF, bill, items, s);
   const blob = doc.output('blob');
   const base64 = doc.output('datauristring').split(',')[1];
   return { blob, base64, name: pdfFileName(bill, kind) };
@@ -23,7 +27,7 @@ function receiptPdf(jsPDF, b, items, s) {
   const m = (v) => t(money(v, s));
   const W = 80, L = 4, R = W - 4;
   const extra = [b.DiscountAmount, b.TaxAmount, b.ServiceCharge, b.ChangeDue].filter((v) => num(v)).length;
-  const H = 96 + items.length * 9 + extra * 4.5 + (rxLine(b) ? 8 : 0);
+  const H = 96 + items.length * 9 + extra * 4.5 + (rxLine(b) ? 8 : 0) + (billStamp(b) ? 16 : 0) + (num(b.RefundAmount) ? 4.5 : 0);
   const doc = new jsPDF({ unit: 'mm', format: [W, H] });
   let y = 7;
   const center = (txt, size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size); doc.splitTextToSize(t(txt), W - 8).forEach((l) => { doc.text(l, W / 2, y, { align: 'center' }); y += size * 0.42; }); };
@@ -57,80 +61,187 @@ function receiptPdf(jsPDF, b, items, s) {
   if (num(b.InsurerShare)) { row('Part assureur ' + num(b.CoverageRate) + ' %', '-' + m(b.InsurerShare)); row('PART PATIENT', m(b.PatientShare), true, 10); }
   row('Payé (' + b.PaymentMode + ')', m(b.PaidAmount));
   if (num(b.ChangeDue)) row('Monnaie', m(b.ChangeDue));
+  if (num(b.RefundAmount)) row('Remboursé', '-' + m(b.RefundAmount));
+  const st = billStamp(b);
+  if (st) {
+    y += 3;
+    doc.setLineDashPattern([], 0).setLineWidth(0.7).rect(12, y - 5, W - 24, 10).setLineWidth(0.25).rect(13.2, y - 3.8, W - 26.4, 7.6);
+    doc.setFont('helvetica', 'bold').setFontSize(14).text(t(st.text), W / 2, y + 1.8, { align: 'center' });
+    y += 10;
+  }
   line();
   if (s.ReceiptFooterText) center(s.ReceiptFooterText, 7.5);
-  if (b.Status === 'Void') center('*** FACTURE ANNULÉE ***', 9, true);
   return doc;
 }
 
-/* ---------- facture A4 ---------- */
-function invoicePdf(jsPDF, b, items, s) {
+/* ---------- facture A4 (modèle IGS : bandeaux, « Facturé à », tableau numéroté, QR, cachet, somme en lettres) ---------- */
+const hex = (h, d) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '')); const v = parseInt(m ? m[1] : d, 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+const n0 = (v) => t(Math.round(num(v)).toLocaleString('fr-FR'));
+
+/** Image du logo ou du cachet en data URL (ignorée si elle ne se charge pas). */
+async function imgData(url) {
+  if (!url) return null;
+  try {
+    const r = await fetch(url.startsWith('/') ? location.origin + url : url);
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    const data = await new Promise((ok, ko) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = ko; f.readAsDataURL(blob); });
+    const dim = await new Promise((ok) => { const i = new Image(); i.onload = () => ok({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => ok(null); i.src = data; });
+    return dim ? { data, ...dim, fmt: /png/i.test(blob.type) ? 'PNG' : 'JPEG' } : null;
+  } catch (e) {
+    return null;
+  }
+}
+const fit = (img, w, h) => { const k = Math.min(w / img.w, h / img.h); return [img.w * k, img.h * k]; };
+
+function poly(doc, pts, style = 'F') {
+  const [x0, y0] = pts[0];
+  doc.lines(pts.slice(1).map((p, i) => [p[0] - pts[i][0], p[1] - pts[i][1]]), x0, y0, [1, 1], style, true);
+}
+
+function stampPdf(doc, st, cx, cy, extra) {
+  const col = st.cls === 'paid' ? [30, 122, 70] : st.cls === 'refund' ? [31, 95, 168] : [198, 40, 40];
+  const ang = -14 * Math.PI / 180;
+  doc.setFont('helvetica', 'bold').setFontSize(26);
+  const w = doc.getTextWidth(t(st.text)) + 12; const h = extra ? 19 : 14;
+  const rot = (x, y) => [cx + x * Math.cos(ang) - y * Math.sin(ang), cy + x * Math.sin(ang) + y * Math.cos(ang)];
+  const box = (k) => [rot(-w / 2 - k, -h / 2 - k), rot(w / 2 + k, -h / 2 - k), rot(w / 2 + k, h / 2 + k), rot(-w / 2 - k, h / 2 + k)];
+  const gs = doc.GState ? new doc.GState({ opacity: 0.6 }) : null;
+  if (gs) { doc.saveGraphicsState(); doc.setGState(gs); }
+  doc.setDrawColor(...col).setLineWidth(0.9).setLineDashPattern([], 0);
+  poly(doc, box(0), 'S'); doc.setLineWidth(0.35); poly(doc, box(1.4), 'S');
+  doc.setTextColor(...col);
+  const tw = doc.getTextWidth(t(st.text));
+  const [tx, ty] = rot(-tw / 2, extra ? 0.5 : 3.2);
+  doc.text(t(st.text), tx, ty, { angle: 14 });
+  if (extra) { doc.setFontSize(8.5); const ew = doc.getTextWidth(t(extra)); const [ex, ey] = rot(-ew / 2, 6.5); doc.text(t(extra), ex, ey, { angle: 14 }); }
+  if (gs) doc.restoreGraphicsState();
+}
+
+function qrPdf(doc, text, x, y, size) {
+  try {
+    const q = QRCode.create(String(text || ''), { errorCorrectionLevel: 'M' }).modules;
+    const k = size / q.size;
+    doc.setFillColor(0, 0, 0);
+    for (let r = 0; r < q.size; r++) for (let c = 0; c < q.size; c++) if (q.data[r * q.size + c]) doc.rect(x + c * k, y + r * k, k + 0.02, k + 0.02, 'F');
+  } catch (e) { /* QR facultatif */ }
+}
+
+function invoicePdf(jsPDF, b, items, s, imgs = {}) {
+  const D = billDoc(b, items);
   const m = (v) => t(money(v, s));
+  const C1 = hex(s.DocumentColor, '14B8A6'); const C2 = hex('#1B3A5C', '1B3A5C');
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  const L = 16, R = 194;
-  const brand = [27, 71, 93];
-  let y = 20;
-
-  doc.setFont('helvetica', 'bold').setFontSize(18).setTextColor(...brand).text(t(s.BusinessName), L, y);
-  doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(90);
-  [s.Address, [s.Phone, s.Email].filter(Boolean).join(' | '), s.Website].filter(Boolean).forEach((l, i) => doc.text(t(l), L, y + 6 + i * 4.5));
-  doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(20).text(b.Provisional ? 'FACTURE PROVISOIRE' : 'FACTURE', R, y, { align: 'right' });
-  doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(60);
-  [t(b.BillNo), t(fmtDate(b.DateTime)), t('Caissier : ' + b.Cashier), b.TableNumber ? t('Comptoir : ' + b.TableNumber) : ''].filter(Boolean)
-    .forEach((l, i) => doc.text(l, R, y + 6 + i * 4.5, { align: 'right' }));
-  y += 26;
-  doc.setDrawColor(...brand).setLineWidth(0.8).line(L, y, R, y);
-  y += 8;
-  doc.setTextColor(20).setFont('helvetica', 'bold').setFontSize(10).text('Client :', L, y);
-  doc.setFont('helvetica', 'normal').text(t((b.CustomerName || 'Client de passage') + (b.Mobile ? ' | ' + b.Mobile : '')), L + 16, y);
-  if (rxLine(b)) { y += 5.5; doc.setFontSize(9).setTextColor(60).text(t(rxLine(b)), L, y); }
-  if (num(b.InsurerShare)) { y += 5.5; doc.setFontSize(9).setTextColor(60).text(t(`Tiers payant : ${b.InsurerName} · matricule ${b.MemberNo}${b.CoverageRef ? ' · bon n° ' + b.CoverageRef : ''}`), L, y); }
-  y += 9;
-
-  const cols = [{ x: L + 2, l: '#' }, { x: L + 10, l: 'Article' }, { x: 132, l: 'Qté', a: 'right' }, { x: 160, l: 'P.U.', a: 'right' }, { x: R - 2, l: 'Montant', a: 'right' }];
+  const W = 210, L = 14, R = 196;
+  const bandsTop = () => {
+    doc.setFillColor(...C2).rect(0, 0, W, 5, 'F');
+    doc.setFillColor(...C1); poly(doc, [[W * 0.54 + 9, 0], [W, 0], [W, 10], [W * 0.54, 10]]); poly(doc, [[0, 0], [W * 0.3, 0], [W * 0.3 - 7, 8], [0, 8]]);
+  };
+  const bandsBottom = () => {
+    doc.setFillColor(...C2).rect(0, 293, W, 4, 'F');
+    doc.setFillColor(...C1); poly(doc, [[0, 289], [W * 0.42 - 7, 289], [W * 0.42, 297], [0, 297]]);
+  };
+  bandsTop();
+  let y = 18;
+  // en-tête : logo (ou pastille croix), nom, slogan ; titre à droite
+  let bx = L;
+  if (imgs.logo) { const [w, h] = fit(imgs.logo, 30, 16); doc.addImage(imgs.logo.data, imgs.logo.fmt, L, y - 2, w, h); bx = L + w + 4; }
+  else { doc.setFillColor(...C1).roundedRect(L, y - 2, 14, 14, 3, 3, 'F'); doc.setFillColor(255, 255, 255).rect(L + 5.6, y + 1, 2.8, 8, 'F').rect(L + 3, y + 3.6, 8, 2.8, 'F'); bx = L + 18; }
+  doc.setFont('helvetica', 'bold').setFontSize(15).setTextColor(...C1).text(t(s.BusinessName), bx, y + 4);
+  doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(107, 119, 133).text(t(s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ')), bx, y + 9);
+  doc.setFont('helvetica', 'bold').setFontSize(17).setTextColor(...C2).text(t(D.title), R, y + 6, { align: 'right' });
+  y += 20;
+  // références et client
+  const meta = [['Facture n°', D.no], ['Date', D.date], D.cashier ? ['Caissier', D.cashier] : null].filter(Boolean);
+  doc.setFontSize(9.5);
+  meta.forEach(([k, v], i) => { doc.setFont('helvetica', 'normal').setTextColor(107, 119, 133).text(t(k), L, y + i * 5.2); doc.setFont('helvetica', 'bold').setTextColor(29, 39, 51).text(t(v), L + 28, y + i * 5.2); });
+  const cx = 110; const cliLines = [D.cli.phone ? 'Tél. ' + D.cli.phone : '', D.cli.address].filter(Boolean);
+  const ch = 11 + cliLines.length * 4.5;
+  doc.setFillColor(246, 249, 250).rect(cx, y - 4.5, R - cx, ch, 'F'); doc.setFillColor(...C1).rect(cx, y - 4.5, 1, ch, 'F');
+  doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(107, 119, 133).text('FACTURÉ À', cx + 4, y - 0.5);
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(29, 39, 51).text(t(D.cli.name || 'Client de passage'), cx + 4, y + 4.5);
+  doc.setFont('helvetica', 'normal').setFontSize(9); cliLines.forEach((l, i) => doc.text(t(l), cx + 4, y + 9 + i * 4.5));
+  y += Math.max(meta.length * 5.2, ch - 4) + 3;
+  const notes = [...(D.extra || [])];
+  if (D.refund && D.stamp?.cls !== 'refund') notes.push('Retour d’articles : ' + money(D.refund, s) + ' remboursé(s) au client.');
+  doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(85, 96, 108);
+  notes.forEach((x) => { doc.text(t(x), L, y); y += 4.2; });
+  y += 2;
+  // tableau
+  const cols = [{ x: L + 2, l: 'N°' }, { x: L + 13, l: 'Désignation' }, { x: 142, l: 'Prix unitaire', a: 'right' }, { x: 160, l: 'Qté', a: 'right' }, { x: R - 2, l: 'Total', a: 'right' }];
   const header = () => {
-    doc.setFillColor(234, 240, 239).rect(L, y - 5, R - L, 8, 'F');
-    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(18, 53, 68);
-    cols.forEach((c) => doc.text(c.l.toUpperCase(), c.x, y, { align: c.a || 'left' }));
-    y += 8;
+    doc.setFillColor(...C1).rect(L, y - 4.8, R - L, 7.5, 'F');
+    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(255, 255, 255);
+    cols.forEach((c) => doc.text(t(c.l), c.x, y, { align: c.a || 'left' }));
+    y += 7;
   };
   header();
-  doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(20);
-  items.forEach((it, i) => {
-    const name = doc.splitTextToSize(t(it.ProductName), 98);
-    const sub = it.ExpiryDate ? t(`Exp. ${fmtDate(it.ExpiryDate)}`) : '';
-    const disc = lineDiscount(it);
-    // la remise de la ligne s'écrit sous le montant : la ligne prend alors au moins deux hauteurs
-    const h = Math.max(name.length * 4.5 + (sub ? 4 : 0), disc ? 8.5 : 0) + 3;
-    if (y + h > 262) { doc.addPage(); y = 20; header(); doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(20); }
-    doc.text(String(i + 1), cols[0].x, y);
-    doc.text(name, cols[1].x, y);
-    doc.text(t(it.Qty), cols[2].x, y, { align: 'right' });
-    doc.text(m(it.Price), cols[3].x, y, { align: 'right' });
-    doc.text(m(lineGross(it)), cols[4].x, y, { align: 'right' });
-    if (disc) { doc.setFontSize(8).setTextColor(120).text('remise -' + m(disc), cols[4].x, y + 4.5, { align: 'right' }); doc.setFontSize(9.5).setTextColor(20); }
-    if (sub) { doc.setFontSize(8).setTextColor(120).text(sub, cols[1].x, y + name.length * 4.5); doc.setFontSize(9.5).setTextColor(20); }
+  const rows = D.items.length ? D.items : [];
+  rows.forEach((it, i) => {
+    doc.setFont('helvetica', 'normal').setFontSize(9);
+    const name = doc.splitTextToSize(t(it.name), 92);
+    const h = name.length * 4.2 + (it.sub || it.disc ? 3.6 : 0) + 2.6;
+    if (y + h > 250) { bandsBottom(); doc.addPage(); bandsTop(); y = 20; header(); doc.setFont('helvetica', 'normal').setFontSize(9); }
+    if (i % 2) doc.setFillColor(246, 249, 250).rect(L, y - 4.2, R - L, h, 'F');
+    doc.setTextColor(29, 39, 51);
+    doc.text(String(i + 1).padStart(2, '0'), cols[0].x, y); doc.text(name, cols[1].x, y);
+    doc.text(n0(it.price), cols[2].x, y, { align: 'right' }); doc.text(t(it.qty), cols[3].x, y, { align: 'right' }); doc.text(n0(it.amount), cols[4].x, y, { align: 'right' });
+    doc.setFontSize(7.5).setTextColor(123, 135, 148);
+    if (it.sub) doc.text(t(it.sub), cols[1].x, y + name.length * 4.2 - 0.6);
+    if (it.disc) doc.text('remise -' + n0(it.disc), cols[4].x, y + 3.6, { align: 'right' });
     y += h;
-    doc.setDrawColor(228).setLineWidth(0.2).line(L, y - 2.5, R, y - 2.5);
+    doc.setDrawColor(237, 240, 242).setLineWidth(0.2).line(L, y - 4.2, R, y - 4.2);
   });
-
-  if (y > 230) { doc.addPage(); y = 24; }
+  for (let k = rows.length; k < 6; k++) { if (k % 2) doc.setFillColor(246, 249, 250).rect(L, y - 4.2, R - L, 6, 'F'); y += 6; doc.setDrawColor(237, 240, 242).line(L, y - 4.2, R, y - 4.2); }
+  if (y > 205) { bandsBottom(); doc.addPage(); bandsTop(); y = 22; }
   y += 4;
-  const tot = (lab, val, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(bold ? 12 : 10); doc.text(t(lab), 130, y); doc.text(val, R - 2, y, { align: 'right' }); y += bold ? 7 : 5.5; };
-  tot('Sous-total', m(b.Subtotal));
-  if (num(b.DiscountAmount)) tot('Remise', '-' + m(b.DiscountAmount));
-  if (num(b.TaxAmount)) tot(s.TaxName || 'Taxe', m(b.TaxAmount));
-  if (num(b.ServiceCharge)) tot('Frais de livraison', m(b.ServiceCharge));
-  doc.setDrawColor(...brand).setLineWidth(0.6).line(128, y - 3, R, y - 3); y += 2;
-  tot('TOTAL', m(b.GrandTotal), true);
-  if (num(b.InsurerShare)) { tot(`Part ${b.InsurerName} (${num(b.CoverageRate)} %)`, '-' + m(b.InsurerShare)); tot('PART PATIENT', m(b.PatientShare), true); }
-  tot('Payé (' + b.PaymentMode + ')', m(b.PaidAmount));
-  if (num(b.ChangeDue)) tot('Monnaie rendue', m(b.ChangeDue));
-  if (num(b.RefundAmount)) tot('Remboursé', '-' + m(b.RefundAmount));
-  if (b.Status === 'Void') { y += 4; doc.setFont('helvetica', 'bold').setFontSize(13).setTextColor(176, 87, 60).text('FACTURE ANNULÉE', R - 2, y, { align: 'right' }); }
-
-  doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(110);
-  doc.setDrawColor(190).setLineDashPattern([1, 1], 0).line(L, 276, R, 276);
-  doc.text(t(s.ReceiptFooterText || ''), 105, 282, { align: 'center' });
+  const top = y;
+  // gauche : remerciements, conditions, QR et coordonnées
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(...C2).text('Merci pour votre confiance', L, y);
+  doc.setFontSize(8).setTextColor(29, 39, 51).text('Conditions', L, y + 6);
+  doc.setFont('helvetica', 'normal').setTextColor(85, 96, 108);
+  const terms = doc.splitTextToSize(t(s.InvoiceTerms || 'Les médicaments délivrés ne sont ni repris ni échangés, sauf erreur de délivrance. Conservez cette facture pour votre assurance ou votre mutuelle.'), 92);
+  doc.text(terms, L, y + 10);
+  const qy = y + 12 + terms.length * 3.5;
+  qrPdf(doc, D.verify || [s.BusinessName, s.Address ? 'Adresse : ' + s.Address : '', s.Phone ? 'Tél : ' + s.Phone : '', 'Facture ' + D.no + ' du ' + D.date, 'Total : ' + money(D.total, s)].filter(Boolean).join('\n'), L, qy, 22);
+  const ids = [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCCM ' + s.RCCM : ''].filter(Boolean).join(' · ');
+  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + 26, qy + 3);
+  doc.setFont('helvetica', 'normal').setTextColor(85, 96, 108);
+  [s.Address, s.Phone ? 'Tél. ' + s.Phone : '', s.Email, ids].filter(Boolean).forEach((l, i) => doc.text(doc.splitTextToSize(t(l), 66)[0], L + 26, qy + 7 + i * 3.8));
+  // droite : totaux, règlement, signature et cachet
+  const X = 118; let ry = top;
+  const tr = (k, v, o = {}) => {
+    doc.setFont('helvetica', o.bold ? 'bold' : 'normal').setFontSize(o.small ? 8 : 9.5).setTextColor(...(o.color || (o.small ? [85, 96, 108] : [29, 39, 51])));
+    doc.text(t(k), X + (o.small ? 4 : 1), ry); doc.text(t(v), R - 1, ry, { align: 'right' }); ry += o.small ? 4 : 5.4;
+  };
+  tr('Sous-total', n0(D.subtotal), { bold: false });
+  if (D.discount) tr('Remise', '-' + n0(D.discount));
+  tr(s.TaxName || 'TVA', D.tva ? n0(D.tva) : 'Exonéré');
+  doc.setFillColor(...C1).rect(X, ry - 4.4, R - X, 7.6, 'F');
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(255, 255, 255).text('Total', X + 2, ry + 0.6); doc.text(m(D.total), R - 2, ry + 0.6, { align: 'right' }); ry += 8.5;
+  if (D.ins) { tr('Part ' + D.ins.name + ' (' + D.ins.rate + ' %)', '-' + n0(D.ins.share)); tr('Part patient', m(D.ins.patient), { bold: true }); }
+  if (D.pays.length) { tr(D.pays.length > 1 ? 'Règlement fractionné' : 'Payé', D.pays.length > 1 ? n0(D.pays.reduce((a, p) => a + p.amount, 0)) : ''); D.pays.forEach((p) => tr(p.mode, n0(p.amount), { small: true })); }
+  if (D.change) tr('Monnaie rendue', n0(D.change), { small: true });
+  if (D.refund) tr('Remboursé', '-' + n0(D.refund), { color: [176, 87, 60] });
+  ry += 3;
+  doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
+  doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
+  if (imgs.stamp) { const [w, h] = fit(imgs.stamp, 34, 24); doc.addImage(imgs.stamp.data, imgs.stamp.fmt, (X + R) / 2 - w / 2, ry + 3, w, h, undefined, undefined, 8); ry += h + 5; } else ry += 18;
+  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
+  y = Math.max(ry + 6, qy + 27);
+  // somme en lettres
+  let words = '';
+  try { const w = numberToWords(Math.round(num(D.total))); words = w.charAt(0).toUpperCase() + w.slice(1); } catch (e) { words = n0(D.total); }
+  const cur = (s.CurrencyCode || 'XOF') === 'XOF' ? 'francs CFA' : (s.CurrencyCode || '');
+  const wl = doc.splitTextToSize(t('Arrêtée la présente facture à la somme de : ' + words + ' ' + cur), R - L - 6);
+  doc.setDrawColor(201, 210, 216).setLineWidth(0.3).setLineDashPattern([1.2, 1], 0).rect(L, y - 4, R - L, wl.length * 4 + 3.5);
+  doc.setLineDashPattern([], 0).setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(29, 39, 51).text(wl, L + 3, y + 0.2);
+  if (D.stamp) stampPdf(doc, D.stamp, 150, top > 75 ? top - 16 : Math.min(top + 6, 250), D.stamp.cls === 'void' ? String(D.reason || '').slice(0, 36) : D.stamp.cls === 'refund' && D.refund ? money(D.refund, s) : '');
+  // pied
+  const foot = [s.ReceiptFooterText, s.Website].filter(Boolean).join(' · ');
+  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108);
+  if (foot) doc.text(t(foot), W / 2, 282, { align: 'center' });
+  if (s.LegalMentions) doc.text(doc.splitTextToSize(t(s.LegalMentions), 170)[0], W / 2, 286, { align: 'center' });
+  bandsBottom();
   return doc;
 }

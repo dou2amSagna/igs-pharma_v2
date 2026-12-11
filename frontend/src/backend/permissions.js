@@ -43,6 +43,7 @@ const READ = {
   settings: ['settings:write'],
   offline: ['device:manage', 'pos:sell'],
   audit: ['audit:read'],
+  supervision: ['supervision:access'],
   help: []
 };
 
@@ -54,7 +55,7 @@ const WRITE = {
   insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
   shifts: ['cash:session'], me: [], messages: [], cards: [], documents: [], mailreg: ['settings:write', 'hr:manage', 'finance:write'], requests: ['purchase:manage', 'stock:adjust'], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
   importexport: ['import:run'], users: ['users:manage'], lists: ['settings:write'], settings: ['settings:write'],
-  offline: ['device:manage']
+  offline: ['device:manage'], supervision: ['supervision:access']
 };
 
 // profil Java -> rôle et profil du front (libellés et comportements de l'ancien backend)

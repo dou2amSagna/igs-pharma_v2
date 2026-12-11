@@ -77,7 +77,15 @@ export const ICONS = {
   drawer: '<rect x="2" y="13" width="20" height="8" rx="1.5"/><path d="M4 13l2-6h12l2 6M9 17h6M8 7V4h8v3"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
   expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
-  unlock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>'
+  unlock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+  // téléphone qui lit les codes-barres (vente par scan depuis un mobile)
+  mobilescan: '<rect x="5" y="2" width="14" height="20" rx="2.5"/><line x1="11" y1="18.5" x2="13" y2="18.5"/><path d="M8.5 6.5v8M10.5 6.5v8M13 6.5v8M15.5 6.5v8"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M13 8v8M17 8v8"/>',
+  qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+  tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  cctv: '<path d="M3 7l13-4 2 6-13 4z"/><path d="M16 9l4 1-1 4-4-1"/><path d="M6 13l1 4H3v4"/>'
 };
 
 export const CATEGORY_ICONS = ['pill', 'capsule', 'syrup', 'supplement', 'stomach', 'drops', 'firstaid', 'baby', 'soap', 'syringe', 'device', 'cross', 'rx', 'box'];
