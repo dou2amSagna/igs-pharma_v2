@@ -5,7 +5,9 @@
 //
 // Par défaut : contrôle à blanc (rien n'est enregistré) et rapport détaillé. --apply enregistre la reprise
 // (rejouable sans doublon). --create crée la pharmacie si le code n'existe pas encore (titulaire « titulaire »).
-// Identifiants de la console : variables CONSOLE_EMAIL / CONSOLE_PASSWORD (défaut : comptes de démonstration).
+// Identifiants de la console : variables CONSOLE_EMAIL / CONSOLE_PASSWORD (défaut : comptes de démonstration) et
+// CONSOLE_TOTP si la double authentification est active (production).
+// Export CSV des articles seulement (sans extraction phpMyAdmin) : le convertir d'abord avec csv-articles-to-dump.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -30,7 +32,7 @@ async function call(method, url, { token, body, form } = {}) {
   return { status: res.status, json: type.includes('json') ? await res.json() : null };
 }
 
-const login = await call('POST', '/api/console/v1/auth/login', { body: { email, password } });
+const login = await call('POST', '/api/console/v1/auth/login', { body: { email, password, totpCode: process.env.CONSOLE_TOTP || undefined } });
 const token = login.json?.accessToken;
 if (!token) {
   console.error('Connexion à la console impossible', login.status, login.json?.detail ?? '');

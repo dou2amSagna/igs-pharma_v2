@@ -116,7 +116,11 @@ class IgsV1MigrationIT extends IntegrationTest {
         assertThat(in(() -> jdbc.queryForObject("select expiry_date from batches where product_id = ?", LocalDate.class,
                 para.getId()))).isEqualTo(LocalDate.of(2028, 5, 1));
         assertThat(in(() -> jdbc.queryForList("select code from product_barcodes where product_id = ? order by code",
-                String.class, para.getId()))).containsExactly("1234567", "3400930000123");
+                String.class, para.getId()))).containsExactly("3400930000123");
+        // codeSOD : code article du grossiste (bon de commande), pas un code-barres
+        assertThat(in(() -> jdbc.queryForList("select s.code || ':' || c.code from product_supplier_codes c "
+                + "join suppliers s on s.id = c.supplier_id where c.product_id = ?", String.class, para.getId())))
+                .containsExactly("SODIPHARM:1234567");
         assertThat(in(() -> jdbc.queryForObject("select c.name from categories c join products p on p.category_id = c.id "
                 + "where p.id = ?", String.class, para.getId()))).isEqualTo("SIROPS");
         assertThat(count("select count(*) from categories c join global_categories g on g.id = c.global_category_id "
@@ -210,6 +214,65 @@ class IgsV1MigrationIT extends IntegrationTest {
                 .get("/api/console/v1/tenants/" + UUID.randomUUID() + "/migrations/" + jobId)
                 .header("Authorization", console)).andReturn().getResponse().getStatus();
         assertThat(foreign).isEqualTo(404);
+    }
+
+    @Test
+    void articleExportWithoutScheduleTakesItFromTheReference() {
+        Tenant other = tenants.findByCodeIgnoreCase("PH-MIG-0002").orElseGet(() -> {
+            TenantContext.call(TenantContext.system(null, null), () -> tenantAdmin.create(
+                    new TenantDtos.CreateTenantRequest("PH-MIG-0002", new TenantDtos.TenantInfoRequest("Pharmacie Export",
+                            null, null, null, null, null, null, null, "Ziguinchor", null, null, null, null, null, null, null),
+                            null, null, null, null, null, null, null,
+                            new TenantDtos.OwnerRequest("titulaire", "Export", "Test", null, null))));
+            return tenants.findByCodeIgnoreCase("PH-MIG-0002").orElseThrow();
+        });
+        UUID global = UUID.randomUUID();
+        jdbc.update("insert into global_products (id, designation, drug_schedule, rx_required, vat_applicable, social_list) "
+                + "values (?, 'ZQEXPORT AMOXI 500MG GLLE B/12', 'A', false, true, true)", global);
+        // Export CSV des articles converti (scripts/v1/csv-articles-to-dump.mjs) : ni tableau, ni liste sociale, ni TVA
+        byte[] export = ("INSERT INTO `article` (`articleID`, `nom`, `idCH`, `codeArticle`, `codeSOD`, `codeUBI`, `codeLBX`, `codeDUO`) VALUES "
+                + "(1, 'ZQEXPORT AMOXI 500MG GLLE B/12', 0, '', '7654321', '3401234567890', '', ''), "
+                + "(2, 'ZQEXPORT ARTICLE LIBRE', 0, '', '', '', '', ''); "
+                + "INSERT INTO `stock` (`idarticle`, `qteTot`, `pcuDefaut`, `ppuDefaut`) VALUES (1, 3, 1000, 1500), (2, 0, 100, 200); ")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Supplier<IgsV1MigrationService.Report> run = () -> migration.run(export, true);
+        var report = TenantContext.asTenant(other.getId(), other.getCode(), run);
+        assertThat(report.result()).containsEntry("articlesCrees", 2L).containsEntry("codesGrossistes", 1L)
+                .containsEntry("codesBarres", 1L).containsEntry("lotsOuverture", 1L);
+        TenantContext.asTenant(other.getId(), other.getCode(), () -> new TransactionTemplate(txManager).execute(s -> {
+            Product amoxi = products.findByLegacyRef("v1:1").orElseThrow();
+            assertThat(amoxi.getGlobalProductId()).isEqualTo(global);
+            assertThat(amoxi.getDrugSchedule()).isEqualTo(DrugSchedule.A);
+            assertThat(amoxi.isRxRequired()).isFalse();
+            assertThat(amoxi.isSocialList()).isTrue();
+            assertThat(amoxi.getVatRate()).isEqualByComparingTo(new BigDecimal("18"));
+            assertThat(jdbc.queryForList("select code from product_barcodes where product_id = ?", String.class, amoxi.getId()))
+                    .containsExactly("3401234567890");
+            assertThat(jdbc.queryForList("select s.code || ':' || c.code from product_supplier_codes c join suppliers s "
+                    + "on s.id = c.supplier_id where c.product_id = ?", String.class, amoxi.getId())).containsExactly("SODIPHARM:7654321");
+            Product libre = products.findByLegacyRef("v1:2").orElseThrow();
+            assertThat(libre.getDrugSchedule()).isEqualTo(DrugSchedule.NONE);
+            assertThat(libre.getVatRate()).isEqualByComparingTo(BigDecimal.ZERO);
+            return null;
+        }));
+        // Classement fait dans IGS après la reprise (catégorie, rubrique, seuils) : un rejeu le garde, rien en double
+        UUID cat = UUID.randomUUID();
+        TenantContext.asTenant(other.getId(), other.getCode(), () -> {
+            jdbc.update("insert into categories (id, tenant_id, name) values (?, ?, 'SOLIDES')", cat, other.getId());
+            return jdbc.update("update products set category_id = ?, rubric = 'R1', reorder_min = 2, reorder_max = 6 "
+                    + "where legacy_ref = 'v1:1'", cat);
+        });
+        var again = TenantContext.asTenant(other.getId(), other.getCode(), run);
+        assertThat(again.result()).containsEntry("articlesMisAJour", 2L).doesNotContainKey("codesGrossistes")
+                .containsEntry("stocksDejaRepris", 1L);
+        TenantContext.asTenant(other.getId(), other.getCode(), () -> new TransactionTemplate(txManager).execute(s -> {
+            Product amoxi = products.findByLegacyRef("v1:1").orElseThrow();
+            assertThat(amoxi.getCategoryId()).isEqualTo(cat);
+            assertThat(amoxi.getRubric()).isEqualTo("R1");
+            assertThat(amoxi.getReorderMin()).isEqualTo(2);
+            assertThat(amoxi.getReorderMax()).isEqualTo(6);
+            return null;
+        }));
     }
 
     @Test
