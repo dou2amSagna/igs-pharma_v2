@@ -37,7 +37,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -53,14 +55,15 @@ public class InventoryService {
     /**
      * @param kind STOCK (défaut), DISPENSATION (médicaments délivrés entre periodFrom et periodTo) ou OPENING
      * @param zones rayons du périmètre (vide : tous)
+     * @param defaultExpiry péremption proposée aux compteurs quand le lot n'a pas de date (défaut : dans 24 mois)
      */
     public record CampaignRequest(@NotBlank @Size(max = 150) String name, @NotNull InventoryCampaign.Location location,
                                   InventoryCampaign.Scope scope, LocalDate plannedFor, @Size(max = 1000) String notes,
                                   @Size(max = 20) String kind, @Size(max = 300) List<@Size(max = 120) String> zones,
-                                  Boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo) {
+                                  Boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo, LocalDate defaultExpiry) {
         public CampaignRequest(String name, InventoryCampaign.Location location, InventoryCampaign.Scope scope,
                                LocalDate plannedFor, String notes) {
-            this(name, location, scope, plannedFor, notes, null, null, null, null, null);
+            this(name, location, scope, plannedFor, notes, null, null, null, null, null, null);
         }
     }
 
@@ -68,12 +71,19 @@ public class InventoryService {
                                    InventoryCampaign.Scope scope, InventoryCampaign.Status status, LocalDate plannedFor,
                                    Instant startedAt, Instant closedAt, String closedBy, String notes, long countLines,
                                    Instant createdAt, String createdBy, String kind, List<String> zones,
-                                   boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo) {
+                                   boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo, LocalDate defaultExpiry) {
     }
 
-    @Schema(description = "Comptage : boîtes + unités au détail. clientUuid rend l'envoi idempotent (mobile / hors ligne).")
+    public record DefaultExpiryRequest(@NotNull LocalDate defaultExpiry) {
+    }
+
+    @Schema(description = "Comptage : boîtes + unités au détail. clientUuid rend l'envoi idempotent (mobile / hors ligne). "
+            + "expiryDate : péremption lue sur les boîtes (facultative), appliquée au lot à la validation.")
     public record CountRequest(@NotNull UUID clientUuid, @NotNull UUID productId, UUID batchId, UUID shelfId,
-                               int boxes, int units, UUID deviceId) {
+                               int boxes, int units, UUID deviceId, LocalDate expiryDate) {
+        public CountRequest(UUID clientUuid, UUID productId, UUID batchId, UUID shelfId, int boxes, int units, UUID deviceId) {
+            this(clientUuid, productId, batchId, shelfId, boxes, units, deviceId, null);
+        }
     }
 
     public record CountsRequest(@NotEmpty List<@Valid CountRequest> counts) {
@@ -83,7 +93,20 @@ public class InventoryService {
     }
 
     public record CountLine(UUID id, UUID productId, String productName, UUID batchId, UUID shelfId, int boxes,
-                            int units, String countedBy, Instant countedAt) {
+                            int units, String countedBy, Instant countedAt, LocalDate expiryDate) {
+    }
+
+    /** Péremption proposée par défaut : fin du mois, dans 24 mois. */
+    static LocalDate defaultExpiry() {
+        return java.time.YearMonth.now(java.time.ZoneId.of("Africa/Dakar")).plusMonths(24).atEndOfMonth();
+    }
+
+    /** Péremption saisie : année plausible (une faute de frappe comme 0227 ou 20277 est refusée). */
+    static LocalDate checkExpiry(LocalDate d) {
+        if (d != null && (d.getYear() < 2000 || d.getYear() > 2099)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Date de péremption invalide : " + d);
+        }
+        return d;
     }
 
     public record ResultLine(UUID productId, String productName, UUID batchId, String lotNumber, LocalDate expiryDate,
@@ -140,6 +163,7 @@ public class InventoryService {
             c.setPeriodFrom(from);
             c.setPeriodTo(to);
         }
+        c.setDefaultExpiry(req.defaultExpiry() == null ? defaultExpiry() : checkExpiry(req.defaultExpiry()));
         campaigns.save(c);
         audit.record("INVENTORY_PLANNED", "Inventory", c.getId(), Map.of("name", c.getName(),
                 "location", c.getLocation().name(), "scope", c.getScope().name()));
@@ -167,8 +191,28 @@ public class InventoryService {
         }
         c.setStatus(InventoryCampaign.Status.CANCELLED);
         campaigns.save(c);
+        disconnectCounters(c.getId());
         audit.record("INVENTORY_CANCELLED", "Inventory", c.getId(), Map.of());
         return toResponse(c);
+    }
+
+    /** Péremption proposée aux compteurs (lots sans date connue) : modifiable tant que l'inventaire n'est pas fermé. */
+    @Transactional
+    public CampaignResponse setDefaultExpiry(UUID id, LocalDate date) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() == InventoryCampaign.Status.CLOSED || c.getStatus() == InventoryCampaign.Status.CANCELLED) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, "Inventaire déjà fermé");
+        }
+        c.setDefaultExpiry(checkExpiry(date));
+        campaigns.save(c);
+        audit.record("INVENTORY_DEFAULT_EXPIRY", "Inventory", c.getId(), Map.of("defaultExpiry", date.toString()));
+        return toResponse(c);
+    }
+
+    /** Inventaire validé ou annulé : QR code désactivé et tous les téléphones (et postes) compteurs déconnectés. */
+    private void disconnectCounters(UUID campaignId) {
+        jdbc.update("update inventory_phone_sessions set active = false where campaign_id = ? and active", campaignId);
+        jdbc.update("update inventory_counters set disconnected = true where campaign_id = ? and not disconnected", campaignId);
     }
 
     /** Envoi de comptages (un ou plusieurs appareils en parallèle). Les doublons sont ignorés. */
@@ -207,6 +251,7 @@ public class InventoryService {
             ic.setCountedUnits(r.units());
             ic.setClientUuid(r.clientUuid());
             ic.setDeviceId(r.deviceId());
+            ic.setExpiryDate(checkExpiry(r.expiryDate()));
             ic.setCountedBy(TenantContext.actorId());
             ic.setCountedByName(TenantContext.actorName());
             counts.save(ic);
@@ -223,7 +268,7 @@ public class InventoryService {
                 .distinct().toList()).stream().collect(Collectors.toMap(Product::getId, Product::getName));
         return PageResponse.of(page, ic -> new CountLine(ic.getId(), ic.getProductId(), names.get(ic.getProductId()),
                 ic.getBatchId(), ic.getShelfId(), ic.getCountedBoxes(), ic.getCountedUnits(), ic.getCountedByName(),
-                ic.getCountedAt()));
+                ic.getCountedAt(), ic.getExpiryDate()));
     }
 
     /**
@@ -233,6 +278,9 @@ public class InventoryService {
      *   <li>Comptage sans lot : l'écart se répartit sur les lots non comptés (manquant retiré selon FEFO,
      *       surplus ajouté au lot le plus récent).</li>
      *   <li>Périmètre FULL : un article en stock non compté est considéré à zéro.</li>
+     *   <li>Péremption lue sur les boîtes : voir {@link #placeByExpiry} (comptage sur un lot) ; sans lot, les boîtes
+     *       datées vont sur le lot non compté de leur date (ou un lot sans date, qui la prend, ou un lot créé).</li>
+     *   <li>Les téléphones compteurs sont déconnectés.</li>
      * </ul>
      */
     @Transactional
@@ -252,6 +300,7 @@ public class InventoryService {
         Map<UUID, Product> prods = products.findAllById(productIds).stream()
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
         String ref = c.getId().toString();
+        int[] dated = {0};
         for (UUID productId : productIds) {
             Product p = prods.get(productId);
             if (p == null) {
@@ -261,17 +310,24 @@ public class InventoryService {
             List<Batch> lots = batches.lockByProductFefo(productId);
             // lot « à régulariser » (ventes au-delà du stock) : jamais compté seul, pris avec les comptages sans lot
             Batch deficit = lots.stream().filter(Batch::isDeficit).findFirst().orElse(null);
-            List<Batch> locked = lots.stream().filter(b -> !b.isDeficit()).toList();
+            List<Batch> locked = new ArrayList<>(lots.stream().filter(b -> !b.isDeficit()).toList());
             List<InventoryCount> pc = byProduct.getOrDefault(productId, List.of());
-            // 1. Comptages par lot
+            // 0. Péremption lue sur les boîtes (comptages sur un lot) : lot daté, ou boîtes rangées sur le lot de leur date
+            Set<UUID> left = placeByExpiry(p, locked, deficit, pc, dated);
+            // 1. Comptages par lot (un lot dont des boîtes sont parties vers un autre lot reste compté, à zéro au besoin)
             Map<UUID, Integer> countedByBatch = new LinkedHashMap<>();
+            left.forEach(b -> countedByBatch.put(b, 0));
             int unbatched = 0;
+            Map<LocalDate, Integer> unbatchedByExpiry = new TreeMap<>();
             for (InventoryCount ic : pc) {
                 int u = ic.getCountedBoxes() * upb + ic.getCountedUnits();
-                if (ic.getBatchId() != null && (deficit == null || !ic.getBatchId().equals(deficit.getId()))) {
+                if (onLot(ic, deficit)) {
                     countedByBatch.merge(ic.getBatchId(), u, Integer::sum);
                 } else {
                     unbatched += u;
+                    if (ic.getExpiryDate() != null) {
+                        unbatchedByExpiry.merge(ic.getExpiryDate(), u, Integer::sum);
+                    }
                 }
             }
             for (Map.Entry<UUID, Integer> e : countedByBatch.entrySet()) {
@@ -296,11 +352,32 @@ public class InventoryService {
                 if (shortfall != 0) {
                     setBatchUnits(p, deficit, 0, ref);
                 }
-                int diff = counted - inLots;
+                // boîtes datées : chaque date sur le lot non compté de cette date, sinon sur un lot sans date (qui la
+                // prend), sinon sur un lot créé ; le reste (sans date) se compare aux autres lots comme avant
+                List<Batch> rest = new ArrayList<>(uncounted);
+                int undated = counted;
+                for (Map.Entry<LocalDate, Integer> e : unbatchedByExpiry.entrySet()) {
+                    int u = Math.max(0, Math.min(e.getValue(), undated));
+                    Batch t = rest.stream().filter(b -> e.getKey().equals(b.getExpiryDate())).findFirst()
+                            .or(() -> rest.stream().filter(b -> b.getExpiryDate() == null).findFirst()).orElse(null);
+                    if (t == null) {
+                        t = newLot(p, null, null, e.getKey());
+                    } else {
+                        rest.remove(t);
+                        if (t.getExpiryDate() == null) {
+                            t.setExpiryDate(e.getKey());
+                            batches.save(t);
+                            dated[0]++;
+                        }
+                    }
+                    setBatchUnits(p, t, u, ref);
+                    undated -= u;
+                }
+                int diff = undated - rest.stream().mapToInt(b -> b.totalUnits(upb)).sum();
                 if (diff < 0) {
-                    removeUnits(p, uncounted, -diff, ref);
+                    removeUnits(p, rest, -diff, ref);
                 } else if (diff > 0) {
-                    addUnits(p, uncounted, diff, ref);
+                    addUnits(p, rest, diff, ref);
                 }
                 if (expected != 0 || counted != 0) {
                     saveResult(c, p, null, expected, counted);
@@ -311,10 +388,82 @@ public class InventoryService {
         c.setClosedAt(Instant.now());
         c.setClosedBy(TenantContext.actorName());
         campaigns.save(c);
+        disconnectCounters(c.getId());
         ResultsResponse res = results(id);
         audit.record("INVENTORY_CLOSED", "Inventory", c.getId(), Map.of("lines", res.lines(),
-                "linesWithGap", res.linesWithGap(), "totalValueDiff", res.totalValueDiff()));
+                "linesWithGap", res.linesWithGap(), "totalValueDiff", res.totalValueDiff(), "lotsDated", dated[0]));
         return res;
+    }
+
+    /** Comptage fait sur un lot précis (hors lot « à régulariser », compté avec les comptages sans lot). */
+    private static boolean onLot(InventoryCount ic, Batch deficit) {
+        return ic.getBatchId() != null && (deficit == null || !ic.getBatchId().equals(deficit.getId()));
+    }
+
+    /**
+     * Péremption lue sur les boîtes, pour les comptages faits sur un lot. Quand aucun comptage du lot ne confirme sa
+     * date (lot sans date, ou date corrigée par le compteur), le lot prend la date la plus comptée. Les boîtes d'une
+     * autre date passent sur le lot de l'article qui a cette date (créé au besoin : même n° de lot, même prix d'achat).
+     *
+     * @param locked lots de l'article (les lots créés y sont ajoutés)
+     * @param dated  compteur des lots datés ou redatés
+     * @return lots dont des boîtes sont parties vers un autre lot (ils restent comptés)
+     */
+    private Set<UUID> placeByExpiry(Product p, List<Batch> locked, Batch deficit, List<InventoryCount> pc, int[] dated) {
+        int upb = p.effectiveUnitsPerBox();
+        Set<UUID> left = new HashSet<>();
+        Map<UUID, List<InventoryCount>> byBatch = pc.stream().filter(ic -> ic.getExpiryDate() != null && onLot(ic, deficit))
+                .collect(Collectors.groupingBy(InventoryCount::getBatchId, LinkedHashMap::new, Collectors.toList()));
+        for (Map.Entry<UUID, List<InventoryCount>> e : byBatch.entrySet()) {
+            Batch b = locked.stream().filter(x -> x.getId().equals(e.getKey())).findFirst().orElse(null);
+            if (b == null) {
+                continue;
+            }
+            boolean confirmed = b.getExpiryDate() != null && pc.stream().anyMatch(ic -> e.getKey().equals(ic.getBatchId())
+                    && (ic.getExpiryDate() == null || ic.getExpiryDate().equals(b.getExpiryDate())));
+            if (!confirmed) {
+                // date la plus comptée (à égalité : la plus proche)
+                Map<LocalDate, Integer> units = new TreeMap<>();
+                e.getValue().forEach(ic -> units.merge(ic.getExpiryDate(), ic.getCountedBoxes() * upb + ic.getCountedUnits(), Integer::sum));
+                LocalDate main = null;
+                int best = Integer.MIN_VALUE;
+                for (Map.Entry<LocalDate, Integer> u : units.entrySet()) {
+                    if (u.getValue() > best) {
+                        best = u.getValue();
+                        main = u.getKey();
+                    }
+                }
+                b.setExpiryDate(main);
+                batches.save(b);
+                dated[0]++;
+            }
+            for (InventoryCount ic : e.getValue()) {
+                if (ic.getExpiryDate().equals(b.getExpiryDate())) {
+                    continue;
+                }
+                Batch t = locked.stream().filter(x -> x != b && ic.getExpiryDate().equals(x.getExpiryDate()))
+                        .min(Comparator.comparing((Batch x) -> !Objects.equals(x.getLotNumber(), b.getLotNumber()))).orElse(null);
+                if (t == null) {
+                    t = newLot(p, b, b.getLotNumber(), ic.getExpiryDate());
+                    locked.add(t);
+                }
+                ic.setBatchId(t.getId());
+                counts.save(ic);
+                left.add(b.getId());
+            }
+        }
+        return left;
+    }
+
+    /** Lot créé à la validation pour des boîtes d'une date absente du stock (prix d'achat du lot d'origine). */
+    private Batch newLot(Product p, Batch from, String lotNumber, LocalDate expiry) {
+        Batch n = new Batch();
+        n.setProductId(p.getId());
+        n.setLotNumber(lotNumber == null || lotNumber.isBlank() ? "INV-" + LocalDate.now() : lotNumber);
+        n.setExpiryDate(expiry);
+        n.setPurchasePriceBox(from != null && from.getPurchasePriceBox() > 0 ? from.getPurchasePriceBox() : p.getPurchasePriceBox());
+        n.setSupplierName(from == null ? null : from.getSupplierName());
+        return batches.save(n);
     }
 
     @Transactional(readOnly = true)
@@ -421,7 +570,7 @@ public class InventoryService {
         return new CampaignResponse(c.getId(), c.getName(), c.getLocation(), c.getScope(), c.getStatus(),
                 c.getPlannedFor(), c.getStartedAt(), c.getClosedAt(), c.getClosedBy(), c.getNotes(),
                 counts.countByCampaignId(c.getId()), c.getCreatedAt(), c.getCreatedBy(), c.getKind(), zonesOf(c),
-                c.isIncludeNoZone(), c.getPeriodFrom(), c.getPeriodTo());
+                c.isIncludeNoZone(), c.getPeriodFrom(), c.getPeriodTo(), c.getDefaultExpiry());
     }
 
     static List<String> zonesOf(InventoryCampaign c) {

@@ -36,11 +36,13 @@ import java.util.function.Supplier;
 /**
  * Inventaire à plusieurs téléphones.
  * <ul>
- *   <li>Le responsable affiche un QR code commun (valable 12 h) : chaque membre de l'équipe le scanne, tape son nom et
- *       compte avec son téléphone, sans compte ni mot de passe.</li>
- *   <li>Chaque téléphone reçoit son jeton de compteur ; ses comptages entrent dans {@code inventory_counts}
- *       (device_id = compteur, nom du compteur), envoi idempotent : un comptage reste sur le téléphone tant qu'il n'est
- *       pas reçu (Wi-Fi coupé).</li>
+ *   <li>Le responsable affiche un QR code commun (valable 7 jours, désactivé à la fin de l'inventaire) : chaque membre
+ *       de l'équipe le scanne, tape son nom et compte avec son téléphone, sans compte ni mot de passe.</li>
+ *   <li>Chaque téléphone reçoit son jeton de compteur, sans durée limite : il compte, termine, reprend et corrige ses
+ *       comptages jusqu'à ce que le responsable le déconnecte ou que l'inventaire soit validé ou annulé (tous les
+ *       téléphones sont alors déconnectés). Ses comptages entrent dans {@code inventory_counts} (device_id = compteur,
+ *       nom du compteur, péremption lue sur les boîtes), envoi idempotent : un comptage reste sur le téléphone tant
+ *       qu'il n'est pas reçu (Wi-Fi coupé).</li>
  *   <li>Le responsable voit les compteurs, leur part (rayons, lettres), leurs comptages en direct, et les produits
  *       inconnus du logiciel qu'ils signalent.</li>
  * </ul>
@@ -50,7 +52,8 @@ import java.util.function.Supplier;
 public class InventoryPhoneService {
 
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final Duration QR_VALIDITY = Duration.ofHours(12);
+    /** QR code commun : pour relier de nouveaux téléphones (les téléphones reliés, eux, n'expirent pas). */
+    private static final Duration QR_VALIDITY = Duration.ofDays(7);
     private static final DateTimeFormatter LOCAL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     public record SessionResponse(String token, Instant expiresAt, List<String> lanUrls) {
@@ -59,11 +62,13 @@ public class InventoryPhoneService {
     public record JoinRequest(@Size(max = 200) String token, @Size(max = 120) String name) {
     }
 
+    /** @param expiryDate péremption lue sur les boîtes (AAAA-MM-JJ, ou AAAA-MM : fin du mois ; vide : sans date) */
     public record EntryRequest(@Size(max = 120) String itemId, BigDecimal qty, @Size(max = 120) String zone,
-                               @Size(max = 60) String clientKey) {
+                               @Size(max = 60) String clientKey, @Size(max = 20) String expiryDate) {
     }
 
-    public record CorrectRequest(BigDecimal qty, @Size(max = 10) String mode) {
+    /** @param expiryDate null : péremption inchangée ; vide : retirée ; sinon nouvelle date */
+    public record CorrectRequest(BigDecimal qty, @Size(max = 10) String mode, @Size(max = 20) String expiryDate) {
     }
 
     public record LotRequest(UUID productId, @Size(max = 60) String lotNo, @Size(max = 20) String expiryDate) {
@@ -81,7 +86,7 @@ public class InventoryPhoneService {
 
     /** Compteur identifié par son jeton (téléphone). */
     record Counter(UUID id, UUID tenantId, UUID campaignId, String name, String via, boolean finished, boolean disconnected,
-                   List<String> zones, String rangeFrom, String rangeTo) {
+                   List<String> zones, String rangeFrom, String rangeTo, String campaignStatus) {
     }
 
     private final JdbcTemplate jdbc;
@@ -265,10 +270,37 @@ public class InventoryPhoneService {
         }
         int[] bu = split(req.qty(), rows.get(0));
         boolean recount = "recount".equals(req.mode());
+        boolean withExpiry = req.expiryDate() != null;
+        LocalDate exp = withExpiry ? expiry(req.expiryDate()) : null;
+        List<Object> args = new ArrayList<>(List.of(bu[0], bu[1]));
+        if (withExpiry) {
+            args.add(exp);
+        }
+        args.add(countId);
         jdbc.update("update inventory_counts set counted_boxes = ?, counted_units = ?" + (recount ? ", counted_at = now()" : "")
-                + " where id = ?", bu[0], bu[1], countId);
-        audit.record("INVENTORY_COUNT_CORRECTED", "Inventory", campaignId, Map.of("count", countId.toString(),
-                "boxes", bu[0], "units", bu[1], "mode", recount ? "recount" : "correct"));
+                + (withExpiry ? ", expiry_date = ?" : "") + " where id = ?", args.toArray());
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("count", countId.toString());
+        details.put("boxes", bu[0]);
+        details.put("units", bu[1]);
+        details.put("mode", recount ? "recount" : "correct");
+        if (withExpiry) {
+            details.put("expiryDate", exp == null ? "" : exp.toString());
+        }
+        audit.record("INVENTORY_COUNT_CORRECTED", "Inventory", campaignId, details);
+    }
+
+    /** Péremption envoyée par le téléphone : vide = sans date ; AAAA-MM-JJ, ou AAAA-MM (fin du mois). */
+    static LocalDate expiry(String s) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        String v = s.trim();
+        try {
+            return InventoryService.checkExpiry(v.length() == 7 ? java.time.YearMonth.parse(v).atEndOfMonth() : LocalDate.parse(v));
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Date de péremption invalide : " + v);
+        }
     }
 
     /** Boîtes (fraction possible) → boîtes fermées + unités de la boîte ouverte. */
@@ -304,7 +336,7 @@ public class InventoryPhoneService {
     @Transactional
     public void resolveUnknown(UUID campaignId, UUID unknownId, ResolveRequest req) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "select barcode, qty, status from inventory_unknowns where id = ? and campaign_id = ?", unknownId, campaignId);
+                "select barcode, qty, status, expiry_date from inventory_unknowns where id = ? and campaign_id = ?", unknownId, campaignId);
         if (rows.isEmpty()) {
             throw ApiException.notFound("Produit signalé");
         }
@@ -322,9 +354,10 @@ public class InventoryPhoneService {
                 requireCounting(campaignId);
                 Map<String, Object> p = jdbc.queryForMap("select units_per_box, retail_enabled from products where id = ?", req.productId());
                 int[] bu = split((BigDecimal) rows.get(0).get("qty"), p);
+                Object exp = rows.get(0).get("expiry_date");
                 inventories.addCounts(campaignId, List.of(new InventoryService.CountRequest(
                         UUID.nameUUIDFromBytes(("unknown:" + unknownId).getBytes(StandardCharsets.UTF_8)), req.productId(), null,
-                        null, bu[0], bu[1], null)));
+                        null, bu[0], bu[1], null, exp instanceof java.sql.Date d ? d.toLocalDate() : null)));
                 String code = (String) rows.get(0).get("barcode");
                 if (code != null && !code.isBlank()) {
                     jdbc.update("""
@@ -361,13 +394,22 @@ public class InventoryPhoneService {
             throw new ApiException(ErrorCode.UNAUTHORIZED, "Téléphone non relié : scannez à nouveau le QR code");
         }
         List<Counter> found = TenantContext.asPlatform(() -> jdbc.query("""
-                select id, tenant_id, campaign_id, name, via, finished, disconnected, zones, range_from, range_to
-                from inventory_counters where token_hash = ?
+                select c.id, c.tenant_id, c.campaign_id, c.name, c.via, c.finished, c.disconnected, c.zones, c.range_from,
+                       c.range_to, k.status
+                from inventory_counters c join inventory_campaigns k on k.id = c.campaign_id where c.token_hash = ?
                 """, (rs, i) -> new Counter(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
                 rs.getString(4), rs.getString(5), rs.getBoolean(6), rs.getBoolean(7), zones(rs.getString(8)),
-                rs.getString(9) == null ? "" : rs.getString(9), rs.getString(10) == null ? "" : rs.getString(10)), hash(token)));
+                rs.getString(9) == null ? "" : rs.getString(9), rs.getString(10) == null ? "" : rs.getString(10),
+                rs.getString(11)), hash(token)));
         if (found.isEmpty()) {
             throw new ApiException(ErrorCode.UNAUTHORIZED, "Téléphone non reconnu : scannez à nouveau le QR code de l'inventaire");
+        }
+        // inventaire validé ou annulé sur l'ordinateur : tous ses téléphones sont déconnectés (sans proposer de revenir)
+        String campaign = found.get(0).campaignStatus();
+        if ("CLOSED".equals(campaign) || "CANCELLED".equals(campaign)) {
+            throw new ApiException(ErrorCode.UNAUTHORIZED, "CLOSED".equals(campaign)
+                    ? "Inventaire validé : ce téléphone est déconnecté. Merci pour vos comptages !"
+                    : "Inventaire annulé : ce téléphone est déconnecté.", Map.of("reason", "INVENTORY_CLOSED"));
         }
         if (found.get(0).disconnected()) {
             throw new ApiException(ErrorCode.UNAUTHORIZED, "Ce téléphone a été déconnecté de l'inventaire : scannez à nouveau le QR code");
@@ -485,7 +527,8 @@ public class InventoryPhoneService {
         Counter c = counter(token);
         return as(c, () -> {
             jdbc.update("update inventory_counters set last_seen = now() where id = ?", c.id());
-            Map<String, Object> camp = jdbc.queryForMap("select name, status from inventory_campaigns where id = ?", c.campaignId());
+            Map<String, Object> camp = jdbc.queryForMap("select name, status, default_expiry from inventory_campaigns where id = ?",
+                    c.campaignId());
             String pharmacy = jdbc.queryForObject("select name from tenants where id = ?", String.class, c.tenantId());
             Map<String, Object> inv = new LinkedHashMap<>();
             inv.put("Title", camp.get("name"));
@@ -493,6 +536,8 @@ public class InventoryPhoneService {
             inv.put("pharmacy", pharmacy);
             inv.put("Status", status((String) camp.get("status")));
             inv.put("Mode", "count");
+            // péremption proposée quand le lot n'a pas de date (le compteur l'ajuste à la lecture de la boîte)
+            inv.put("DefaultExpiry", camp.get("default_expiry") == null ? "" : camp.get("default_expiry").toString());
             Map<String, Object> counter = new LinkedHashMap<>();
             counter.put("name", c.name());
             counter.put("finished", c.finished());
@@ -501,7 +546,7 @@ public class InventoryPhoneService {
             counter.put("rangeTo", c.rangeTo());
             List<Map<String, Object>> mine = jdbc.query("""
                     select k.id, k.product_id, k.batch_id, p.name, p.units_per_box, p.retail_enabled, b.lot_number,
-                           k.counted_boxes, k.counted_units, k.counted_at, sh.name as shelf
+                           k.counted_boxes, k.counted_units, k.counted_at, sh.name as shelf, k.expiry_date
                     from inventory_counts k join products p on p.id = k.product_id
                     left join batches b on b.id = k.batch_id left join shelves sh on sh.id = k.shelf_id
                     where k.campaign_id = ? and k.device_id = ? order by k.counted_at desc limit 300
@@ -516,6 +561,7 @@ public class InventoryPhoneService {
                         .divide(BigDecimal.valueOf(upb), 4, RoundingMode.HALF_UP)).stripTrailingZeros());
                 m.put("Zone", rs.getString("shelf") == null ? "" : rs.getString("shelf"));
                 m.put("CountedAt", local(rs.getTimestamp("counted_at")));
+                m.put("ExpiryDate", rs.getDate("expiry_date") == null ? "" : rs.getDate("expiry_date").toString());
                 return m;
             }, c.campaignId(), c.id());
             List<String> counted = jdbc.queryForList("""
@@ -555,6 +601,7 @@ public class InventoryPhoneService {
         } catch (IllegalArgumentException e) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Lot inconnu");
         }
+        LocalDate exp = expiry(req.expiryDate());
         return as(c, () -> {
             requireCounting(c.campaignId());
             Map<String, Object> p = jdbc.queryForMap("select units_per_box, retail_enabled from products where id = ?", productId);
@@ -566,7 +613,7 @@ public class InventoryPhoneService {
             }
             UUID clientUuid = UUID.nameUUIDFromBytes((c.id() + ":" + req.clientKey()).getBytes(StandardCharsets.UTF_8));
             inventories.addCounts(c.campaignId(), List.of(new InventoryService.CountRequest(clientUuid, productId, batchId, shelf,
-                    bu[0], bu[1], c.id())));
+                    bu[0], bu[1], c.id(), exp)));
             jdbc.update("update inventory_counters set last_seen = now(), current_item = null where id = ?", c.id());
             return Map.of("ok", true);
         });

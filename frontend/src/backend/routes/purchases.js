@@ -227,24 +227,39 @@ route('GET', '/suppliers/:id/ledger', async ({ params }) => {
 /* ------------------------------------------------- import d'un BL / d'une facture (CSV, Excel, PDF) */
 // Lecture et rapprochement par le serveur (sans profil préalable), contrôle à l'écran, puis BL validé (entrée de stock)
 // ou mise du stock à la quantité comptée (mode « count »).
+// produit non reconnu : fiche du catalogue de référence au même code (ref*), reprise si la fiche est créée
 const importLine = (l) => ({ code: l.code || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
   productId: l.productId || '', productName: l.productName || '', score: l.score, factor: 1, lastCost: l.lastCost || 0,
-  suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })) });
+  suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })),
+  refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0 });
 route('POST', '/supply/import/preview', async ({ body }) => {
+  // fournisseur déjà choisi : ses codes article reconnaissent les lignes
   const r = await java.post('/purchasing/deliveries/import/preview', body.kind === 'pdf'
     ? { kind: 'pdf', base64: body.base64, supplierId: body.supplierId || null }
-    : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {} });
+    : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {}, supplierId: body.supplierId || null });
   return { head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
     columns: r.columns || [], mapping: r.mapping || {}, lines: r.lines.map(importLine), aiUsed: false, ai: false, text: r.text || '', stats: r.stats };
 });
 route('POST', '/supply/match', async ({ body }) => ({
-  lines: (await java.post('/purchasing/deliveries/import/match', (body.lines || []).map((l) => ({ code: l.code || '', name: l.name || '', qty: Number(l.qty) || 1 })))).map(importLine)
+  lines: (await java.post('/purchasing/deliveries/import/match' + (body.supplierId ? '?supplierId=' + encodeURIComponent(body.supplierId) : ''),
+    (body.lines || []).map((l) => ({ code: l.code || '', name: l.name || '', qty: Number(l.qty) || 1 })))).map(importLine)
 }));
+/**
+ * Fiches des produits non reconnus d'un BL, créées en un clic (droits « Achats » et « Créer et modifier les articles »).
+ * Une fiche par ligne, dans le même ordre ; une fiche déjà existante (même code ou même nom) est rattachée sans doublon.
+ */
+route('POST', '/supply/import/products', async ({ body }) => {
+  const list = await java.post('/purchasing/deliveries/import/products', { supplierId: body.supplierId || null,
+    lines: (body.lines || []).map((l) => ({ code: String(l.code || '').trim() || null, name: String(l.name || '').trim(),
+      purchasePrice: Math.round(Number(l.purchasePrice) || 0), salePrice: Number(l.salePrice) > 0 ? Math.round(Number(l.salePrice)) : null,
+      globalProductId: l.refId || null })) });
+  return { products: list.map((p) => ({ productId: p.productId, name: p.name, purchasePrice: p.purchasePrice, salePrice: p.salePrice, created: p.created, fromReference: p.fromReference })) };
+});
 route('POST', '/supply/import/confirm', async ({ body }) => {
   const lines = (body.lines || []).filter((l) => !l.skip && Number(l.qty) >= 0);
   if (!lines.length) throw new Error('Aucune ligne à enregistrer.');
   const missing = lines.filter((l) => !l.productId);
-  if (missing.length) throw new Error(`Produit non reconnu : « ${missing[0].name} ». Choisissez la fiche (bouton loupe) ou décochez la ligne.`);
+  if (missing.length) throw new Error(`Produit non reconnu : « ${missing[0].name} ». Créez sa fiche (« Produits non reconnus »), choisissez une fiche existante ou décochez la ligne.`);
   if (body.mode === 'count') {
     let changed = 0;
     for (const l of lines) {

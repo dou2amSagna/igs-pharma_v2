@@ -1,11 +1,24 @@
 package com.igspharma.purchasing;
 
+import com.igspharma.audit.AuditService;
+import com.igspharma.catalog.CatalogDtos;
+import com.igspharma.catalog.CatalogService;
+import com.igspharma.catalog.ProductSupplierCodeService;
+import com.igspharma.catalog.domain.CatalogEnums.CodeType;
+import com.igspharma.catalog.domain.CatalogEnums.DrugSchedule;
 import com.igspharma.catalog.domain.CatalogEnums.ProductStatus;
 import com.igspharma.catalog.domain.Product;
+import com.igspharma.catalog.domain.ProductBarcodeRepository;
 import com.igspharma.catalog.domain.ProductRepository;
 import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.purchasing.domain.Supplier;
+import com.igspharma.reference.domain.GlobalProduct;
+import com.igspharma.reference.domain.GlobalProductRepository;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,7 +32,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -43,8 +58,26 @@ public class DeliveryImportService {
     public record Suggestion(UUID productId, String name, double score) {
     }
 
+    /**
+     * Ligne lue et rapprochée. Produit non reconnu : fiche du catalogue de référence portant le même code (refId,
+     * désignation, prix public), reprise si sa fiche est créée depuis le BL.
+     */
     public record Line(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw,
-                       UUID productId, String productName, double score, long lastCost, List<Suggestion> suggestions) {
+                       UUID productId, String productName, double score, long lastCost, List<Suggestion> suggestions,
+                       UUID refId, String refName, long refPrice) {
+    }
+
+    /** Produit du BL absent du catalogue : désignation (du BL ou du référentiel), code lu, prix d'achat et de vente. */
+    public record NewProduct(@Size(max = 60) String code, @NotBlank @Size(max = 250) String name, Long purchasePrice,
+                             Long salePrice, UUID globalProductId) {
+    }
+
+    public record CreateProductsRequest(UUID supplierId, @NotEmpty @Size(max = 500) List<@Valid NewProduct> lines) {
+    }
+
+    /** Fiche de chaque ligne demandée, dans le même ordre ; created = false si elle existait déjà (pas de doublon). */
+    public record CreatedProduct(UUID productId, String name, long purchasePrice, long salePrice, boolean created,
+                                 boolean fromReference) {
     }
 
     public record Head(String invoiceNo, LocalDate date, String supplierGuess, UUID supplierId) {
@@ -89,6 +122,11 @@ public class DeliveryImportService {
     private final ProductRepository products;
     private final ProductCodeResolver resolver;
     private final SupplierService suppliers;
+    private final CatalogService catalogService;
+    private final ProductSupplierCodeService supplierCodes;
+    private final ProductBarcodeRepository barcodes;
+    private final GlobalProductRepository globalProducts;
+    private final AuditService audit;
 
     // ------------------------------------------------------------------ aperçu
 
@@ -156,8 +194,10 @@ public class DeliveryImportService {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Aucune ligne de produit reconnue : vérifiez le fichier ou choisissez les colonnes");
         }
         List<Cat> cat = catalog();
-        List<Line> lines = parsed.stream().map(p -> match(p, cat)).toList();
+        // fournisseur connu (choisi ou lu dans le PDF) : ses codes article reconnaissent les lignes
         UUID sup = r.supplierId() != null ? r.supplierId() : guessSupplier(head.supplierGuess());
+        UUID globalSup = globalSupplierOf(sup);
+        List<Line> lines = parsed.stream().map(p -> match(p, cat, sup, globalSup)).toList();
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("total", lines.size());
         stats.put("matched", lines.stream().filter(l -> l.productId() != null).count());
@@ -168,8 +208,132 @@ public class DeliveryImportService {
 
     @Transactional(readOnly = true)
     public List<Line> match(List<MatchLine> lines) {
+        return match(lines, null);
+    }
+
+    /** Rapprochement de libellés ou de codes ; fournisseur indiqué : ses codes article sont reconnus. */
+    @Transactional(readOnly = true)
+    public List<Line> match(List<MatchLine> lines, UUID supplierId) {
         List<Cat> cat = catalog();
-        return lines.stream().map(l -> match(new Parsed(nz(l.code()), nz(l.name()), l.qty() == null ? 1 : l.qty(), 0, "", null, ""), cat)).toList();
+        UUID globalSup = globalSupplierOf(supplierId);
+        return lines.stream().map(l -> match(new Parsed(nz(l.code()), nz(l.name()), l.qty() == null ? 1 : l.qty(), 0, "", null, ""),
+                cat, supplierId, globalSup)).toList();
+    }
+
+    /**
+     * Fiches des produits d'un BL absents du catalogue, créées en une fois. Pas de doublon : un code déjà connu
+     * (code-barres, CIP, code du fournisseur, référentiel) ou une désignation identique rattache la fiche existante.
+     * Code reconnu par le catalogue de référence : la fiche en reprend les informations (DCI, forme, liste, prix
+     * public, codes-barres) et lui est liée. Code du BL retenu pour les prochains BL : code-barres (EAN-8 / EAN-13)
+     * ou code article chez le fournisseur. Le stock entre ensuite avec le BL.
+     */
+    @Transactional
+    public List<CreatedProduct> createProducts(CreateProductsRequest req) {
+        UUID sup = req.supplierId();
+        UUID globalSup = sup == null ? null : suppliers.load(sup).getGlobalSupplierId();
+        Map<String, CreatedProduct> done = new HashMap<>();
+        List<CreatedProduct> out = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (NewProduct n : req.lines()) {
+            String code = n.code() == null ? "" : n.code().replaceAll("\\s+", "");
+            String name = n.name().trim().replaceAll("\\s+", " ");
+            // même produit deux fois dans le BL : une seule fiche
+            String key = code.isEmpty() ? "n:" + norm(name) : "c:" + code;
+            CreatedProduct c = done.get(key);
+            if (c == null) {
+                c = createOne(code, name, n, sup, globalSup);
+                done.put(key, c);
+                if (c.created()) {
+                    names.add(c.name());
+                }
+            }
+            out.add(c);
+        }
+        if (!names.isEmpty()) {
+            audit.record("DELIVERY_IMPORT_PRODUCTS_CREATED", "Supplier", sup,
+                    Map.of("count", names.size(), "products", String.join(" · ", names.subList(0, Math.min(30, names.size())))));
+        }
+        return out;
+    }
+
+    private CreatedProduct createOne(String code, String name, NewProduct n, UUID sup, UUID globalSup) {
+        Optional<Product> existing = code.isEmpty() ? Optional.empty()
+                : resolver.match(code, null, sup, globalSup).map(ProductCodeResolver.Match::product);
+        if (existing.isEmpty()) {
+            existing = products.findFirstByNameIgnoreCase(name).filter(p -> p.getStatus() == ProductStatus.ACTIVE);
+        }
+        GlobalProduct ref = null;
+        if (existing.isEmpty()) {
+            ref = n.globalProductId() != null
+                    ? globalProducts.findById(n.globalProductId()).filter(g -> g.getStatus() == GlobalProduct.Status.ACTIVE).orElse(null)
+                    : reference(code, globalSup).orElse(null);
+            if (ref != null) {
+                existing = products.findByGlobalProductId(ref.getId());
+            }
+        }
+        if (existing.isPresent()) {
+            Product p = existing.get();
+            return new CreatedProduct(p.getId(), p.getName(), p.getPurchasePriceBox(), p.getSalePriceBox(), false,
+                    p.getGlobalProductId() != null);
+        }
+        long purchase = n.purchasePrice() == null ? 0 : Math.max(0, n.purchasePrice());
+        long sale = n.salePrice() != null && n.salePrice() > 0 ? n.salePrice()
+                : ref != null && ref.getPublicPriceBox() != null ? ref.getPublicPriceBox() : 0;
+        List<CatalogDtos.BarcodeDto> codes = new ArrayList<>();
+        if (ref != null) {
+            ref.getCodes().stream().filter(c -> c.getCodeType() == CodeType.EAN || c.getCodeType() == CodeType.CIP)
+                    .filter(c -> barcodes.findByCode(c.getCode()).isEmpty())
+                    .forEach(c -> codes.add(new CatalogDtos.BarcodeDto(c.getCodeType(), c.getCode())));
+        }
+        // EAN-8 / EAN-13 : code-barres de la boîte (scanné en caisse) ; autre code : code article du fournisseur
+        boolean ean = code.matches("\\d{8}|\\d{13}");
+        if (ean && codes.stream().noneMatch(b -> b.code().equals(code)) && barcodes.findByCode(code).isEmpty()) {
+            codes.add(new CatalogDtos.BarcodeDto(CodeType.EAN, code));
+        }
+        int upb = ref == null ? 1 : Math.max(1, ref.getUnitsPerBox());
+        Long retail = ref == null ? null : ref.getPublicPriceRetail();
+        boolean retailOn = upb > 1 && retail != null && retail > 0;
+        var created = catalogService.create(new CatalogDtos.ProductRequest(name, null,
+                ref == null ? null : ref.getDci(), ref == null ? null : ref.getDosage(), ref == null ? null : ref.getForm(),
+                ref == null ? null : ref.getPackaging(), ref == null ? null : ref.getLaboratory(), null, null,
+                ref == null ? DrugSchedule.NONE : ref.getDrugSchedule(), ref == null ? null : ref.getRubric(),
+                ref != null && ref.isSocialList(), ref == null ? null : ref.isRxRequired(), null, purchase, sale, retailOn,
+                upb, retailOn ? ref.getRetailUnitLabel() : null, retailOn ? retail : null, 0, 0, true, null, codes,
+                ref == null ? null : ref.getId()));
+        if (sup != null && !code.isEmpty() && !ean && supplierCodes.productFor(sup, code).isEmpty()) {
+            supplierCodes.save(created.id(), List.of(new ProductSupplierCodeService.SupplierCodeInput(sup, code)));
+        }
+        return new CreatedProduct(created.id(), created.name(), purchase, sale, true, ref != null);
+    }
+
+    /** Fiche active du catalogue de référence portant ce code (code d'un autre grossiste exclu). */
+    private Optional<GlobalProduct> reference(String code, UUID globalSup) {
+        if (code == null || code.isBlank()) {
+            return Optional.empty();
+        }
+        String c = code.trim();
+        return globalProducts.findByCode(c).stream()
+                .filter(g -> g.getStatus() == GlobalProduct.Status.ACTIVE)
+                .filter(g -> g.getCodes().stream().anyMatch(x -> x.getCode().equals(c)
+                        && (x.getCodeType() != CodeType.SUPPLIER || Objects.equals(x.getSupplierId(), globalSup))))
+                .findFirst();
+    }
+
+    static String refName(GlobalProduct g) {
+        String d = nz(g.getDesignation()).trim();
+        String dose = nz(g.getDosage()).trim();
+        return dose.isEmpty() || norm(d).contains(norm(dose)) ? d : d + " " + dose;
+    }
+
+    private UUID globalSupplierOf(UUID supplierId) {
+        if (supplierId == null) {
+            return null;
+        }
+        try {
+            return suppliers.load(supplierId).getGlobalSupplierId();
+        } catch (ApiException e) {
+            return null;
+        }
     }
 
     /** Le profil du fournisseur (format PDF connu) passe avant la lecture automatique. */
@@ -406,24 +570,50 @@ public class DeliveryImportService {
         }).toList();
     }
 
-    private Line match(Parsed l, List<Cat> cat) {
+    private Line match(Parsed l, List<Cat> cat, UUID supplierId, UUID globalSupplierId) {
         Product best = null;
         double score = 0;
         if (!l.code().isBlank()) {
-            best = resolver.match(l.code(), l.name(), null, null).map(ProductCodeResolver.Match::product).orElse(null);
+            // par le code seulement : une désignation seulement proche (sans contrôle du dosage) ne vaut pas « code reconnu »
+            best = resolver.match(l.code(), null, supplierId, globalSupplierId).map(ProductCodeResolver.Match::product).orElse(null);
             score = best == null ? 0 : 1;
         }
         Set<String> ta = tokens(l.name());
         List<Map.Entry<Cat, Double>> ranked = cat.stream().map(c -> Map.entry(c, similarity(ta, c.tokens(), c.first())))
                 .filter(e -> e.getValue() > 0.2).sorted(Map.Entry.<Cat, Double>comparingByValue().reversed()).limit(4).toList();
-        if (best == null && !ranked.isEmpty() && ranked.get(0).getValue() >= 0.55) {
+        // par le nom : seulement si chaque mot et chaque dosage de la fiche figurent sur le BL (« Sirop toux enfant » ne prend
+        // pas « SIROP TOUX ADULTE ») ; sinon la fiche reste une suggestion à confirmer
+        if (best == null && !ranked.isEmpty() && ranked.get(0).getValue() >= 0.55 && covers(ta, ranked.get(0).getKey().tokens())) {
             best = ranked.get(0).getKey().p();
-            score = Math.round(ranked.get(0).getValue() * 100) / 100.0;
+            // 1 = reconnu par le code ; par le nom, au plus 0,99
+            score = Math.min(0.99, Math.round(ranked.get(0).getValue() * 100) / 100.0);
         }
         List<Suggestion> sugg = ranked.stream().map(e -> new Suggestion(e.getKey().p().getId(), e.getKey().p().getName(),
                 Math.round(e.getValue() * 100) / 100.0)).toList();
+        GlobalProduct ref = best == null ? reference(l.code(), globalSupplierId).orElse(null) : null;
         return new Line(l.code(), l.name(), l.qty(), l.price(), l.lot(), l.expiry(), l.raw(), best == null ? null : best.getId(),
-                best == null ? "" : best.getName(), score, best == null ? 0 : best.getPurchasePriceBox(), sugg);
+                best == null ? "" : best.getName(), score, best == null ? 0 : best.getPurchasePriceBox(), sugg,
+                ref == null ? null : ref.getId(), ref == null ? "" : refName(ref),
+                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox());
+    }
+
+    /**
+     * Les mots significatifs de la fiche (3 lettres et plus, nombres de 2 chiffres et plus) se retrouvent tous sur la
+     * ligne du BL, tels quels ou par leurs 4 premières lettres (AMOXI / amoxicilline).
+     */
+    static boolean covers(Set<String> line, Set<String> product) {
+        for (String t : product) {
+            boolean significant = t.matches("\\d{2,}") || t.length() >= 3 && !t.matches("\\d+");
+            if (!significant || line.contains(t)) {
+                continue;
+            }
+            boolean prefix = t.length() > 3 && !t.matches("\\d+") && line.stream().anyMatch(w -> w.length() > 3
+                    && (w.startsWith(t.substring(0, 4)) || t.startsWith(w.substring(0, 4))));
+            if (!prefix) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Ressemblance des noms ; les dosages doivent correspondre, le premier mot (marque ou DCI) compte davantage. */

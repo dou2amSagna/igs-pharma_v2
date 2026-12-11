@@ -63,6 +63,7 @@ public class CatalogService {
     private final AuditService audit;
     private final com.igspharma.customfield.CustomFieldService customFields;
     private final com.igspharma.reference.ProductFamilies families;
+    private final com.igspharma.notification.OwnerAlertService ownerAlerts;
 
     // -------------------------------------------------------------- catégories
 
@@ -159,7 +160,8 @@ public class CatalogService {
 
     /**
      * Nouveau prix de vente depuis la caisse (droit price:write) : prix de la boîte et/ou de l'unité de détail,
-     * historique des prix et journal d'audit avec le motif. Les ventes déjà faites ne changent pas.
+     * historique des prix et journal d'audit avec le motif. Les ventes déjà faites ne changent pas. Le(s) titulaire(s)
+     * sont prévenus comme pour un prix modifié sur une vente (notification et WhatsApp), sauf s'il l'a fait lui-même.
      */
     @Transactional
     public ProductResponse changeSalePrice(UUID id, CatalogDtos.SalePriceRequest req) {
@@ -190,7 +192,27 @@ public class CatalogService {
         details.put("source", "caisse");
         details.put("reason", req.reason() == null ? "" : req.reason().trim());
         audit.record("PRODUCT_PRICE_CHANGED", "Product", p.getId(), details);
+        notifyCatalogPrice(p, oldSale, oldRetail, req.reason());
         return toResponse(p);
+    }
+
+    private void notifyCatalogPrice(Product p, long oldSale, Long oldRetail, String reason) {
+        List<String> changes = new ArrayList<>();
+        if (oldSale != p.getSalePriceBox()) {
+            changes.add("boîte " + com.igspharma.notification.OwnerAlertService.money(oldSale) + " → "
+                    + com.igspharma.notification.OwnerAlertService.money(p.getSalePriceBox()));
+        }
+        if (!Objects.equals(oldRetail, p.getRetailPrice()) && p.getRetailPrice() != null) {
+            changes.add((p.getRetailUnitLabel() == null || p.getRetailUnitLabel().isBlank() ? "unité" : p.getRetailUnitLabel()) + " "
+                    + (oldRetail == null ? "-" : com.igspharma.notification.OwnerAlertService.money(oldRetail)) + " → "
+                    + com.igspharma.notification.OwnerAlertService.money(p.getRetailPrice()));
+        }
+        String who = TenantContext.actorName() == null ? "Caisse" : TenantContext.actorName();
+        String why = reason == null || reason.isBlank() ? "" : " (" + reason.trim() + ")";
+        String detail = p.getName() + " : " + String.join(", ", changes) + why;
+        ownerAlerts.alert("PRICE_OVERRIDE", "Prix catalogue modifié en caisse · " + p.getName(), who + " · " + detail, "/audit",
+                "✏️ " + ownerAlerts.pharmacyName() + "\nPrix catalogue modifié en caisse par " + who + "\n" + detail,
+                TenantContext.actorId(), "Product", p.getId().toString());
     }
 
     /**

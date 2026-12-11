@@ -145,7 +145,8 @@
     </div>
     <h4 style="margin:14px 0 8px">Lignes</h4>
     <div v-for="(ln, i) in form.lines" :key="i" class="fGrid" style="grid-template-columns:2.2fr .6fr .9fr .5fr .8fr 1fr .9fr auto;align-items:end;margin-bottom:8px">
-      <div class="field" style="margin:0"><label v-if="i === 0">Produit</label><ComboBox v-model="ln.name" :options="productOpts" :free="false" @pick="(o) => pickProduct(ln, o.row)" /></div>
+      <div class="field" style="margin:0"><label v-if="i === 0">Produit</label><ComboBox v-model="ln.name" :options="productOpts" :free="false" :create="canCreateProduct ? 'Créer la fiche' : ''"
+        @update:model-value="(v) => { if (ln.productId && v !== ln.pickedName) ln.productId = ''; }" @pick="(o) => pickProduct(ln, o.row)" @create="(t) => askNewProduct(ln, t)" /></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Qté</label><input v-model.number="ln.qty" type="number" step="any" min="0"></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Prix / unité achat</label><input v-model.number="ln.rate" type="number" step="any" min="0"></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Taxe %</label><input v-model.number="ln.taxRate" type="number" step="any" min="0"></div>
@@ -155,12 +156,20 @@
       <button class="rowBtn del" :disabled="form.lines.length === 1" @click="form.lines.splice(i, 1)"><AppIcon name="trash" :size="14" /></button>
       <div v-if="ln.productId && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint" style="grid-column:1/-1;margin-top:-4px">{{ expiryHint(ln.expiryDate) }} — la ligne sera enregistrée en attente de complétion, hors stock.</div>
       <div v-if="ln.factor > 1" class="hint" style="grid-column:1/-1;margin-top:-4px">→ {{ fmtNum(num(ln.qty) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
+      <div v-if="ln.created" class="hint" style="grid-column:1/-1;margin-top:-4px;color:var(--price)">Fiche créée pour ce BL.</div>
     </div>
-    <button class="btn secondary sm" @click="form.lines.push(blankLine())"><AppIcon name="plus" :size="13" />Ajouter une ligne</button>
+    <div class="rowFlex" style="gap:8px;flex-wrap:wrap;align-items:center">
+      <button class="btn secondary sm" @click="form.lines.push(blankLine())"><AppIcon name="plus" :size="13" />Ajouter une ligne</button>
+      <button v-if="canCreateProduct" class="btn ghost sm" @click="askNewProduct(null, '')"><AppIcon name="box" :size="13" />Nouveau produit (absent du catalogue)</button>
+      <span class="fHint">{{ canCreateProduct ? 'Produit introuvable dans la liste : tapez son nom puis « Créer la fiche », sans quitter le BL.' : 'Produit absent du catalogue : sa fiche est créée par un utilisateur qui a le droit « Créer et modifier les articles ».' }}</span>
+    </div>
     <div class="tRow grand" style="margin-top:12px"><span class="tl">Total de l'achat</span><span>{{ m(total) }}</span></div>
     <div class="field"><label>Notes</label><input v-model="form.notes" type="text"></div>
     <template #footer><button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer l'achat</button></template>
   </AppModal>
+
+  <!-- fiche d'un produit absent du catalogue, créée par-dessus le BL en cours de saisie -->
+  <ProductModal v-if="newProd" :prefill="newProd.prefill" @close="newProd = null" @saved="productCreated" />
 
   <AppModal v-if="editing" :title="'Modifier l\'achat ' + editing.purchase.PurchaseID" icon="edit" size="lg" @close="editing = null">
     <div class="sumChips">
@@ -196,6 +205,7 @@ import AppModal from '../components/AppModal.vue';
 import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
+import ProductModal from '../components/ProductModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -242,6 +252,30 @@ async function saveFix() {
 const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
 /** Droit « Supprimer un achat » (titulaire par défaut) ; sans lui, la suppression demande le PIN d'un utilisateur qui l'a. */
 const canDelete = computed(() => ((session.permissions && session.permissions.javaPermissions) || []).includes('purchase:delete'));
+/** Droit « Créer et modifier les articles » : fiche d'un produit absent du catalogue créée depuis le BL. */
+const canCreateProduct = computed(() => session.isAdmin || ((session.permissions && session.permissions.javaPermissions) || []).includes('catalog:write'));
+const newProd = ref(null);
+/** Fiche d'un produit absent du catalogue : nom tapé (ou code-barres scanné), code fournisseur retenu pour le fournisseur du BL. */
+function askNewProduct(ln, text) {
+  const t = String(text || '').trim();
+  const code = /^\d{8,14}$/.test(t) ? t : '';
+  newProd.value = { line: ln, prefill: { ProductName: code ? '' : t, Barcode: code, refQuery: t, PurchasePrice: ln && num(ln.rate) > 0 ? r2(num(ln.rate) / (ln.factor || 1)) : '', supplierId: form.value.supplierId || '' } };
+}
+/** Fiche créée : ajoutée à la liste des produits et choisie sur la ligne (ou sur une nouvelle ligne). */
+function productCreated(r) {
+  const p = r && r.product;
+  const target = newProd.value && newProd.value.line;
+  newProd.value = null;
+  if (!p || !p.ProductID || !form.value) return;
+  if (!pos.products.some((x) => x.ProductID === p.ProductID)) pos.products.push(p);
+  let ln = target && form.value.lines.includes(target) ? target : form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
+  if (!ln) { ln = blankLine(); form.value.lines.push(ln); }
+  const rate = num(ln.rate);
+  ln.name = p.ProductName;
+  pickProduct(ln, p);
+  if (rate > 0) ln.rate = rate;
+  ln.created = true;
+}
 const invCols = [
   { key: 'InvoiceNo', label: 'Facture' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
   { key: 'Total', label: 'Total', num: true, format: (v) => m(v) }, { key: 'TaxAmount', label: 'dont TVA', num: true, format: (v) => m(v) },
@@ -317,6 +351,8 @@ async function openNew() {
 }
 function pickProduct(ln, p) {
   ln.productId = p.ProductID;
+  ln.pickedName = p.ProductName;
+  ln.created = false;
   ln.factor = num(p.ConversionFactor) || 1;
   ln.rate = r2(num(p.PurchasePrice) * ln.factor);
   ln.taxRate = 0;
@@ -326,7 +362,7 @@ async function save() {
   if (!f.supplierId) { ui.toast('Choisissez un fournisseur dans la liste.', true); return; }
   const typed = f.lines.filter((l) => (l.name || '').trim() || num(l.qty) > 0);
   const unpicked = typed.find((l) => !l.productId);
-  if (unpicked) { ui.toast('Choisissez le produit dans la liste pour la ligne « ' + (unpicked.name || 'sans produit') + ' ».', true); return; }
+  if (unpicked) { ui.toast('Choisissez le produit dans la liste pour la ligne « ' + (unpicked.name || 'sans produit') + ' »' + (canCreateProduct.value ? ' ou créez sa fiche (option « Créer la fiche » de la liste).' : '.'), true); return; }
   const kept = f.lines.filter((l) => l.productId && num(l.qty) > 0);
   if (!kept.length) { ui.toast('Ajoutez au moins une ligne avec une quantité.', true); return; }
   const items = kept.map((l) => ({ productId: l.productId, productName: l.name, qty: num(l.qty), rate: num(l.rate), taxRate: num(l.taxRate), conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(), expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null }));

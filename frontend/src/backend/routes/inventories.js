@@ -28,7 +28,9 @@ function campaignRow(c) {
     ZeroUncounted: c.scope === 'FULL',
     Location: c.location, Status: status(c), CreatedAt: dt(c.createdAt), CreatedBy: c.createdBy || '', StartedAt: dt(c.startedAt),
     ValidatedAt: dt(c.closedAt), ValidatedBy: c.closedBy || '', Notes: c.notes || '', Counted: Number(c.countLines) || 0,
-    PeriodFrom: day(c.periodFrom || c.plannedFor), PeriodTo: day(c.periodTo || c.plannedFor), qrActive: false
+    PeriodFrom: day(c.periodFrom || c.plannedFor), PeriodTo: day(c.periodTo || c.plannedFor), qrActive: false,
+    // péremption proposée aux compteurs quand le lot n'a pas de date connue
+    DefaultExpiry: c.defaultExpiry || ''
   };
 }
 /** Articles du périmètre (null : tout le catalogue suivi en stock). */
@@ -37,6 +39,13 @@ async function scopeOf(id) {
   return r.all ? null : new Set(r.productIds || []);
 }
 const threshold = () => Number(settingsCache.get().InventoryAlertThreshold) || 5;
+/** Péremption saisie au mois (AAAA-MM : fin du mois) ou au jour (AAAA-MM-JJ) ; vide ou illisible : null. */
+export function expiryOf(v) {
+  const s = String(v || '').trim();
+  const m = s.match(/^(\d{4})-(\d{2})$/);
+  if (m) return new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).toISOString().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
 
 route('GET', '/inventories', async () => ({ rows: (await java.all('/inventories', {}, 100, 5)).map(campaignRow), threshold: threshold() }));
 
@@ -50,7 +59,7 @@ route('POST', '/inventories', async ({ body }) => {
     name: title.slice(0, 150), location: body.location || 'ALL', scope: kind === 'opening' ? 'FULL' : 'PARTIAL', notes: body.notes || null,
     kind: kind.toUpperCase(), zones: zoned ? body.zones : [], includeNoZone: zoned && !!body.includeNoZone,
     periodFrom: kind === 'dispensation' ? body.periodFrom || null : null, periodTo: kind === 'dispensation' ? body.periodTo || null : null,
-    plannedFor: kind === 'dispensation' ? body.periodFrom || null : null
+    plannedFor: kind === 'dispensation' ? body.periodFrom || null : null, defaultExpiry: expiryOf(body.defaultExpiry)
   });
   const [catalog, scope] = await Promise.all([loadCatalog(), scopeOf(c.id)]);
   const preview = catalog.filter((p) => p.StockTracking === 'YES' && p.Status === 'Active' && (!scope || scope.has(p.ProductID))).length;
@@ -61,6 +70,12 @@ route('POST', '/inventories/:id/start', async ({ params }) => { await java.post(
 route('POST', '/inventories/:id/cancel', async ({ params }) => { await java.post('/inventories/' + params.id + '/cancel', {}); setFinished(params.id, false); return {}; });
 route('POST', '/inventories/:id/finish', async ({ params }) => { setFinished(params.id, true); return {}; });
 route('POST', '/inventories/:id/reopen', async ({ params }) => { setFinished(params.id, false); return {}; });
+route('PUT', '/inventories/:id/default-expiry', async ({ params, body }) => {
+  const d = expiryOf(body.defaultExpiry);
+  if (!d) throw new Error('Choisissez le mois et l\'année.');
+  await java.put('/inventories/' + params.id + '/default-expiry', { defaultExpiry: d });
+  return {};
+});
 
 /** Détail : un élément par lot (ou par article sans lot), stock attendu, comptages et écart. */
 const DECLARED = 'igs-inv-declared-';
@@ -81,7 +96,8 @@ async function detail(id) {
   const seen = new Set();
   const perBox = (p) => (Number(p.UnitsPerBox) > 1 ? Number(p.UnitsPerBox) : 1);
   const entriesOf = (k, p) => (byKey[k] || []).map((x) => ({
-    EntryID: x.id, Qty: Math.round((x.boxes + x.units / perBox(p)) * 10000) / 10000, Zone: p.RackLocation || '', CounterName: x.countedBy || '', CountedAt: dt(x.countedAt), History: ''
+    EntryID: x.id, Qty: Math.round((x.boxes + x.units / perBox(p)) * 10000) / 10000, Zone: p.RackLocation || '', CounterName: x.countedBy || '', CountedAt: dt(x.countedAt), History: '',
+    ExpiryDate: x.expiryDate || ''
   }));
   // lot déclaré (boîte dont le lot n'est pas dans la liste) : compté sans n° de lot
   const extra = new Set(declared(id));
@@ -152,13 +168,15 @@ route('POST', '/inventories/:id/entries', async ({ params, body }) => {
   const upb = Number(p.UnitsPerBox) > 1 ? Number(p.UnitsPerBox) : 1;
   const total = Math.round(Number(body.qty) * upb);
   if (!(total >= 0)) throw new Error('Quantité invalide.');
-  await java.post('/inventories/' + params.id + '/counts', { counts: [{ clientUuid: uuid(), productId, batchId: batchId || null, shelfId: p.ShelfID || null, boxes: Math.floor(total / upb), units: total % upb }] });
+  await java.post('/inventories/' + params.id + '/counts', { counts: [{ clientUuid: uuid(), productId, batchId: batchId || null, shelfId: p.ShelfID || null, boxes: Math.floor(total / upb), units: total % upb, expiryDate: expiryOf(body.expiryDate) }] });
   return {};
 });
 
 // correction (erreur de saisie, heure gardée) ou recomptage (remplace, heure du nouveau comptage)
 route('PUT', '/inventories/:id/entries/:entryId', async ({ params, body }) => {
-  await java.put('/inventories/' + params.id + '/counts/' + params.entryId, { qty: Number(body.qty), mode: body.mode === 'recount' ? 'recount' : 'correct' });
+  await java.put('/inventories/' + params.id + '/counts/' + params.entryId, { qty: Number(body.qty), mode: body.mode === 'recount' ? 'recount' : 'correct',
+    // péremption : absente = inchangée, vide = retirée
+    expiryDate: body.expiryDate === undefined ? null : expiryOf(body.expiryDate) || '' });
   return {};
 });
 
