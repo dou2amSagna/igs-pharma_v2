@@ -56,6 +56,7 @@ public class StockService {
     private final ReferenceValueRepository referenceValues;
     private final AuditService audit;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final ShelfReserveService shelfReserve;
 
     // ---------------------------------------------------------------- lecture
 
@@ -457,7 +458,12 @@ public class StockService {
         m.setReferenceId(refId);
         m.setUserId(TenantContext.actorId());
         m.setUserName(TenantContext.actorName());
-        return movements.save(m);
+        StockMovement saved = movements.save(m);
+        // une sortie peut prendre des boîtes rangées en réserve : la réserve est recalée en fin de transaction
+        if (boxesDelta < 0 || unitsDelta < 0) {
+            shelfReserve.clampAfterExitLater(productId);
+        }
+        return saved;
     }
 
     // ---------------------------------------------------------------- alertes

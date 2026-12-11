@@ -25,8 +25,14 @@ const READ = {
   finance: ['finance:read'],
   expenses: ['finance:write'],
   accounting: ['finance:read'],
+  finaudit: ['finance:read'],
   shifts: ['cash:session', 'cash:validate'],
   me: [],
+  messages: [],
+  cards: [],
+  documents: [],
+  mailreg: ['settings:write', 'hr:manage', 'finance:write'],
+  requests: ['pos:sell', 'purchase:manage', 'stock:read'],
   hr: ['hr:manage'],
   hrstaff: ['hr:manage'],
   payview: ['payroll:read', 'payroll:manage'],
@@ -37,6 +43,7 @@ const READ = {
   settings: ['settings:write'],
   offline: ['device:manage', 'pos:sell'],
   audit: ['audit:read'],
+  supervision: ['supervision:access'],
   help: []
 };
 
@@ -45,10 +52,10 @@ const WRITE = {
   quotes: ['pos:sell'], custorders: ['pos:sell'], rxregister: ['rx:validate'],
   products: ['catalog:write'], inventory: ['stock:adjust'], inventories: ['inventory:count'],
   purchases: ['purchase:manage'], suppliers: ['purchase:manage'], customers: ['pos:sell', 'credit:manage'],
-  insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'],
-  shifts: ['cash:session'], me: [], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
+  insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
+  shifts: ['cash:session'], me: [], messages: [], cards: [], documents: [], mailreg: ['settings:write', 'hr:manage', 'finance:write'], requests: ['purchase:manage', 'stock:adjust'], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
   importexport: ['import:run'], users: ['users:manage'], lists: ['settings:write'], settings: ['settings:write'],
-  offline: ['device:manage']
+  offline: ['device:manage'], supervision: ['supervision:access']
 };
 
 // profil Java -> rôle et profil du front (libellés et comportements de l'ancien backend)

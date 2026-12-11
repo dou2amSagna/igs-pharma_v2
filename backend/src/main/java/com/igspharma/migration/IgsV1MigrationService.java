@@ -111,6 +111,8 @@ public class IgsV1MigrationService {
 
     /** Taille des paquets d'articles entre deux vidages du contexte JPA (performances). */
     static final int FLUSH_EVERY = 100;
+    /** Longueurs EAN-8, UPC-A, EAN-13 et GTIN-14 : un tel code dans une colonne grossiste est un code-barres. */
+    private static final Set<Integer> BARCODE_LENGTHS = Set.of(8, 12, 13, 14);
 
     /** Contexte d'une exécution : données lues, compteurs et anomalies. */
     private static final class Run {
@@ -306,6 +308,21 @@ public class IgsV1MigrationService {
         jdbc.query("select global_product_id, id from products where global_product_id is not null", rs -> {
             linkedGlobal.put(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class));
         });
+        // Codes article des grossistes (colonnes codeSOD, codeUBI, codeLBX, codeDUO) : codes propres à chaque grossiste
+        // (V30), pas des codes-barres ; un code à 8, 12, 13 ou 14 chiffres saisi dans ces colonnes reste un code-barres
+        Map<String, UUID> wholesalerIds = new HashMap<>();
+        suppliers.findAllByOrderByName().forEach(s -> WHOLESALERS.forEach((col, code) -> {
+            if (code.equalsIgnoreCase(s.getCode())) {
+                wholesalerIds.putIfAbsent(col, s.getId());
+            }
+        }));
+        Set<String> productHasSupplierCode = new java.util.HashSet<>();
+        Set<String> supplierCodeTaken = new java.util.HashSet<>();
+        jdbc.query("select product_id, supplier_id, code from product_supplier_codes", rs -> {
+            productHasSupplierCode.add(rs.getString(1) + "|" + rs.getString(2));
+            supplierCodeTaken.add(rs.getString(2) + "|" + rs.getString(3));
+        });
+        List<Object[]> newSupplierCodes = new ArrayList<>();
         Map<String, String> familyCache = new HashMap<>();
         int processed = 0;
         for (Map<String, String> a : articles) {
@@ -325,8 +342,17 @@ public class IgsV1MigrationService {
             }
             Map<String, String> st = stockBy.getOrDefault(id, Map.of());
             Set<String> codes = new LinkedHashSet<>(codesBy.getOrDefault(id, Set.of()));
-            for (String col : List.of("codeArticle", "codeSOD", "codeUBI", "codeLBX", "codeDUO")) {
-                Optional.ofNullable(digits(a.get(col))).ifPresent(codes::add);
+            Optional.ofNullable(digits(a.get("codeArticle"))).ifPresent(codes::add);
+            Map<UUID, String> wholesalerCodes = new LinkedHashMap<>();
+            for (String col : List.of("SOD", "UBI", "LBX", "DUO")) {
+                String raw = a.get("code" + col);
+                UUID sid = wholesalerIds.get(col);
+                String code = sid == null ? null : wholesalerCode(raw);
+                if (code != null && !BARCODE_LENGTHS.contains(code.length())) {
+                    wholesalerCodes.putIfAbsent(sid, code);
+                } else {
+                    Optional.ofNullable(digits(raw)).ifPresent(codes::add);
+                }
             }
             String legacy = "v1:" + id;
             UUID existingId = Optional.ofNullable(byLegacy.get(legacy))
@@ -344,7 +370,8 @@ public class IgsV1MigrationService {
             java.util.function.Predicate<UUID> free = x -> x != null
                     && (!linkedGlobal.containsKey(x) || (self != null && linkedGlobal.get(x).equals(self.getId())));
             UUID gid = Optional.ofNullable(globalByName.get(name.toLowerCase(Locale.ROOT))).filter(free)
-                    .or(() -> codes.stream().map(globalByCode::get).filter(free).findFirst())
+                    .or(() -> java.util.stream.Stream.concat(codes.stream(), wholesalerCodes.values().stream())
+                            .map(globalByCode::get).filter(free).findFirst())
                     .orElse(null);
             GlobalProduct g = gid == null ? null : globalProducts.findById(gid).orElse(null);
 
@@ -378,15 +405,26 @@ public class IgsV1MigrationService {
                     return null;
                 }
             });
+            // Extraction partielle (export CSV des articles : ni tableau, ni liste sociale, ni TVA) : ces champs viennent
+            // de la fiche du référentiel liée, sinon l'article garde les siens
+            boolean withSchedule = a.containsKey("tableau");
+            DrugSchedule schedule = withSchedule ? SCHEDULES.getOrDefault(a.get("tableau"), DrugSchedule.NONE)
+                    : g != null && g.getDrugSchedule() != null ? g.getDrugSchedule() : cur.getDrugSchedule();
+            Boolean rx = withSchedule ? null : g != null ? g.isRxRequired() : cur.isRxRequired();
+            boolean social = a.containsKey("ls") ? "1".equals(a.get("ls")) : g != null ? g.isSocialList() : cur.isSocialList();
+            BigDecimal vat = a.containsKey("tva") ? ("1".equals(a.get("tva")) ? new BigDecimal("18") : BigDecimal.ZERO)
+                    : g != null ? (g.isVatApplicable() ? new BigDecimal("18") : BigDecimal.ZERO) : cur.getVatRate();
             ProductRequest req = new ProductRequest(name, cur.getInternalCode(),
                     first(g == null ? null : g.getDci(), cur.getDci()), first(g == null ? null : g.getDosage(), cur.getDosage()),
                     first(g == null ? null : g.getForm(), cur.getForm()), first(g == null ? null : g.getPackaging(), cur.getPackaging()),
-                    first(g == null ? null : g.getLaboratory(), cur.getLaboratory()), categoryByRubric.get(a.get("rubrique")),
-                    cur.getShelfId(), SCHEDULES.getOrDefault(a.get("tableau"), DrugSchedule.NONE), null,
-                    "1".equals(a.get("ls")), null, "1".equals(a.get("tva")) ? new BigDecimal("18") : BigDecimal.ZERO,
+                    first(g == null ? null : g.getLaboratory(), cur.getLaboratory()),
+                    // au rejeu, le classement fait dans IGS (catégorie, rubrique, famille, seuils) reste si la source n'en a pas
+                    Optional.ofNullable(categoryByRubric.get(a.get("rubrique"))).orElse(cur.getCategoryId()),
+                    cur.getShelfId(), schedule, cur.getRubric(), social, rx, vat,
                     Math.max(0, pcu), Math.max(0, ppu), retail, retail ? unitsPerBox : 1, retail ? "unité" : null,
-                    retail ? chPrice : null, Math.max(0, min), Math.max(0, max), true, null, null,
-                    g == null ? cur.getGlobalProductId() : g.getId(), family);
+                    retail ? chPrice : null, st.containsKey("min") ? Math.max(0, min) : cur.getReorderMin(),
+                    st.containsKey("max") ? Math.max(0, max) : cur.getReorderMax(), true, null, null,
+                    g == null ? cur.getGlobalProductId() : g.getId(), family != null ? family : cur.getProductFamily());
             try {
                 catalog.apply(p, req, creation);
             } catch (ApiException e) {
@@ -418,6 +456,20 @@ public class IgsV1MigrationService {
                 barcodeOwner.put(code, p.getId());
                 run.count("codesBarres", 1);
             }
+            for (Map.Entry<UUID, String> w : wholesalerCodes.entrySet()) {
+                if (productHasSupplierCode.contains(p.getId() + "|" + w.getKey())) {
+                    continue; // déjà repris, ou saisi dans IGS
+                }
+                if (!supplierCodeTaken.add(w.getKey() + "|" + w.getValue())) {
+                    run.anomaly("Code grossiste " + w.getValue() + " déjà attribué à un autre article : non repris sur « "
+                            + name + " »");
+                    continue;
+                }
+                productHasSupplierCode.add(p.getId() + "|" + w.getKey());
+                newSupplierCodes.add(new Object[] {UUID.randomUUID(), TenantContext.requireTenantId(), p.getId(),
+                        w.getKey(), w.getValue()});
+                run.count("codesGrossistes", 1);
+            }
             if (creation) {
                 catalog.recordPrice(p);
             }
@@ -428,6 +480,13 @@ public class IgsV1MigrationService {
                     first(date(st.get("dp")), latestExpiry.get(id)), today)) {
                 withStock.add(p.getId());
             }
+        }
+        if (!newSupplierCodes.isEmpty()) {
+            em.flush();
+            jdbc.batchUpdate("""
+                    insert into product_supplier_codes (id, tenant_id, product_id, supplier_id, code, updated_by)
+                    values (?, ?, ?, ?, ?, 'MIGRATION') on conflict do nothing
+                    """, newSupplierCodes);
         }
     }
 
@@ -679,6 +738,12 @@ public class IgsV1MigrationService {
         } catch (DateTimeParseException e) {
             return null;
         }
+    }
+
+    /** Code article d'un grossiste : 5 à 14 chiffres. */
+    private static String wholesalerCode(String v) {
+        String s = v == null ? "" : v.trim();
+        return s.matches("[0-9]{5,14}") && !s.matches("0+") ? s : null;
     }
 
     /** Code scannable : 7 (CIP) à 14 chiffres. */

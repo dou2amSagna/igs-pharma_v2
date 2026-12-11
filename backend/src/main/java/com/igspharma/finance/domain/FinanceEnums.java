@@ -6,7 +6,19 @@ public final class FinanceEnums {
 
     public enum ExpenseMethod { CASH, WAVE, ORANGE_MONEY, FREE_MONEY, CARD, CHEQUE, TRANSFER }
 
-    public enum PaidFrom { CASH_REGISTER, BANK, OTHER }
+    /**
+     * Origine de l'argent d'une dépense. CASH_REGISTER (recettes de la caisse) et CASH_FLOAT (fond de caisse) sortent
+     * du tiroir de la session ouverte ; BANK d'un compte bancaire ; MOBILE_MONEY du compte Wave / Orange Money de la
+     * pharmacie ; WORKING_CAPITAL (fond de roulement), DEPOSITS (versements remis au titulaire) et OTHER sont notés.
+     */
+    public enum PaidFrom {
+        CASH_REGISTER, CASH_FLOAT, BANK, MOBILE_MONEY, WORKING_CAPITAL, DEPOSITS, OTHER;
+
+        /** L'argent sort du tiroir-caisse : session ouverte et espèces obligatoires. */
+        public boolean drawer() {
+            return this == CASH_REGISTER || this == CASH_FLOAT;
+        }
+    }
 
     public enum ExpenseStatus { RECORDED, CANCELLED }
 

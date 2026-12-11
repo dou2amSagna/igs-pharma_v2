@@ -30,11 +30,13 @@
       <div class="cardBody">
         <div style="font-weight:700;margin-bottom:6px;display:flex;gap:7px;align-items:center"><AppIcon name="list" :size="16" />Ordonnancier : {{ listed.map((c) => c.name + ' (liste ' + c.drugList + ')').join(', ') }}</div>
         <p class="fHint" style="margin:0 0 8px">La délivrance est inscrite au registre numéroté, non modifiable.</p>
+        <p v-if="noPrescriber && !narcotic" class="rxAlert" role="status"><AppIcon name="alert" :size="14" />Sans prescripteur : la vente n'est pas bloquée, mais le titulaire est prévenu (notification et WhatsApp).</p>
+        <p v-if="narcotic" class="fHint" style="margin:0 0 8px;color:var(--danger)">Stupéfiant : prescripteur et patient obligatoires (réglementation).</p>
         <div class="fGrid">
-          <div class="field"><label>Prescripteur *</label>
+          <div class="field"><label>Prescripteur{{ narcotic ? ' *' : '' }}</label>
             <select v-model="pos.prescriberId"><option value="">Autre (saisir le nom)</option><option v-for="d in pos.prescribers" :key="d.PrescriberID" :value="d.PrescriberID">{{ d.Name }}{{ d.Specialty ? ' · ' + d.Specialty : '' }}</option></select></div>
-          <div v-if="!pos.prescriberId" class="field"><label>Nom du prescripteur *</label><input v-model="pos.prescriberName" type="text" placeholder="Dr ..."></div>
-          <div class="field"><label>Patient *</label><input v-model="pos.patientName" type="text" :placeholder="pos.customerName !== 'Client de passage' ? pos.customerName : 'Nom du patient'"></div>
+          <div v-if="!pos.prescriberId" class="field"><label>Nom du prescripteur{{ narcotic ? ' *' : '' }}</label><input v-model="pos.prescriberName" type="text" placeholder="Dr ..."></div>
+          <div class="field"><label>Patient{{ narcotic ? ' *' : '' }}</label><input v-model="pos.patientName" type="text" :placeholder="pos.customerName !== 'Client de passage' ? pos.customerName : 'Nom du patient'"></div>
           <div class="field"><label>Adresse du patient</label><input v-model="pos.patientAddress" type="text"></div>
           <div class="field"><label>Date de l'ordonnance *</label><input v-model="pos.rxDate" type="date"></div>
         </div>
@@ -56,29 +58,32 @@
     <div v-for="(p, i) in lines" :key="i" class="fGrid" :class="{ curLine: cur === i && lines.length > 1 }" style="grid-template-columns:1.1fr 1fr 1fr auto;align-items:end;margin-bottom:9px" @click="cur = i">
       <div class="field" style="margin:0"><label v-if="i === 0">Mode</label>
         <div class="modeSel"><PayModeIcon :mode="p.mode" :size="26" /><select v-model="p.mode"><option v-for="md in modes" :key="md" :value="md">{{ md }}</option></select></div></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Montant</label><input v-model.number="p.amount" type="number" min="0" step="any" @focus="$event.target.select()"></div>
+      <div class="field" style="margin:0"><label v-if="i === 0">Montant</label><input v-model.number="p.amount" type="number" min="0" step="any" @focus="$event.target.select()" @input="balance(i)"></div>
       <div class="field" style="margin:0"><label v-if="i === 0">Référence</label><input v-model="p.reference" type="text" placeholder="N° transaction"></div>
       <button class="rowBtn del" :disabled="lines.length === 1" :style="lines.length === 1 ? 'opacity:.3' : ''" @click.stop="lines.splice(i, 1); cur = 0"><AppIcon name="trash" :size="14" /></button>
     </div>
     <div class="rowFlex">
-      <button class="btn secondary sm" @click="addLine"><AppIcon name="split" :size="14" />Paiement fractionné</button>
+      <button class="btn secondary sm" @click="addLine"><AppIcon name="split" :size="14" />Fractionner (espèces + Wave / OM)</button>
+      <span v-if="split" class="fHint" style="margin:0">Paiement combiné : saisissez le montant en espèces, le reste passe sur l'autre mode. Pas de monnaie à rendre.</span>
     </div>
 
     <div style="margin-top:14px;border-top:1px dashed var(--line2);padding-top:12px">
       <div class="tRow"><span class="tl">Total payé</span><b>{{ m(paid) }}</b></div>
-      <div class="tRow"><span class="tl">{{ paid + 0.0001 < due ? 'Reste à payer' : 'Monnaie à rendre' }}</span>
-        <b :style="{ color: paid + 0.0001 < due ? 'var(--danger)' : 'var(--price)' }">{{ m(Math.abs(r2(paid - due))) }}</b></div>
+      <div class="tRow"><span class="tl">{{ paid + 0.0001 < due ? 'Reste à payer' : split || !changeOk ? (paid > due + 0.0001 ? 'Trop perçu (non autorisé)' : 'Équilibré') : 'Monnaie à rendre' }}</span>
+        <b :style="{ color: paid + 0.0001 < due || ((split || !changeOk) && paid > due + 0.0001) ? 'var(--danger)' : 'var(--price)' }">{{ m(Math.abs(r2(paid - due))) }}</b></div>
       <div class="field"><label>Note sur la facture (optionnel)</label><input v-model="pos.notes" type="text"></div>
     </div>
     <template #footer>
-      <button class="btn secondary" @click="$emit('close')">Retour</button>
-      <button class="btn primary" :disabled="busy" @click="confirm"><AppIcon name="check" :size="16" />Valider et enregistrer</button>
+      <button class="btn secondary" @click="$emit('close')">Annuler</button>
+      <button class="btn secondary" :disabled="busy" title="Mettre la vente en attente" @click="$emit('hold')"><AppIcon name="pause" :size="15" />En attente</button>
+      <button v-if="off.online" class="btn ghost" :disabled="busy" title="Facture proforma : aucun stock ne bouge" @click="$emit('quote')"><AppIcon name="bill" :size="15" />Proforma</button>
+      <button class="btn primary" :disabled="busy" title="Valider (touche Ctrl)" @click="confirm"><AppIcon name="check" :size="16" />Valider (Ctrl)</button>
     </template>
   </AppModal>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, watch } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
 import PayModeIcon from '../PayModeIcon.vue';
@@ -89,13 +94,14 @@ import { useOffline } from '../../stores/offline.js';
 import { api } from '../../api.js';
 import { askApproval, approvalNeeded } from '../../utils/approval.js';
 import { money, num, r2, yes, CASH_MODE } from '../../utils/format.js';
+import { openDrawerForCash } from '../../utils/drawer.js';
 
 /** Texte inséré dans un message HTML (nom d'article). */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const AVOIR = 'Avoir client';
 const CREDIT = 'Crédit client';
-const emit = defineEmits(['close', 'paid', 'open-shift']);
+const emit = defineEmits(['close', 'paid', 'open-shift', 'hold', 'quote']);
 const pos = usePos();
 const session = useSession();
 const ui = useUi();
@@ -122,16 +128,45 @@ const lines = ref([{ mode: CASH_MODE, amount: pos.received !== '' && recv >= due
 const cashLine = computed(() => lines.value.find((l) => l.mode === CASH_MODE) || lines.value[0]);
 const cur = ref(0);
 const paid = computed(() => r2(lines.value.reduce((a, p) => a + num(p.amount), 0)));
+const split = computed(() => lines.value.length > 1);
+// monnaie rendue seulement en espèces, et jamais en paiement combiné
+const changeOk = computed(() => !split.value && lines.value[0] && lines.value[0].mode === CASH_MODE);
+/** Ligne qui reçoit le reste : la dernière autre ligne, de préférence hors espèces (Wave, OM...). */
+function balanceLine(i) {
+  const others = lines.value.map((l, k) => k).filter((k) => k !== i);
+  return others.reverse().find((k) => lines.value[k].mode !== CASH_MODE) ?? others[0];
+}
+/** Paiement combiné : le montant saisi est plafonné au dû, le reste passe automatiquement sur l'autre mode. */
+function balance(i) {
+  if (!split.value) return;
+  const k = balanceLine(i);
+  if (k === undefined) return;
+  const fixed = lines.value.reduce((a, l, j) => (j === k || j === i ? a : a + num(l.amount)), 0);
+  const max = Math.max(0, r2(due.value - fixed));
+  if (num(lines.value[i].amount) > max) lines.value[i].amount = max;
+  lines.value[k].amount = Math.max(0, r2(due.value - fixed - num(lines.value[i].amount)));
+}
+// un seul mode hors espèces (Wave, OM, carte...) : le montant est le dû exact
+watch(() => lines.value.map((l) => l.mode).join('|'), () => {
+  if (lines.value.length === 1 && lines.value[0].mode !== CASH_MODE) lines.value[0].amount = due.value;
+});
 const addLine = () => {
+  // première séparation : espèces d'abord, l'autre mode reçoit le reste dès que le montant en espèces est saisi
+  if (lines.value.length === 1 && num(lines.value[0].amount) > due.value) lines.value[0].amount = due.value;
   const rest = Math.max(0, r2(due.value - paid.value));
-  lines.value.push({ mode: modes.value.find((x) => !lines.value.some((l) => l.mode === x)) || modes.value[0], amount: rest, reference: '' });
-  cur.value = lines.value.length - 1;
+  const nextMode = ['Wave', 'Orange Money'].find((x) => modes.value.includes(x) && !lines.value.some((l) => l.mode === x))
+    || modes.value.find((x) => !lines.value.some((l) => l.mode === x)) || modes.value[0];
+  lines.value.push({ mode: nextMode, amount: rest, reference: '' });
+  cur.value = 0;
 };
 
 const rxItems = computed(() => pos.cart.filter((c) => yes(c.prescriptionRequired)));
 const needRx = computed(() => rxItems.value.length > 0 && yes(s.value.RxVerificationEnabled));
 const rxNames = computed(() => rxItems.value.map((c) => c.name).join(', '));
 const listed = computed(() => pos.listedLines);
+// stupéfiants : prescripteur et patient restent obligatoires ; listes I et II : vente possible, titulaire prévenu
+const narcotic = computed(() => listed.value.some((c) => c.drugList === 'Stupéfiant'));
+const noPrescriber = computed(() => !pos.prescriberId && !String(pos.prescriberName || '').trim());
 const rx = reactive({ verified: false, ref: '' });
 
 onMounted(async () => {
@@ -150,12 +185,13 @@ onMounted(async () => {
 
 async function confirm() {
   if (paid.value + 0.0001 < due.value) { ui.toast(pos.insurerId ? 'Le montant payé est inférieur à la part patient.' : 'Le montant payé est inférieur au total dû.', true); return; }
+  if (!changeOk.value && paid.value > due.value + 0.0001) { ui.toast(split.value ? 'Paiement combiné : le total doit être égal au montant dû (pas de monnaie à rendre).' : 'Monnaie rendue seulement en espèces : le montant doit être égal au montant dû.', true); return; }
   if (pos.insurerId && !String(pos.memberNo || '').trim()) { ui.toast('Saisissez le matricule / n° d\'adhérent du patient.', true); return; }
   if (pos.insurer && pos.insurer.RequireRef === 'YES' && !String(pos.coverageRef || '').trim()) { ui.toast(pos.insurer.Name + ' exige le numéro de bon de prise en charge.', true); return; }
   if (needRx.value && !rx.verified) { ui.toast('Confirmez la vérification de l\'ordonnance.', true); return; }
   if (listed.value.length) {
-    if (!pos.prescriberId && !String(pos.prescriberName || '').trim()) { ui.toast('Ordonnancier : choisissez ou saisissez le prescripteur.', true); return; }
-    if (!String(pos.patientName || '').trim() && pos.customerName === 'Client de passage') { ui.toast('Ordonnancier : nom du patient obligatoire.', true); return; }
+    if (narcotic.value && noPrescriber.value) { ui.toast('Stupéfiant : choisissez ou saisissez le prescripteur.', true); return; }
+    if (narcotic.value && !String(pos.patientName || '').trim() && pos.customerName === 'Client de passage') { ui.toast('Stupéfiant : nom du patient obligatoire.', true); return; }
     if (!pos.rxDate) { ui.toast('Ordonnancier : date de l\'ordonnance obligatoire.', true); return; }
   }
   const av = lines.value.filter((l) => l.mode === AVOIR).reduce((a, l) => a + num(l.amount), 0);
@@ -204,8 +240,13 @@ async function confirm() {
     }
   }
   busy.value = false;
-  if (r) emit('paid', r);
+  if (r) {
+    if (lines.value.some((l) => l.mode === CASH_MODE && num(l.amount) > 0)) openDrawerForCash();
+    emit('paid', r);
+  }
 }
+// raccourci de la caisse : Ctrl seul valide l'encaissement ouvert
+defineExpose({ confirm, busy });
 </script>
 
 <style scoped>
@@ -215,4 +256,5 @@ async function confirm() {
 .modeSel { display: flex; gap: 7px; align-items: center; }
 .modeSel select { flex: 1; min-width: 0; }
 .curLine { background: var(--softer); border-radius: 10px; padding: 4px; }
+.rxAlert { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; padding: 6px 9px; border-radius: 9px; background: var(--warn-bg); color: var(--warn-ink); font-size: 12px; font-weight: 700; }
 </style>

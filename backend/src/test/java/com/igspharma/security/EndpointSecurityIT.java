@@ -60,7 +60,9 @@ class EndpointSecurityIT extends IntegrationTest {
 
     /** Espace personnel : tout utilisateur connecté, données filtrées sur lui-même ou par RLS. */
     static final Set<Class<?>> SELF_SERVICE = Set.of(AuthController.class, NotificationController.class,
-            MediaController.class, MyHrController.class);
+            MediaController.class, MyHrController.class, com.igspharma.chat.ChatController.class,
+            com.igspharma.office.BusinessCardController.class, com.igspharma.office.MyDeskController.class,
+            com.igspharma.supervision.WorkstationController.class);
 
     /** Données communes à tout utilisateur connecté de la pharmacie (listes, identité visuelle, coupures). */
     static final Set<String> COMMON_READS = Set.of("GET /api/v1/catalog/reference-values", "GET /api/v1/settings/branding",

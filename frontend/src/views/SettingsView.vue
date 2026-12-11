@@ -1,27 +1,12 @@
 <template>
-  <PageHead title="Paramètres" sub="Identité de la pharmacie, règles de vente, impression et stock." />
+  <PageHead :compact="!!section" title="Paramètres" sub="Identité de la pharmacie, règles de vente, impression et stock." />
   <div v-if="!s" class="skel" style="height:380px"></div>
   <template v-else>
     <div class="settGrid">
-      <div class="card"><div class="cardHead"><h3><AppIcon name="box" :size="16" /> Identité de la pharmacie</h3></div><div class="cardBody">
+      <div v-if="sec('org')" class="card"><div class="cardHead"><h3><AppIcon name="box" :size="16" /> Identité de la pharmacie</h3></div><div class="cardBody">
         <div class="field"><label>Nom de la pharmacie</label><input v-model="s.BusinessName" type="text"></div>
         <div class="field"><label>URL du logo (reçus + bandeau)</label><input v-model="s.LogoImageURL" type="text"></div>
         <div class="field"><label>URL de l'image de connexion</label><input v-model="s.LoginImageURL" type="text"></div>
-        <div class="field"><label>Cachet / signature (image PNG transparente) pour les factures A4, proformas et bulletins</label>
-          <div class="rowFlex"><input v-model="s.StampImageURL" type="text" placeholder="téléversez l'image du cachet"><button type="button" class="btn secondary sm" @click="stampEl.click()"><AppIcon name="upload" :size="14" />Téléverser</button></div>
-          <input ref="stampEl" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" @change="uploadStamp">
-          <img v-if="s.StampImageURL" :src="assetUrl(s.StampImageURL)" alt="cachet" style="max-height:80px;margin-top:6px;transform:rotate(-6deg)"></div>
-        <div class="field"><label>Mention au-dessus du cachet</label><input v-model="s.SignatureLabel" type="text"></div>
-        <div class="field"><label>WhatsApp / SMS du propriétaire (résumé à chaque clôture de caisse)</label><input v-model="s.CloseNotifyPhone" type="tel" placeholder="221 77 000 00 00"></div>
-        <div class="field"><label>Rappel des gardes (jours avant)</label><input v-model="s.DutyAlertDays" type="number" min="0" max="14" placeholder="2"></div>
-        <div class="field"><label>Signaler un écart de caisse au-delà de (FCFA)</label><input v-model="s.CashGapThreshold" type="number" min="0" placeholder="500"></div>
-        <Toggle v-model="s.KeepCashInDrawer" label="Espèces gardées dans le tiroir après la clôture (rien ne part au coffre ; le propriétaire « reprend » quand il veut)" />
-        <div class="field"><label>Assistant IA (clé Claude, modèle)</label><router-link class="btn secondary sm" to="/supply?tab=ai">Réglages IA</router-link></div>
-        <div class="field"><label>Aide et support : nom affiché</label><input v-model="s.SupportName" type="text" placeholder="Assistance IGS Pharma"></div>
-        <div class="field"><label>WhatsApp de l'assistance (format international)</label><input v-model="s.SupportWhatsApp" type="tel" placeholder="221 77 000 00 00"></div>
-        <div class="field"><label>Téléphone de l'assistance</label><input v-model="s.SupportPhone" type="tel"></div>
-        <div class="field"><label>E-mail de l'assistance</label><input v-model="s.SupportEmail" type="email"></div>
-        <div class="field"><label>Horaires de l'assistance</label><input v-model="s.SupportHours" type="text" placeholder="Lundi au samedi, 8 h - 20 h"></div>
         <div class="fGrid"><div class="field"><label>NINEA</label><input v-model="s.TaxID" type="text"></div><div class="field"><label>RCCM</label><input v-model="s.RCCM" type="text"></div></div>
         <div class="fGrid"><div class="field"><label>Représentant légal (signe les contrats de travail)</label><input v-model="s.OwnerName" type="text" placeholder="Dr Aminata Diop, pharmacien titulaire"></div><div class="field"><label>Ville (« Fait à … »)</label><input v-model="s.City" type="text"></div></div>
         <div class="field"><label>Adresse</label><input v-model="s.Address" type="text"></div>
@@ -33,15 +18,39 @@
           <div class="field"><label>Décimales</label><select v-model="s.CurrencyDecimals"><option value="0">0 (FCFA)</option><option value="2">2</option></select></div>
           <div class="field"><label>Aperçu</label><input :value="money(12500, s)" readonly></div>
         </div>
+        <div class="field"><label>Mois de début de l'exercice comptable</label><input v-model="s.FiscalYearStartMonth" type="number" min="1" max="12"><div class="fHint">Sert au résultat de l'exercice et à la TVA (janvier par défaut).</div></div>
       </div></div>
 
-      <div class="card"><div class="cardHead"><h3><AppIcon name="shield" :size="16" /> Accès du support</h3></div><div class="cardBody">
+      <div v-if="sec('org')" class="card"><div class="cardHead"><h3><AppIcon name="info" :size="16" /> Aide et support</h3></div><div class="cardBody">
+        <p class="fHint" style="margin-top:0">Contacts affichés dans le menu « Aide » de l'équipe.</p>
+        <div class="field"><label>Aide et support : nom affiché</label><input v-model="s.SupportName" type="text" placeholder="Assistance IGS Pharma"></div>
+        <div class="field"><label>WhatsApp de l'assistance (format international)</label><input v-model="s.SupportWhatsApp" type="tel" placeholder="221 77 000 00 00"></div>
+        <div class="field"><label>Téléphone de l'assistance</label><input v-model="s.SupportPhone" type="tel"></div>
+        <div class="field"><label>E-mail de l'assistance</label><input v-model="s.SupportEmail" type="email"></div>
+        <div class="field"><label>Horaires de l'assistance</label><input v-model="s.SupportHours" type="text" placeholder="Lundi au samedi, 8 h - 20 h"></div>
+      </div></div>
+
+      <div v-if="sec('docs')" class="card"><div class="cardHead"><h3><AppIcon name="edit" :size="16" /> Cachet et signature</h3></div><div class="cardBody">
+        <p class="fHint" style="margin-top:0">Imprimés dans la case « Signature et cachet » des factures A4, proformas et bulletins de paie validés. Photographiez-les sur une feuille blanche bien à plat ; un PNG à fond transparent rend le mieux. Une image de signature n'est pas une signature électronique : pour un contrat, signez à la main.</p>
+        <div class="field"><label>Cachet / signature (image PNG transparente) pour les factures A4, proformas et bulletins</label>
+          <div class="rowFlex"><input v-model="s.StampImageURL" type="text" placeholder="téléversez l'image du cachet"><button type="button" class="btn secondary sm" @click="stampEl.click()"><AppIcon name="upload" :size="14" />Téléverser</button></div>
+          <input ref="stampEl" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" @change="uploadStamp">
+          <img v-if="s.StampImageURL" :src="assetUrl(s.StampImageURL)" alt="cachet" style="max-height:80px;margin-top:6px;transform:rotate(-6deg)"></div>
+        <div class="field"><label>Mention au-dessus du cachet</label><input v-model="s.SignatureLabel" type="text"></div>
+      </div></div>
+
+      <div v-if="sec('security')" class="card"><div class="cardHead"><h3><AppIcon name="shield" :size="16" /> Accès du support</h3></div><div class="cardBody">
         <p class="fHint" style="margin-top:0">L'équipe d'assistance n'accède aux données de la pharmacie (migration, restauration, mots de passe) que si vous l'autorisez, pour la durée choisie. Chaque action est tracée.</p>
         <p v-if="sup"><b>{{ sup.allowed ? (sup.until === 'always' ? 'Autorisé sans limite de durée' : 'Autorisé jusqu\'au ' + sup.until.slice(8, 10) + '/' + sup.until.slice(5, 7) + ' à ' + sup.until.slice(11, 16)) : 'Non autorisé' }}</b></p>
         <div class="rowFlex" style="gap:6px;flex-wrap:wrap"><button v-for="o in [['1', '24 heures'], ['7', '7 jours'], ['30', '30 jours'], ['always', 'Sans limite']]" :key="o[0]" class="btn secondary sm" @click="setSupport(o[0])">{{ o[1] }}</button>
           <button v-if="sup && sup.allowed" class="btn ghost sm" style="color:var(--bad)" @click="setSupport('')">Retirer l'accès</button></div>
       </div></div>
-      <div class="card"><div class="cardHead"><h3><AppIcon name="wallet" :size="16" /> Règles de vente</h3></div><div class="cardBody">
+      <div v-if="sec('cash')" class="card"><div class="cardHead"><h3><AppIcon name="clock" :size="16" /> Caisse</h3></div><div class="cardBody">
+        <div class="field"><label>Signaler un écart de caisse au-delà de (FCFA)</label><input v-model="s.CashGapThreshold" type="number" min="0" placeholder="500"></div>
+        <Toggle v-model="s.KeepCashInDrawer" label="Espèces gardées dans le tiroir après la clôture (rien ne part au coffre ; le propriétaire « reprend » quand il veut)" />
+      </div></div>
+
+      <div v-if="sec('cash')" class="card"><div class="cardHead"><h3><AppIcon name="wallet" :size="16" /> Règles de vente</h3></div><div class="cardBody">
         <Toggle v-model="s.TaxEnabled" label="Taxe activée" />
         <Toggle v-if="String(s.TaxEnabled).toUpperCase() === 'YES'" v-model="s.PricesIncludeTax" label="Prix toutes taxes comprises (TVA calculée à l'intérieur du prix)" />
         <div class="fGrid"><div class="field"><label>Nom de la taxe</label><input v-model="s.TaxName" type="text"></div><div class="field"><label>Taux par défaut %</label><input v-model="s.DefaultTaxRate" type="number" step="any" min="0"></div></div>
@@ -58,7 +67,7 @@
         <div class="field"><label>Montant pour 1 point de fidélité (0 = désactivé)</label><input v-model="s.LoyaltyAmountPerPoint" type="number" min="0"></div>
       </div></div>
 
-      <div class="card"><div class="cardHead"><h3><AppIcon name="print" :size="16" /> Reçus & impression</h3></div><div class="cardBody">
+      <div v-if="sec('docs')" class="card"><div class="cardHead"><h3><AppIcon name="print" :size="16" /> Reçus & impression</h3></div><div class="cardBody">
         <div class="field"><label>Format du reçu</label><select v-model="s.ReceiptPaperSize"><option value="3 inch">80 mm (thermique)</option><option value="4 inch">100 mm</option><option value="A4">A4 (facture)</option></select></div>
         <div class="field"><label>Message de bas de reçu</label><input v-model="s.ReceiptFooterText" type="text"></div>
         <Toggle v-model="s.ShowTaxBreakup" label="Afficher le détail des taxes" />
@@ -68,7 +77,7 @@
         <button class="btn secondary sm" style="margin-top:6px" @click="testPrint"><AppIcon name="print" :size="13" />Imprimer un reçu de test</button>
       </div></div>
 
-      <div class="card"><div class="cardHead"><h3><AppIcon name="layers" :size="16" /> Stock</h3></div><div class="cardBody">
+      <div v-if="sec('cash')" class="card"><div class="cardHead"><h3><AppIcon name="layers" :size="16" /> Stock</h3></div><div class="cardBody">
         <Toggle v-model="s.AllowNegativeStock" label="Autoriser le stock négatif (vente sous zéro)" />
         <div class="fHint">Activé : ce poste vend au-delà du stock sans demander. Sinon, la caisse demande « Vendre quand même ». Dans les deux cas le stock passe en négatif, se régularise à la saisie du BL, et la vente apparaît dans Gestion des stocks › Ventes hors stock.</div>
         <Toggle v-model="s.InventoryPhoneEnabled" label="Inventaire par téléphone (QR code)" />
@@ -76,22 +85,33 @@
           <div class="field"><label>Téléphones de comptage en même temps (0 = sans limite)</label><input v-model="s.InventoryMaxPhones" type="number" min="0"></div></div>
       </div></div>
 
-      <div class="card"><div class="cardHead"><h3><AppIcon name="users" :size="16" /> Clients et finances</h3></div><div class="cardBody">
+      <div v-if="sec('cash')" class="card"><div class="cardHead"><h3><AppIcon name="users" :size="16" /> Clients et finances</h3></div><div class="cardBody">
         <Toggle v-model="s.CustomerCreditEnabled" label="Crédit client (vente mise sur le compte d'un patient)" />
         <Toggle v-model="s.StaffCreditEnabled" label="Crédit du personnel seulement (retenue sur salaire)" />
         <div class="fHint">Le crédit s'accorde ensuite client par client (fiche client → Compte → « Accorder un crédit »).</div>
-        <Toggle v-model="s.CustomerOrderDepositRequired" label="Acompte obligatoire sur les commandes clients" />
-        <div v-if="s.CustomerOrderDepositRequired === 'YES'" class="field"><label>Acompte minimum (% de la commande)</label><input v-model="s.CustomerOrderDepositMinPercent" type="number" min="0" max="100"></div>
-        <div class="field"><label>Mois de début de l'exercice comptable</label><input v-model="s.FiscalYearStartMonth" type="number" min="1" max="12"><div class="fHint">Sert au résultat de l'exercice et à la TVA (janvier par défaut).</div></div>
         <div class="fHint">Les photos et pièces jointes sont stockées sur le serveur (dossier backend/data/uploads).</div>
       </div></div>
 
-      <ReadingTypesCard />
+      <ReadingTypesCard v-if="sec('readings')" />
+
+      <div v-if="sec('readings')" class="card"><div class="cardHead"><h3><AppIcon name="cart" :size="16" /> Commandes clients et gardes</h3></div><div class="cardBody">
+        <Toggle v-model="s.CustomerOrderDepositRequired" label="Acompte obligatoire sur les commandes clients" />
+        <div v-if="s.CustomerOrderDepositRequired === 'YES'" class="field"><label>Acompte minimum (% de la commande)</label><input v-model="s.CustomerOrderDepositMinPercent" type="number" min="0" max="100"></div>
+        <div class="field"><label>Rappel des gardes (jours avant)</label><input v-model="s.DutyAlertDays" type="number" min="0" max="14" placeholder="2"></div>
+        <div class="field"><label>Assistant IA (clé Claude, modèle)</label><router-link class="btn secondary sm" to="/procurement?tab=ai">Réglages IA</router-link></div>
+      </div></div>
+
+      <div v-if="sec('whatsapp')" class="card" style="grid-column:1/-1"><div class="cardHead"><h3><AppIcon name="whatsapp" :size="16" /> Résumé de clôture</h3></div><div class="cardBody">
+        <div class="field"><label>WhatsApp / SMS du propriétaire (résumé à chaque clôture de caisse)</label><input v-model="s.CloseNotifyPhone" type="tel" placeholder="221 77 000 00 00"></div>
+        <div class="fHint">Ce numéro reçoit le résumé de chaque clôture de caisse ; il peut aussi être ajouté aux destinataires des alertes ci-dessous.</div>
+      </div></div>
+      <WhatsAppSettingsCard v-if="canWa && sec('whatsapp')" style="grid-column:1/-1" />
+      <WatchedProductsCard v-if="canWa && sec('whatsapp')" style="grid-column:1/-1" />
     </div>
 
-    <ArchivePanel style="margin-top:16px" />
+    <ArchivePanel v-if="sec('security')" style="margin-top:16px" />
 
-    <div style="margin-top:16px;display:flex;justify-content:flex-end">
+    <div v-if="section !== 'security'" style="margin-top:16px;display:flex;justify-content:flex-end">
       <button class="btn primary big" style="max-width:300px" @click="save"><AppIcon name="check" :size="16" />Enregistrer les paramètres</button>
     </div>
   </template>
@@ -103,6 +123,8 @@ import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import ArchivePanel from '../components/ArchivePanel.vue';
 import ReadingTypesCard from '../components/ReadingTypesCard.vue';
+import WhatsAppSettingsCard from '../components/WhatsAppSettingsCard.vue';
+import WatchedProductsCard from '../components/WatchedProductsCard.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -118,7 +140,11 @@ const Toggle = (props, { emit }) => h('label', { class: 'switch', style: 'margin
 Toggle.props = ['modelValue', 'label'];
 Toggle.emits = ['update:modelValue'];
 
+// section : partie affichée dans un onglet d'Administration (vide = page Paramètres complète)
+const props = defineProps({ section: { type: String, default: '' } });
+const sec = (k) => !props.section || props.section === k;
 const session = useSession();
+const canWa = (() => { const p = (session.permissions && session.permissions.javaPermissions) || []; return session.isAdmin || p.includes('settings:write'); })();
 const pos = usePos();
 const ui = useUi();
 const s = ref(null);

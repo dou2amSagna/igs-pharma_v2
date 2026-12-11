@@ -24,7 +24,7 @@ const router = createRouter({
       component: AppLayout,
       children: [
         { path: '', redirect: () => homeFor(useSession()) },
-        ...NAV.filter((n) => n.path).map((n) => ({ path: n.path, component: n.component, meta: { module: n.module, option: n.option, title: n.label } }))
+        ...NAV.filter((n) => n.path).map((n) => ({ path: n.path, component: n.component, props: n.props || false, meta: { module: n.module, option: n.option, title: n.label } }))
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }

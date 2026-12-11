@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadDump } from './mysql-dump.mjs';
+import { fixRubric } from './rubric-fixes.mjs';
 
 const argv = process.argv.slice(2);
 const dumpAt = argv.indexOf('--dump');
@@ -246,8 +247,10 @@ const FAMILY = { 1: 'MEDICAMENT', 2: 'PARAPHARMACIE', 3: 'PANSEMENT', 4: 'ACCESS
   6: 'DENTAIRE', 7: 'VETERINAIRE', 8: 'NUTRITION', 9: 'EDULCORANT' };
 
 /** Ligne du catalogue de référence pour un article v1 (forme, dosage, conditionnement, détail CH). */
-function buildRow(a, rubric, ch) {
+function buildRow(a, v1Rubric, ch) {
   const designation = repair(a.designation);
+  // Rubriques 11/12 et 14/15 inversées dans l'export v1 : corrigées d'après le nom (voir rubric-fixes.mjs)
+  const rubric = v1Rubric ? fixRubric(designation, v1Rubric) : v1Rubric;
   const form = formOf(designation, a.forme);
   if (form.source === 'designation') formFromDesignation++; else if (form.source === 'liste') formFromList++; else noForm++;
   let dosage = dosageOf(designation);

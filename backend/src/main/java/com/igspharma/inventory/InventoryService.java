@@ -50,14 +50,25 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class InventoryService {
 
+    /**
+     * @param kind STOCK (défaut), DISPENSATION (médicaments délivrés entre periodFrom et periodTo) ou OPENING
+     * @param zones rayons du périmètre (vide : tous)
+     */
     public record CampaignRequest(@NotBlank @Size(max = 150) String name, @NotNull InventoryCampaign.Location location,
-                                  InventoryCampaign.Scope scope, LocalDate plannedFor, @Size(max = 1000) String notes) {
+                                  InventoryCampaign.Scope scope, LocalDate plannedFor, @Size(max = 1000) String notes,
+                                  @Size(max = 20) String kind, @Size(max = 300) List<@Size(max = 120) String> zones,
+                                  Boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo) {
+        public CampaignRequest(String name, InventoryCampaign.Location location, InventoryCampaign.Scope scope,
+                               LocalDate plannedFor, String notes) {
+            this(name, location, scope, plannedFor, notes, null, null, null, null, null);
+        }
     }
 
     public record CampaignResponse(UUID id, String name, InventoryCampaign.Location location,
                                    InventoryCampaign.Scope scope, InventoryCampaign.Status status, LocalDate plannedFor,
                                    Instant startedAt, Instant closedAt, String closedBy, String notes, long countLines,
-                                   Instant createdAt, String createdBy) {
+                                   Instant createdAt, String createdBy, String kind, List<String> zones,
+                                   boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo) {
     }
 
     @Schema(description = "Comptage : boîtes + unités au détail. clientUuid rend l'envoi idempotent (mobile / hors ligne).")
@@ -91,6 +102,7 @@ public class InventoryService {
     private final StockService stock;
     private final AuditService audit;
     private final IdempotencyLocks idempotency;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Transactional(readOnly = true)
     public PageResponse<CampaignResponse> list(Pageable pageable) {
@@ -110,6 +122,24 @@ public class InventoryService {
         c.setScope(req.scope() == null ? InventoryCampaign.Scope.PARTIAL : req.scope());
         c.setPlannedFor(req.plannedFor());
         c.setNotes(req.notes());
+        String kind = req.kind() == null || req.kind().isBlank() ? "STOCK" : req.kind().trim().toUpperCase(java.util.Locale.ROOT);
+        if (!Set.of("STOCK", "DISPENSATION", "OPENING").contains(kind)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Type d'inventaire inconnu : " + req.kind());
+        }
+        c.setKind(kind);
+        List<String> zs = req.zones() == null ? List.of() : req.zones().stream().filter(java.util.Objects::nonNull)
+                .map(String::trim).filter(z -> !z.isEmpty() && !z.contains("|")).distinct().toList();
+        c.setZones(zs.isEmpty() ? null : String.join("|", zs));
+        c.setIncludeNoZone(Boolean.TRUE.equals(req.includeNoZone()));
+        if ("DISPENSATION".equals(kind)) {
+            LocalDate from = req.periodFrom() == null ? LocalDate.now() : req.periodFrom();
+            LocalDate to = req.periodTo() == null ? from : req.periodTo();
+            if (to.isBefore(from)) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "La période se termine avant de commencer");
+            }
+            c.setPeriodFrom(from);
+            c.setPeriodTo(to);
+        }
         campaigns.save(c);
         audit.record("INVENTORY_PLANNED", "Inventory", c.getId(), Map.of("name", c.getName(),
                 "location", c.getLocation().name(), "scope", c.getScope().name()));
@@ -390,6 +420,49 @@ public class InventoryService {
     private CampaignResponse toResponse(InventoryCampaign c) {
         return new CampaignResponse(c.getId(), c.getName(), c.getLocation(), c.getScope(), c.getStatus(),
                 c.getPlannedFor(), c.getStartedAt(), c.getClosedAt(), c.getClosedBy(), c.getNotes(),
-                counts.countByCampaignId(c.getId()), c.getCreatedAt(), c.getCreatedBy());
+                counts.countByCampaignId(c.getId()), c.getCreatedAt(), c.getCreatedBy(), c.getKind(), zonesOf(c),
+                c.isIncludeNoZone(), c.getPeriodFrom(), c.getPeriodTo());
+    }
+
+    static List<String> zonesOf(InventoryCampaign c) {
+        return c.getZones() == null || c.getZones().isBlank() ? List.of()
+                : java.util.Arrays.stream(c.getZones().split("\\|")).filter(z -> !z.isBlank()).toList();
+    }
+
+    /**
+     * Articles du périmètre de l'inventaire : null quand il n'y a pas de restriction (tous les articles suivis en
+     * stock). Rayons choisis : articles rangés sur ces rayons (et ceux sans rayon si demandé) ; inventaire de
+     * dispensation : articles délivrés sur la période (ventes terminées).
+     */
+    @Transactional(readOnly = true)
+    public Set<UUID> scopeProductIds(UUID id) {
+        InventoryCampaign c = load(id);
+        Set<UUID> out = null;
+        List<String> zs = zonesOf(c);
+        if (!zs.isEmpty() || c.isIncludeNoZone()) {
+            out = new HashSet<>(jdbc.queryForList("""
+                    select p.id from products p left join shelves sh on sh.id = p.shelf_id
+                    where (sh.name = any(?::text[]) or (? and p.shelf_id is null))
+                    """, UUID.class, toPgArray(zs), c.isIncludeNoZone()));
+        }
+        if ("DISPENSATION".equals(c.getKind()) && c.getPeriodFrom() != null) {
+            LocalDate to = c.getPeriodTo() == null ? c.getPeriodFrom() : c.getPeriodTo();
+            Set<UUID> sold = new HashSet<>(jdbc.queryForList("""
+                    select distinct l.product_id from sale_lines l join sales s on s.id = l.sale_id
+                    where s.status = 'COMPLETED' and l.product_id is not null
+                      and s.completed_at >= ?::date and s.completed_at < (?::date + 1)
+                    """, UUID.class, c.getPeriodFrom().toString(), to.toString()));
+            if (out == null) {
+                out = sold;
+            } else {
+                out.retainAll(sold);
+            }
+        }
+        return out;
+    }
+
+    private static String toPgArray(List<String> values) {
+        return values.stream().map(v -> "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
+                .collect(Collectors.joining(",", "{", "}"));
     }
 }

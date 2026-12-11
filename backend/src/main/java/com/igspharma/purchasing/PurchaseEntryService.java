@@ -51,7 +51,7 @@ public class PurchaseEntryService {
             payables.checkNumberFree(s, invoiceNo, null);
         }
         DeliveryResponse d = deliveries.create(new DeliveryRequest(s.getId(), null, invoiceNo, date, req.notes(), req.lines()));
-        d = deliveries.validate(d.id(), new PurchasingDtos.ValidateRequest(false, true));
+        d = deliveries.validate(d.id(), new PurchasingDtos.ValidateRequest(false, true, req.storeMode()));
         if (invoiceNo != null || paid > 0) {
             if (paid > d.totalTtc()) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "Paiement (" + paid + ") supérieur au total de l'achat ("
@@ -162,7 +162,7 @@ public class PurchaseEntryService {
             if (u.getStatus() == User.Status.ACTIVE && !u.getId().equals(actor)
                     && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
                 notifications.notifyUser(u.getId(), "PURCHASE_DELETED", "Achat supprimé · " + d.number(),
-                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/purchases");
+                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/purchasing?tab=purchases");
             }
         }
     }

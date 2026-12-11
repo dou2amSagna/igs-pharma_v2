@@ -428,7 +428,7 @@ public class ScannerService {
     }
 
     /** Adresses du poste sur le réseau local (le téléphone ne peut pas joindre « localhost »). */
-    static List<String> lanUrls() {
+    public static List<String> lanUrls() {
         List<String> out = new ArrayList<>();
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {

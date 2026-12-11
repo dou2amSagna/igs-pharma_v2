@@ -1,10 +1,10 @@
 <template>
-  <PageHead title="Achats" sub="Entrées de stock fournisseurs, factures, échéances et paiements.">
+  <PageHead :compact="!!hub" title="Achats" sub="Entrées de stock fournisseurs, factures, échéances et paiements.">
     <button v-if="session.canWrite('purchases') && tab === 'in'" class="btn primary" @click="openNew"><AppIcon name="plus" :size="15" />Nouvel achat</button>
     <button v-if="session.canWrite('purchases') && tab === 'inv'" class="btn primary" @click="newInvoice"><AppIcon name="plus" :size="15" />Facture hors commande</button>
     <button class="btn secondary" @click="load"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
-  <div class="seg mb14"><button :class="{ on: tab === 'in' }" @click="tab = 'in'">Réceptions</button><button :class="{ on: tab === 'inv' }" @click="tab = 'inv'; loadInv()">Factures fournisseurs</button></div>
+  <div v-if="!hub" class="seg mb14"><button :class="{ on: tab === 'in' }" @click="tab = 'in'">Réceptions</button><button :class="{ on: tab === 'inv' }" @click="tab = 'inv'; loadInv()">Factures fournisseurs</button></div>
 
   <template v-if="tab === 'inv'">
     <div v-if="inv" class="sumChips mb14">
@@ -99,17 +99,35 @@
     </div>
   </AppModal>
 
-  <AppModal v-if="detail" :title="'Achat ' + detail.purchase.PurchaseID" icon="cart" size="lg" @close="detail = null">
+  <AppModal v-if="detail" :title="'Achat ' + detail.purchase.PurchaseID" icon="cart" size="xl" @close="detail = null">
     <div class="sumChips">
       <div class="sumChip">Fournisseur<b>{{ detail.purchase.SupplierName }}</b></div><div class="sumChip">Total<b>{{ m(detail.purchase.Total) }}</b></div>
       <div class="sumChip">Payé<b>{{ m(detail.purchase.PaidAmount) }}</b></div><div class="sumChip">Statut<b>{{ statusLabel(detail.purchase.PaymentStatus) }}</b></div>
       <div class="sumChip">N° facture<b>{{ detail.purchase.InvoiceNo || '—' }}</b></div>
     </div>
     <p v-if="detail.purchase.PendingLines" class="fHint" style="margin:8px 0">{{ detail.purchase.PendingLines }} ligne(s) en attente de complétion : elles n'entreront en stock qu'une fois la péremption renseignée (bouton Modifier).</p>
+    <p v-if="session.canWrite('purchases')" class="fHint" style="margin:8px 0">Erreur de quantité, d'article ou de code sur une ligne ? Bouton « Corriger » : le stock est ajusté et le titulaire est prévenu.</p>
     <div class="tScroll"><table class="dt">
-      <thead><tr><th>Produit</th><th class="num">Qté</th><th>Unité</th><th class="num">Qté stock</th><th>Lot</th><th>Péremption</th><th class="num">P.U.</th><th class="num">Total</th></tr></thead>
-      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span></td><td class="num">{{ it.Qty }}</td><td>{{ it.PurchaseUnit }}</td><td class="num">{{ it.StockQty }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td></tr></tbody>
+      <thead><tr><th>Produit</th><th>Code</th><th class="num">Qté</th><th class="num">Gratuites</th><th class="num">Qté stock</th><th>Lot</th><th>Péremption</th><th class="num">P.U.</th><th class="num">Total</th><th></th></tr></thead>
+      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span></td><td>{{ it.RawCode || '—' }}</td><td class="num">{{ it.Qty }}</td><td class="num">{{ it.FreeQty || '' }}</td><td class="num">{{ it.StockQty }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
+        <td><button v-if="session.canWrite('purchases') && detail.purchase.Validated" class="btn ghost sm" @click="startFix(it)"><AppIcon name="edit" :size="13" />Corriger</button></td></tr></tbody>
     </table></div>
+  </AppModal>
+
+  <!-- correction d'une ligne d'un BL enregistré : quantité, article, code fournisseur -->
+  <AppModal v-if="fix" :title="'Corriger la ligne : ' + fix.item.ProductName" icon="edit" @close="fix = null">
+    <div class="field"><label>Article</label><ComboBox v-model="fix.label" :options="prodOpts" :free="false" placeholder="Nom, DCI ou code..." @pick="(o) => { fix.productId = o.row.ProductID; }" /></div>
+    <div class="fGrid">
+      <div class="field"><label>Quantité facturée</label><input v-model.number="fix.qty" type="number" min="0" step="1"></div>
+      <div class="field"><label>Gratuites</label><input v-model.number="fix.free" type="number" min="0" step="1"></div>
+      <div class="field"><label>Code du fournisseur</label><input v-model="fix.code" type="text" maxlength="60" placeholder="code sur le BL"></div>
+    </div>
+    <div class="field"><label>Motif de la correction *</label><ComboBox v-model="fix.reason" :options="FIX_REASONS" placeholder="ex. Quantité mal saisie" /></div>
+    <p class="fHint">{{ fix.item.Pending ? 'Ligne en attente : rien n\'est encore en stock.' : 'Le stock suit la correction (même lot, même péremption). La facture fournisseur rattachée garde son montant : vérifiez-la.' }} Le titulaire est prévenu (notification et WhatsApp).</p>
+    <template #footer>
+      <button class="btn ghost" @click="fix = null">Annuler</button>
+      <button class="btn primary" :disabled="!String(fix.reason || '').trim()" @click="saveFix"><AppIcon name="check" :size="15" />Enregistrer la correction</button>
+    </template>
   </AppModal>
 
   <AppModal v-if="form" title="Nouvel achat" icon="cart" size="xl" @close="form = null">
@@ -117,6 +135,7 @@
       <div class="field"><label>Fournisseur *</label><ComboBox v-model="form.supplierName" :options="supplierOpts" :free="false" @pick="(o) => form.supplierId = o.row.SupplierID" /></div>
       <div class="field"><label>Date</label><input v-model="form.date" type="date"></div>
       <div class="field"><label>N° facture fournisseur</label><input v-model="form.invoiceNo" type="text"></div>
+      <StoreModeSelect v-model="form.storeMode" />
       <div v-if="owner" class="field"><label>Payer maintenant (montant)</label><input v-model.number="form.paidAmount" type="number" step="any" min="0"></div>
       <template v-if="owner && num(form.paidAmount) > 0">
         <div class="field"><label>Moyen</label><select v-model="form.paymentMode"><option v-for="x in PAY_MODES" :key="x">{{ x }}</option></select></div>
@@ -168,7 +187,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import StoreModeSelect from '../components/StoreModeSelect.vue';
+import { lastStoreMode } from '../utils/storeMode.js';
+import { ref, computed, onMounted, watch } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
@@ -199,6 +220,25 @@ const inv = ref(null);
 const invFilter = ref('due');
 const invDetail = ref(null);
 const accounts = ref([]);
+// correction d'une ligne de BL enregistré
+const fix = ref(null);
+const FIX_REASONS = ['Quantité mal saisie', 'Mauvais article choisi', 'Code fournisseur erroné', 'Gratuités oubliées', 'Ligne en double'];
+const prodOpts = computed(() => pos.products.map((p) => ({ label: p.ProductName + (p.ProductCode ? ' · ' + p.ProductCode : ''), row: p })));
+function startFix(it) {
+  if (!pos.products.length) pos.ensureCatalog().catch(() => {});
+  fix.value = { item: it, label: it.ProductName, productId: it.ProductID, qty: it.Qty, free: it.FreeQty || 0, code: it.RawCode || '', reason: '' };
+}
+async function saveFix() {
+  const x = fix.value;
+  const body = { quantity: num(x.qty), freeQuantity: num(x.free), productId: x.productId, code: String(x.code || '').trim(), reason: String(x.reason).trim() };
+  const r = await ui.run('Correction du BL...', () => api.post('/purchases/' + encodeURIComponent(detail.value.purchase.PurchaseUUID) + '/lines/' + encodeURIComponent(x.item.PurchaseItemID) + '/correct', body));
+  if (!r) return;
+  ui.toast('Ligne corrigée : stock ajusté, titulaire prévenu.');
+  fix.value = null;
+  pos.invalidate();
+  view(detail.value.purchase.PurchaseUUID);
+  load();
+}
 const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
 /** Droit « Supprimer un achat » (titulaire par défaut) ; sans lui, la suppression demande le PIN d'un utilisateur qui l'a. */
 const canDelete = computed(() => ((session.permissions && session.permissions.javaPermissions) || []).includes('purchase:delete'));
@@ -273,7 +313,7 @@ async function openNew() {
     if (owner.value) await loadAccounts();
     return true;
   });
-  if (ok) form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', lines: [blankLine()] };
+  if (ok) form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', storeMode: lastStoreMode(), lines: [blankLine()] };
 }
 function pickProduct(ln, p) {
   ln.productId = p.ProductID;
@@ -295,7 +335,7 @@ async function save() {
     const go = await ui.confirm('Lignes sans péremption valide', waiting.length + ' ligne(s) sans date de péremption valide (' + waiting.map((l) => l.name).join(', ') + ') : elles seront enregistrées en attente de complétion et n\'entreront en stock qu\'une fois complétées (bouton Modifier du tableau). Les autres lignes entrent en stock tout de suite.', 'Enregistrer quand même');
     if (!go) return;
   }
-  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, items }));
+  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), items }));
   if (r) {
     ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
     form.value = null; pos.invalidate(); pos.products = []; load();
@@ -364,7 +404,10 @@ async function confirmDelete() {
     }
   }
 }
-onMounted(load);
+// hub : onglet imposé par la page « Achat / Approvisionnement » (in = réceptions, inv = factures fournisseurs)
+const props = defineProps({ hub: { type: String, default: '' } });
+watch(() => props.hub, (k) => { if (k && k !== tab.value) { tab.value = k; if (k === 'inv') loadInv(); } });
+onMounted(() => { if (props.hub) tab.value = props.hub; load(); });
 </script>
 
 <style scoped>

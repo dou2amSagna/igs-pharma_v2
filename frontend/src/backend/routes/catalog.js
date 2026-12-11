@@ -57,7 +57,15 @@ async function fetchCatalog() {
   pages.forEach((res) => res.items.forEach((it) => {
     if (seen.has(it.product.id)) return;
     seen.add(it.product.id);
-    out.push(productFromJava(it.product, it.batches, r.byId, r.shelvesById));
+    const p = productFromJava(it.product, it.batches, r.byId, r.shelvesById);
+    // stock rayon / réserve : boîtes fermées rangées en réserve, le reste est au rayon
+    const rv = it.reserve || null;
+    const reserve = rv ? Math.max(0, Math.min(Number(rv.boxes) || 0, Math.floor(p.CurrentStock + 1e-6))) : 0;
+    p.Reserve = reserve;
+    p.ShelfStock = Math.round((p.CurrentStock - reserve) * 10000) / 10000;
+    p.ReserveLocation = rv && rv.location ? rv.location : '';
+    p.ShelfMin = rv && rv.shelfMin != null ? Number(rv.shelfMin) : Math.max(2, Number(p.ReorderLevel) || 0);
+    out.push(p);
   }));
   const coll = new Intl.Collator('fr');
   return out.sort((a, b) => coll.compare(a.ProductName, b.ProductName));
@@ -97,7 +105,13 @@ route('POST', '/modules/products', async ({ body }) => {
   }
   let saved;
   let mode;
+  let warning = '';
+  // codes article de chaque grossiste (une ligne par fournisseur, code vide = supprimé)
+  const codes = Array.isArray(body.SupplierCodes)
+    ? { codes: body.SupplierCodes.filter((x) => x.SupplierID).map((x) => ({ supplierId: x.SupplierID, code: String(x.Code || '').trim() })) } : null;
   if (body.ProductID) {
+    // d'abord les codes : un code déjà pris par un autre article arrête l'enregistrement avant toute modification
+    if (codes && codes.codes.length) await java.put('/catalog/products/' + body.ProductID + '/supplier-codes', codes);
     const existing = await java.get('/catalog/products/' + body.ProductID);
     saved = await java.put('/catalog/products/' + body.ProductID, productToJava(rec, existing, r.byName));
     if (body.Status && (body.Status === 'Inactive') !== (saved.status === 'INACTIVE')) {
@@ -113,8 +127,12 @@ route('POST', '/modules/products', async ({ body }) => {
       await java.post('/stock/receipts', { productId: saved.id, lotNumber: body.BatchNo || null, expiryDate: body.ExpiryDate || null,
         boxes: Math.floor(opening), units: 0, purchasePriceBox: Math.round(Number(body.PurchasePrice) || 0), type: 'OPENING', comment: 'Stock d\'ouverture (fiche produit)' });
     }
+    if (codes && codes.codes.some((x) => x.code)) {
+      try { await java.put('/catalog/products/' + saved.id + '/supplier-codes', codes); }
+      catch (e) { warning = 'Produit créé, mais codes fournisseurs non enregistrés : ' + e.message + '. Corrigez-les en rouvrant la fiche.'; }
+    }
   }
-  return { id: saved.id, mode, product: productFromJava(saved, null, r.byId, r.shelvesById) };
+  return { id: saved.id, mode, warning, product: productFromJava(saved, null, r.byId, r.shelvesById) };
 });
 
 // « Supprimer » un produit : désactivation (l'historique des ventes et du stock est conservé)
@@ -173,6 +191,13 @@ route('DELETE', '/zones/:name', async ({ params }) => {
   if (s) await java.put('/catalog/shelves/' + s.id, { code: s.code, name: s.name, location: s.location, active: false });
   await catalogRefs(true);
   return {};
+});
+
+/* ----------------------------------------- codes article des grossistes (« CIP fournisseur ») */
+// une ligne par fournisseur actif : code saisi par la pharmacie, code du référentiel (fiche liée ou choisie) en indication
+route('GET', '/products/supplier-codes', async ({ query }) => {
+  const list = await java.get('/catalog/supplier-codes', { productId: query.productId || undefined, globalProductId: query.globalProductId || undefined });
+  return { rows: list.map((x) => ({ SupplierID: x.supplierId, Supplier: x.supplier, Code: x.code || '', RefCode: x.referenceCode || '' })) };
 });
 
 /* --------------------------------------------------- catalogue de référence commun */

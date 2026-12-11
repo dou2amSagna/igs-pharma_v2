@@ -84,7 +84,7 @@ public class FinanceReportService {
                 """, Long.class, Date.valueOf(date));
         Long petty = jdbc.queryForObject("""
                 select coalesce(sum(amount), 0) from expenses
-                where status = 'RECORDED' and paid_from = 'CASH_REGISTER' and expense_date = ?
+                where status = 'RECORDED' and paid_from in ('CASH_REGISTER', 'CASH_FLOAT') and expense_date = ?
                 """, Long.class, Date.valueOf(date));
         Map<String, Object[]> declared = new LinkedHashMap<>();
         jdbc.query("select method, declared, note, reconciled_by from payment_reconciliations where business_date = ?",

@@ -1,6 +1,7 @@
 package com.igspharma.catalog;
 
 import com.igspharma.audit.AuditService;
+import com.igspharma.common.tenant.TenantContext;
 import com.igspharma.catalog.CatalogDtos.ProductResponse;
 import com.igspharma.catalog.domain.CatalogEnums.ProductStatus;
 import com.igspharma.catalog.domain.Product;
@@ -45,7 +46,14 @@ public class ProductMergeService {
     public static final List<String> REFERENCING_TABLES = List.of(
             "batches", "stock_movements", "product_barcodes", "price_history", "catalog_contributions",
             "sale_lines", "purchase_order_lines", "delivery_lines", "supplier_return_lines", "demand_items",
-            "inventory_counts", "inventory_results");
+            "inventory_counts", "inventory_results", "reserve_transfers", "stock_control_lines");
+
+    /**
+     * Tables à une ligne par article (product_id = clé primaire) : les lignes des doublons sont cumulées sur l'article
+     * conservé (réserve : boîtes additionnées, emplacement et minimum au rayon gardés s'ils existent déjà), ou une ligne
+     * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte).
+     */
+    public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -123,6 +131,33 @@ public class ProductMergeService {
             if (n > 0) {
                 moved.put(table, n);
             }
+        }
+        // réserve : le stock des doublons rejoint l'article conservé, leurs boîtes en réserve aussi
+        int reserves = jdbc.update("""
+                insert into product_reserves (product_id, tenant_id, reserve_boxes, location, shelf_min, updated_at, updated_by)
+                select ?, tenant_id, sum(reserve_boxes), max(location), max(shelf_min), now(), ?
+                from product_reserves where product_id = any(?::uuid[]) group by tenant_id
+                on conflict (product_id) do update set
+                    reserve_boxes = product_reserves.reserve_boxes + excluded.reserve_boxes,
+                    location = coalesce(product_reserves.location, excluded.location),
+                    shelf_min = coalesce(product_reserves.shelf_min, excluded.shelf_min),
+                    updated_at = now(), updated_by = excluded.updated_by
+                """, targetId, TenantContext.actorName(), ids);
+        jdbc.update("delete from product_reserves where product_id = any(?::uuid[])", ids);
+        if (reserves > 0) {
+            moved.put("product_reserves", reserves);
+        }
+        // codes grossistes : ceux des doublons rejoignent l'article conservé, sauf chez un fournisseur où il en a déjà un
+        // (le sien est gardé ; entre doublons, le premier code enregistré)
+        jdbc.update("""
+                delete from product_supplier_codes s where s.product_id = any(?::uuid[]) and exists (
+                    select 1 from product_supplier_codes o where o.supplier_id = s.supplier_id
+                      and (o.product_id = ? or (o.product_id = any(?::uuid[]) and (o.updated_at, o.id) < (s.updated_at, s.id))))
+                """, ids, targetId, ids);
+        int supplierCodes = jdbc.update("update product_supplier_codes set product_id = ? where product_id = any(?::uuid[])",
+                targetId, ids);
+        if (supplierCodes > 0) {
+            moved.put("product_supplier_codes", supplierCodes);
         }
         em.clear();
 

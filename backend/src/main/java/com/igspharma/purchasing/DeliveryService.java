@@ -89,9 +89,12 @@ public class DeliveryService {
     private final ProductCodeResolver resolver;
     private final CatalogService catalog;
     private final StockService stock;
+    private final com.igspharma.stock.ShelfReserveService shelfReserve;
     private final MediaService media;
     private final DocumentNumberService numbers;
     private final AuditService audit;
+    private final com.igspharma.notification.OwnerAlertService ownerAlerts;
+    private final com.igspharma.catalog.ProductSupplierCodeService supplierCodes;
 
     // ============================================================ création
 
@@ -169,7 +172,7 @@ public class DeliveryService {
             l.setFreeQuantity(Math.max(0, p.freeQuantity()));
             l.setLotNumber(p.lot());
             l.setExpiryDate(p.expiry());
-            resolver.match(p.code(), p.label(), s.getGlobalSupplierId()).ifPresent(m -> {
+            resolver.match(p.code(), p.label(), s.getId(), s.getGlobalSupplierId()).ifPresent(m -> {
                 l.setProductId(m.product().getId());
                 l.setMatchMethod(m.method());
             });
@@ -317,6 +320,17 @@ public class DeliveryService {
         List<Map<String, Object>> priceChanges = new ArrayList<>();
         for (DeliveryLine l : toReceive) {
             receive(d, s, l, prods.get(l.getProductId()), priceChanges);
+        }
+        String storeMode = req == null ? null : req.storeMode();
+        if (storeMode != null && !"shelf".equals(storeMode)) {
+            // rangement des boîtes reçues en réserve (tout, ou ce qui dépasse le besoin du rayon)
+            Map<UUID, Integer> received = new java.util.LinkedHashMap<>();
+            for (DeliveryLine l : toReceive) {
+                if (prods.get(l.getProductId()).isTrackStock()) {
+                    received.merge(l.getProductId(), l.getQuantity() + l.getFreeQuantity(), Integer::sum);
+                }
+            }
+            received.forEach((pid, boxes) -> shelfReserve.storeReceipt(pid, boxes, storeMode, "BL " + d.getNumber()));
         }
         for (DeliveryLine l : pending) {
             l.setAwaitingCompletion(true);
@@ -549,6 +563,127 @@ public class DeliveryService {
         orders.save(o);
     }
 
+    /**
+     * Corrige une ligne d'un BL enregistré : quantité (le stock suit la différence), article (les boîtes passent de
+     * l'ancien article au bon, même lot et même péremption) ou code fournisseur (mémorisé pour les prochains BL).
+     * Tracé dans le journal ; le titulaire est prévenu (notification et WhatsApp si l'alerte est active).
+     */
+    @Transactional
+    public DeliveryResponse correctLine(UUID deliveryId, UUID lineId, PurchasingDtos.CorrectLineRequest req) {
+        Delivery d = load(deliveryId);
+        if (d.getStatus() != DeliveryStatus.VALIDATED) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, "Seul un BL enregistré se corrige ici (un brouillon se modifie directement)");
+        }
+        DeliveryLine l = lines.findById(lineId).filter(x -> x.getDeliveryId().equals(deliveryId))
+                .orElseThrow(() -> ApiException.notFound("Ligne"));
+        Supplier s = supplierService.load(d.getSupplierId());
+        int oldQty = l.getQuantity();
+        int oldFree = l.getFreeQuantity();
+        UUID oldProduct = l.getProductId();
+        String oldCode = l.getRawCode();
+        int newQty = req.quantity() == null ? oldQty : req.quantity();
+        int newFree = req.freeQuantity() == null ? oldFree : req.freeQuantity();
+        UUID newProduct = req.productId() == null ? oldProduct : req.productId();
+        String newCode = req.code() == null ? oldCode : (req.code().isBlank() ? null : req.code().trim());
+        if (newQty == oldQty && newFree == oldFree && Objects.equals(newProduct, oldProduct) && Objects.equals(newCode, oldCode)
+                && (req.label() == null || req.label().equals(l.getRawLabel()))) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Aucune modification");
+        }
+        if (newProduct == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Choisissez l'article de la ligne");
+        }
+        Product pOld = oldProduct == null ? null : products.findById(oldProduct).orElse(null);
+        Product pNew = products.findById(newProduct).orElseThrow(() -> ApiException.notFound("Article"));
+        String ref = d.getNumber();
+        String comment = "Correction du BL " + d.getNumber() + " : " + req.reason().trim();
+        if (comment.length() > 500) {
+            comment = comment.substring(0, 500);
+        }
+        boolean inStock = l.getBatchId() != null && !l.isAwaitingCompletion() && !l.isIgnored();
+        int oldBoxes = oldQty + oldFree;
+        int newBoxes = newQty + newFree;
+        long cost = newBoxes == 0 ? l.getUnitPrice() : Math.round((double) l.getUnitPrice() * newQty / newBoxes);
+        if (inStock) {
+            if (!Objects.equals(newProduct, oldProduct)) {
+                // mauvais article : les boîtes sortent de l'ancien et entrent sur le bon (même lot, même péremption)
+                if (pOld != null && oldBoxes > 0) {
+                    stock.withdrawReceipt(pOld, l.getBatchId(), oldBoxes, comment, "DELIVERY_CORRECTED", ref);
+                }
+                l.setBatchId(null);
+                if (newBoxes > 0) {
+                    Batch b = stock.receiveInternal(pNew, l.getLotNumber(), l.getExpiryDate(), newBoxes, 0, cost, s.getName(),
+                            MovementType.RECEIPT, comment, "DELIVERY_CORRECTED", ref);
+                    l.setBatchId(b.getId());
+                }
+            } else if (newBoxes != oldBoxes) {
+                int delta = newBoxes - oldBoxes;
+                if (delta < 0) {
+                    stock.withdrawReceipt(pNew, l.getBatchId(), -delta, comment, "DELIVERY_CORRECTED", ref);
+                } else {
+                    Batch b = stock.receiveInternal(pNew, l.getLotNumber(), l.getExpiryDate(), delta, 0, cost, s.getName(),
+                            MovementType.RECEIPT, comment, "DELIVERY_CORRECTED", ref);
+                    l.setBatchId(b.getId());
+                }
+            }
+        }
+        // commande rattachée : la quantité reçue suit la correction
+        if (l.getOrderLineId() != null && newQty != oldQty) {
+            orderLines.findById(l.getOrderLineId()).ifPresent(ol -> {
+                ol.setReceivedQty(Math.max(0, ol.getReceivedQty() + newQty - oldQty));
+                orderLines.save(ol);
+            });
+        }
+        l.setQuantity(newQty);
+        l.setFreeQuantity(newFree);
+        l.setProductId(newProduct);
+        if (!Objects.equals(newProduct, oldProduct)) {
+            l.setMatchMethod(MatchMethod.MANUAL);
+        }
+        l.setRawCode(newCode);
+        if (req.label() != null && !req.label().isBlank()) {
+            l.setRawLabel(req.label().trim());
+        }
+        lines.save(l);
+        // code du fournisseur corrigé : retenu pour reconnaître l'article aux prochains BL
+        if (newCode != null && !Objects.equals(newCode, oldCode)) {
+            try {
+                supplierCodes.save(newProduct, List.of(new com.igspharma.catalog.ProductSupplierCodeService.SupplierCodeInput(s.getId(), newCode)));
+            } catch (ApiException e) {
+                // code déjà attribué à un autre article : la ligne est corrigée, le code n'est pas mémorisé
+            }
+        }
+        recompute(d);
+        List<String> changes = new ArrayList<>();
+        if (!Objects.equals(newProduct, oldProduct)) {
+            changes.add("article : " + (pOld == null ? "-" : pOld.getName()) + " → " + pNew.getName());
+        }
+        if (newQty != oldQty || newFree != oldFree) {
+            changes.add("quantité : " + oldQty + (oldFree > 0 ? "+" + oldFree : "") + " → " + newQty + (newFree > 0 ? "+" + newFree : ""));
+        }
+        if (!Objects.equals(newCode, oldCode)) {
+            changes.add("code : " + (oldCode == null ? "-" : oldCode) + " → " + (newCode == null ? "-" : newCode));
+        }
+        if (req.label() != null && !req.label().isBlank() && changes.isEmpty()) {
+            changes.add("désignation corrigée");
+        }
+        String what = String.join(" ; ", changes);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("number", d.getNumber());
+        details.put("supplier", s.getName());
+        details.put("line", l.getLineNo());
+        details.put("changes", what);
+        details.put("reason", req.reason().trim());
+        details.put("stockMoved", inStock);
+        audit.record("DELIVERY_LINE_CORRECTED", "Delivery", d.getId(), details);
+        String by = TenantContext.actorName();
+        ownerAlerts.alert("DELIVERY_CORRECTED", "BL corrigé · " + d.getNumber() + (d.getSupplierReference() == null ? "" : " (" + d.getSupplierReference() + ")"),
+                by + " · " + pNew.getName() + " · " + what + " · motif : " + req.reason().trim(), "/purchasing?tab=purchases",
+                "📦 " + ownerAlerts.pharmacyName() + "\nBL " + d.getNumber() + " (" + s.getName() + ") corrigé par " + by
+                        + "\n" + pNew.getName() + " : " + what + "\nMotif : " + req.reason().trim(),
+                TenantContext.actorId(), "Delivery", d.getId().toString());
+        return get(deliveryId);
+    }
+
     @Transactional
     public DeliveryResponse cancel(UUID id) {
         Delivery d = draft(id);
@@ -671,7 +806,7 @@ public class DeliveryService {
                 l.setMatchMethod(MatchMethod.MANUAL);
             }
         } else if (l.getProductId() == null && (r.rawCode() != null || r.rawLabel() != null)) {
-            resolver.match(r.rawCode(), r.rawLabel(), s.getGlobalSupplierId()).ifPresent(m -> {
+            resolver.match(r.rawCode(), r.rawLabel(), s.getId(), s.getGlobalSupplierId()).ifPresent(m -> {
                 l.setProductId(m.product().getId());
                 l.setMatchMethod(m.method());
             });

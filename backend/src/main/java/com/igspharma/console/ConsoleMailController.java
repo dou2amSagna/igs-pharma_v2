@@ -44,7 +44,8 @@ import java.util.UUID;
 public class ConsoleMailController {
 
     public record MailStatus(boolean enabled, String from, String host, int port, String username, boolean auth,
-                             boolean startTls, boolean sandbox, Map<String, Long> counts, List<Message> messages) {
+                             boolean startTls, boolean sandbox, Map<String, Long> counts, List<Message> messages,
+                             String transport, String hint) {
     }
 
     public record Message(UUID id, String tenantCode, String type, String to, String subject, String status, int attempts,
@@ -62,6 +63,7 @@ public class ConsoleMailController {
     private final JavaMailSender sender;
     private final JdbcTemplate jdbc;
     private final AuditService audit;
+    private final com.igspharma.notification.MailDispatcher dispatcher;
 
     @Operation(summary = "Réglages SMTP (sans mot de passe) et 50 derniers e-mails")
     @GetMapping
@@ -82,7 +84,8 @@ public class ConsoleMailController {
             return new MailStatus(props.mail().enabled(), props.mail().from(), host, mail.getPort() == null ? 0 : mail.getPort(),
                     mask(mail.getUsername()), "true".equalsIgnoreCase(p.get("mail.smtp.auth")),
                     "true".equalsIgnoreCase(p.get("mail.smtp.starttls.enable")),
-                    host.isBlank() || host.equals("localhost") || host.contains("mailpit"), counts, messages);
+                    !dispatcher.usesBrevoApi() && (host.isBlank() || host.equals("localhost") || host.contains("mailpit")), counts, messages,
+                    dispatcher.describe(), hint(messages));
         });
     }
 
@@ -90,6 +93,10 @@ public class ConsoleMailController {
     @PreAuthorize(ConsoleRoles.WRITE)
     @PostMapping("/test-connection")
     public TestResult testConnection() {
+        if (dispatcher.usesBrevoApi()) {
+            return new TestResult(true, "Envoi par l'API Brevo (HTTPS, port 443) : pas de connexion SMTP à tester. "
+                    + "Utilisez « Envoyer un e-mail de test » pour vérifier la clé et l'expéditeur.");
+        }
         if (!(sender instanceof JavaMailSenderImpl impl)) {
             return new TestResult(false, "Envoi d'e-mails non configuré.");
         }
@@ -106,14 +113,8 @@ public class ConsoleMailController {
     @PostMapping("/test")
     public TestResult sendTest(@Valid @RequestBody TestMailRequest req) {
         try {
-            var mime = sender.createMimeMessage();
-            var helper = new MimeMessageHelper(mime, "UTF-8");
-            helper.setFrom(props.mail().from());
-            helper.setTo(req.to().trim());
-            helper.setSubject("IGS Pharma - E-mail de test");
-            helper.setText(NotificationService.layout("E-mail de test",
-                    "<p>Ce message confirme que l'envoi d'e-mails d'IGS Pharma fonctionne.</p>"), true);
-            sender.send(mime);
+            dispatcher.send(req.to().trim(), "IGS Pharma - E-mail de test", NotificationService.layout("E-mail de test",
+                    "<p>Ce message confirme que l'envoi d'e-mails d'IGS Pharma fonctionne (" + dispatcher.describe() + ").</p>"));
             audit.record("MAIL_TEST_SENT", "Mail", null, Map.of("to", req.to().trim()));
             return new TestResult(true, "E-mail envoyé à " + req.to().trim() + ". Vérifiez aussi le dossier des courriers indésirables.");
         } catch (Exception e) {
@@ -128,6 +129,26 @@ public class ConsoleMailController {
         int n = TenantContext.asPlatform(() -> jdbc.update(
                 "update email_outbox set status = 'PENDING', attempts = 0, last_error = null where id = ? and status = 'FAILED'", id));
         return new TestResult(n > 0, n > 0 ? "E-mail remis dans la file : envoi sous une minute." : "Seul un e-mail en échec peut être relancé.");
+    }
+
+    /** Piste de correction d'après les dernières erreurs (port filtré, expéditeur refusé, identifiants). */
+    private String hint(List<Message> messages) {
+        String err = messages.stream().filter(m -> m.lastError() != null).map(Message::lastError).findFirst().orElse("");
+        String e = err.toLowerCase(java.util.Locale.ROOT);
+        if (e.isEmpty()) {
+            return "";
+        }
+        if (e.contains("timed out") || e.contains("timeout") || e.contains("connect")) {
+            return "Le serveur n'arrive pas à joindre le SMTP : port probablement filtré par l'hébergeur. Essayez le port 2525 "
+                    + "ou 465 (SSL), ou passez par l'API Brevo (BREVO_API_KEY, port 443).";
+        }
+        if (e.contains("auth") || e.contains("535") || e.contains("credentials")) {
+            return "Identifiants SMTP refusés : MAIL_USERNAME est l'identifiant SMTP Brevo (…@smtp-brevo.com) et MAIL_PASSWORD la clé SMTP (pas le mot de passe du compte).";
+        }
+        if (e.contains("sender") || e.contains("from") || e.contains("553") || e.contains("550")) {
+            return "Expéditeur refusé : MAIL_FROM doit être une adresse validée dans Brevo (Expéditeurs et domaines), ex. IGS Pharma <no-reply@igs-pharma.tech>.";
+        }
+        return "";
     }
 
     private static String describe(Exception e) {

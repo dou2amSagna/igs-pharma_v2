@@ -64,7 +64,7 @@ function purchaseRow(d, inv) {
     InvoiceNo: (inv && inv.supplierInvoiceNumber) || d.supplierReference || '', Subtotal: d.totalHt, TaxAmount: d.totalVat, Total: d.totalTtc,
     PaidAmount: paid, PaymentStatus: inv ? (STATE[inv.status] || inv.status) : 'Unpaid', InvoiceID: inv ? inv.id : '',
     Status: d.status === 'VALIDATED' ? (pending ? 'Pending' : 'Received') : d.status === 'DRAFT' ? 'Draft' : 'Cancelled', PendingLines: pending,
-    Notes: d.notes || '', CreatedBy: d.validatedBy || '', CreatedAt: dt(d.validatedAt)
+    Notes: d.notes || '', CreatedBy: d.validatedBy || '', CreatedAt: dt(d.validatedAt), Validated: d.status === 'VALIDATED'
   };
 }
 
@@ -91,7 +91,8 @@ route('POST', '/purchases', async ({ body }) => {
   const paid = Math.round(Number(body.paidAmount) || 0);
   const d = await java.post('/purchasing/purchases', {
     supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines,
-    payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null
+    payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null,
+    storeMode: body.storeMode || null
   });
   return { purchaseId: d.number, pendingLines: d.pendingLines || 0 };
 });
@@ -103,9 +104,17 @@ route('GET', '/purchases/:id', async ({ params }) => {
     items: (d.lines || []).filter((l) => !l.ignored).map((l) => ({
       PurchaseItemID: l.id, ProductID: l.productId, ProductName: l.productName || l.rawLabel, Qty: l.quantity, PurchaseUnit: '', ConversionFactor: 1,
       StockQty: l.quantity + (l.freeQuantity || 0), Rate: l.unitPrice, TaxRate: Number(l.vatRate) || 0, LineTotal: l.quantity * l.unitPrice, BatchNo: l.lotNumber || '', ExpiryDate: day(l.expiryDate),
-      Pending: !!l.awaitingCompletion
+      Pending: !!l.awaitingCompletion, FreeQty: l.freeQuantity || 0, RawCode: l.rawCode || ''
     }))
   };
+});
+
+/** BL enregistré : correction d'une ligne (quantité, article, code) ; stock ajusté, titulaire prévenu. */
+route('POST', '/purchases/:id/lines/:lineId/correct', async ({ params, body }) => {
+  const d = await java.post('/purchasing/deliveries/' + params.id + '/lines/' + params.lineId + '/correct', {
+    quantity: body.quantity, freeQuantity: body.freeQuantity, productId: body.productId || null, code: body.code ?? null, label: body.label || null, reason: body.reason
+  });
+  return { ok: true, totalTtc: d.totalTtc };
 });
 
 /** Modifier un achat enregistré : n° de facture, notes, et complétion des lignes en attente (elles entrent alors en stock). */
@@ -255,6 +264,6 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
     lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: 0,
       lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0), vatRate: Number(l.taxRate) || 0 }))
   });
-  d = await validateOrDiscard(d, { allowMissingExpiry: true });
+  d = await validateOrDiscard(d, { allowMissingExpiry: true, storeMode: body.storeMode || null });
   return { mode: 'reception', purchaseId: d.number, created: 0 };
 });

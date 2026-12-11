@@ -12,15 +12,15 @@
       </div>
       <div class="tbSpacer"></div>
       <div class="tbIcons">
-        <button v-if="!off.online" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
-        <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
-        <div v-if="hrBell.length" class="bellWrap"><button class="tbBtn bell" title="Alertes : personnel, documents officiels" @click="bellOpen = !bellOpen"><AppIcon name="alert" /><span class="bellN">{{ hrBell.length }}</span></button>
-          <div v-if="bellOpen" class="bellMenu"><div class="bellHead">Personnel (Espace RH) et documents</div><a v-for="(b, i) in hrBell" :key="i" href="#" @click.prevent="bellOpen = false; $router.push(b.to)">{{ b.label }}</a></div></div>
-        <NotifBell />
+        <!-- ordre : session de caisse, notifications de l'application, messages / appels, tiroir-caisse -->
         <button v-if="session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
           <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
         </button>
-        <button v-if="session.has('pos')" class="tbBtn tbHideSm" title="Caisse (F2)" @click="$router.push('/pos')"><AppIcon name="pos" /></button>
+        <button v-if="!off.online" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
+        <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
+        <NotifBell />
+        <TeamPanel v-if="session.has('messages') && off.online" />
+        <CashDrawerButton v-if="session.has('pos') && session.permissions.canCash !== false" />
         <button v-if="session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
         <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
         <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
@@ -59,6 +59,7 @@
             <router-link v-else :to="'/' + n.path" class="navItem" :class="{ offDim: !off.online && !OFFLINE_OK.includes(n.module) }" active-class="active" @click="sideOpen = false">
               <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}
               <span v-if="n.path === 'orders' && pos.heldCount" class="badge">{{ pos.heldCount }}</span>
+              <span v-if="n.path === 'messages' && chat.unread" class="badge">{{ chat.unread }}</span>
             </router-link>
           </template>
         </nav>
@@ -107,7 +108,7 @@
     </aside></transition>
 
     <!-- aide et support : bulle toujours accessible (chat d'assistance, WhatsApp, mode d'emploi) -->
-    <div v-if="session.has('help') && route.path !== '/support'" class="helpFab" :class="{ open: helpOpen }">
+    <div v-if="session.has('help') && route.path !== '/support'" class="helpFab" :class="{ open: helpOpen, onPos: route.path === '/pos' }">
       <div v-if="helpOpen" class="helpPanel">
         <div class="hpHead"><b>Besoin d'aide ?</b><small>{{ supportInfo.name || 'Assistance IGS Pharma' }}{{ supportInfo.hours ? ' · ' + supportInfo.hours : '' }}</small></div>
         <button class="hpItem" @click="helpOpen = false; setAi(true)"><AppIcon name="sparkle" :size="18" /><span><b>Assistant IA</b><small>Réponse immédiate à vos questions</small></span></button>
@@ -119,6 +120,8 @@
       <button class="fabBtn" :title="helpOpen ? 'Fermer' : 'Aide et support'" @click="toggleHelp"><AppIcon :name="helpOpen ? 'x' : 'help'" :size="22" /><span v-if="supportUnread && !helpOpen" class="fabBadge">{{ supportUnread }}</span></button>
     </div>
     <div id="scrim" :class="{ show: sideOpen }" @click="sideOpen = false"></div>
+    <!-- appels audio / vidéo : sonnerie et appel en cours visibles sur toutes les pages -->
+    <CallOverlay v-if="session.has('messages')" />
 
     <nav id="mobileTabs">
       <div class="inner">
@@ -145,6 +148,10 @@ import { useScanner } from '../stores/scanner.js';
 import { useOffline } from '../stores/offline.js';
 import JournalModal from '../components/JournalModal.vue';
 import NotifBell from '../components/NotifBell.vue';
+import TeamPanel from '../components/chat/TeamPanel.vue';
+import CashDrawerButton from '../components/pos/CashDrawerButton.vue';
+import CallOverlay from '../components/chat/CallOverlay.vue';
+import { useChat } from '../stores/chat.js';
 import AssistantChat from '../components/AssistantChat.vue';
 import { assistantOpen } from '../utils/assistant.js';
 const setAi = (v) => { assistantOpen.value = v; };
@@ -152,9 +159,11 @@ import { api } from '../api.js';
 import HrNotified from '../components/hr/HrNotified.vue';
 import ForcePassword from '../components/ForcePassword.vue';
 import { assetUrl, roleLabel } from '../utils/format.js';
+import { startWorkstation } from '../utils/workstation.js';
 
 const session = useSession();
 const pos = usePos();
+const chat = useChat();
 const ui = useUi();
 const router = useRouter();
 const route = useRoute();
@@ -251,6 +260,7 @@ const navItems = computed(() => {
     if (n.sec) { pending = n; return; }
     if (!session.sees(n)) return;
     if (rhItems.value.length && ['hrspace', 'clock'].includes(n.module)) return;
+    if (n.hide) return; // page ouverte par un onglet d'une autre (ex. proformas dans Factures)
     if (n.bottom) return; // regroupé en bas du menu (assistant, aide et support, administration)
     if (pending) { out.push(pending); pending = null; }
     out.push(n);
@@ -290,9 +300,34 @@ async function refreshAll() {
   });
 }
 
+/**
+ * Ordre de la Supervision reçu par ce poste : message affiché, ou fermeture de session / verrouillage. Le panier en
+ * cours est d'abord mis en attente (rien n'est perdu), puis l'utilisateur revient à l'écran de connexion.
+ */
+async function onStationCommand(c) {
+  const by = c.by ? ' (' + c.by + ')' : '';
+  const clean = (t) => String(t || '').replace(/[<>&]/g, '');
+  if (c.action === 'MESSAGE') {
+    ui.ask({ title: 'Message de la direction' + by, icon: 'chat', message: clean(c.text), buttons: [{ label: 'Bien reçu', value: true, cls: 'primary' }] });
+    return;
+  }
+  if (pos.cart.length) { try { await api.post('/orders/hold', pos.payload({ sendKot: false, orderId: pos.sourceOrderId })); } catch (e) { /* panier gardé tel quel */ } }
+  useScanner().stop();
+  chat.stop();
+  off.endOfflineSession();
+  await session.logout();
+  pos.$reset();
+  router.push('/login');
+  ui.ask({ title: c.action === 'LOCK' ? 'Poste verrouillé à distance' : 'Session fermée à distance', icon: 'lock',
+    message: (c.action === 'LOCK' ? 'Ce poste a été verrouillé' : 'Votre session a été fermée') + ' depuis la supervision' + by + '.' + (c.text ? '<br>' + clean(c.text) : '') + '<br>Le panier en cours a été mis en attente. Reconnectez-vous pour continuer.',
+    buttons: [{ label: 'OK', value: true, cls: 'primary' }] });
+}
+let stopStation = null;
+
 async function signOut() {
   if (!(await ui.confirm('Déconnexion', 'Se déconnecter de la caisse ?', 'Se déconnecter'))) return;
   useScanner().stop();
+  chat.stop();
   off.endOfflineSession();
   await session.logout();
   pos.$reset();
@@ -305,12 +340,6 @@ const onKey = (e) => {
   if (e.key === 'F2' && session.has('pos')) { e.preventDefault(); router.push('/pos'); }
 };
 onBeforeUnmount(() => clearInterval(tickTimer));
-const hrBell = ref([]);
-const bellOpen = ref(false);
-let bellT = null;
-async function loadBell() { if (!session.has('hrspace')) return; try { hrBell.value = (await api.get('/hr/alerts')).rows; } catch (e) { hrBell.value = []; } }
-onMounted(() => { loadBell(); bellT = setInterval(loadBell, 120000); });
-onBeforeUnmount(() => clearInterval(bellT));
 /* rappel des gardes : N jours avant (réglage DutyAlertDays, 2 par défaut), masquable pour la journée */
 const dutyAlert = ref(null);
 const dutyKey = (x) => 'duty-hide-' + x.DutyID + '-' + new Date().toISOString().slice(0, 10);
@@ -348,10 +377,14 @@ onMounted(async () => {
   if (off.online && session.token !== 'offline') off.afterLogin();
   document.addEventListener('keydown', onKey);
   session.loadLists();
+  // messagerie temps réel (messages, présence, appels entrants)
+  if (off.online && session.token !== 'offline' && session.has('messages')) chat.start();
   // charge la session de caisse ouverte pour la pastille du bandeau
   if (session.has('pos') && !pos.loaded) { try { await pos.load(); } catch (e) { /* affiché par la page */ } }
 });
-onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
+// état du poste pour la Supervision (utilisateur, écran, caisse, tiroir) et ordres reçus
+onMounted(() => { stopStation = startWorkstation({ session, pos, route, off, onCommand: onStationCommand }); });
+onBeforeUnmount(() => { document.removeEventListener('keydown', onKey); if (stopStation) stopStation(); });
 </script>
 
 <style scoped>
@@ -380,6 +413,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 .aiSlide-enter-from, .aiSlide-leave-to { transform: translateX(100%); }
 
 .helpFab { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+/* caisse : la bulle d'aide passe à gauche pour ne pas couvrir le bouton Valider */
+.helpFab.onPos { right: auto; left: 10px; bottom: 8px; align-items: flex-start; }
+.helpFab.onPos .fabBtn { width: 38px; height: 38px; }
 .fabBtn { width: 54px; height: 54px; border-radius: 50%; border: none; cursor: pointer; color: #14262E; background: linear-gradient(135deg, #8EBD9D, #FAD564); box-shadow: 0 6px 18px rgba(0,0,0,.22); display: flex; align-items: center; justify-content: center; position: relative; transition: transform .18s; }
 .fabBtn:hover { transform: scale(1.06); }
 .fabBadge { position: absolute; top: -3px; right: -3px; background: #25D366; color: #fff; font-size: 11px; font-weight: 800; border-radius: 99px; padding: 2px 6px; border: 2px solid var(--card); }
@@ -413,10 +449,5 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 .offPill { background: #FAD564 !important; color: #3d2f00 !important; border-color: #FAD564 !important; }
 .offPill .dot { background: #B0573C !important; box-shadow: none !important; }
 .bell { position: relative; }
-.bellWrap { position: relative; }
-.bellMenu { position: absolute; right: 0; top: 44px; z-index: 40; width: 300px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 30px rgba(0, 0, 0, .15); padding: 6px; }
-.bellHead { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; padding: 6px 8px; }
-.bellMenu a { display: block; padding: 8px; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 13px; }
-.bellMenu a:hover { background: var(--softer); }
 .bellN { position: absolute; top: 2px; right: 2px; background: var(--danger); color: #fff; font-size: 9.5px; font-weight: 800; min-width: 16px; height: 16px; border-radius: 99px; display: flex; align-items: center; justify-content: center; }
 </style>

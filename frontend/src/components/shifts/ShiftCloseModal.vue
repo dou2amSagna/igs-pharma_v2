@@ -45,7 +45,7 @@ import DenomGrid from './DenomGrid.vue';
 import { useSession } from '../../stores/session.js';
 import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
-import { api } from '../../api.js';
+import { api, java } from '../../api.js';
 import { money, num, r2, fmtDate } from '../../utils/format.js';
 import { denomTotal, cashWords } from '../../utils/cash.js';
 
@@ -144,6 +144,11 @@ async function doClose() {
 
 /** Prévenir le propriétaire dès la clôture (WhatsApp ou SMS, numéro dans Paramètres). */
 async function notifyClose(id) {
+  // WhatsApp Business configuré : le serveur a déjà mis le rapport en file pour le titulaire, rien à ouvrir sur le poste
+  try {
+    const st = await java.get('/whatsapp/status');
+    if (st && st.automatic && st.recipients > 0 && !(st.alerts && st.alerts.CASH_SESSION_CLOSED === false)) { ui.toast('Rapport de clôture envoyé automatiquement au titulaire par WhatsApp.'); return; }
+  } catch (e) { /* pas de droit ou serveur injoignable : on garde le lien WhatsApp */ }
   const phone = String(session.settings.CloseNotifyPhone || '').replace(/[^\d]/g, '');
   if (!phone) return;
   let r;

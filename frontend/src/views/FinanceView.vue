@@ -25,6 +25,9 @@
       </div></div>
   </template>
 
+  <!-- ===== résumé financier (document du mois ou de l'année) ===== -->
+  <FinancialStatement v-if="tab === 'statement'" />
+
   <!-- ===== résultat ===== -->
   <template v-if="tab === 'result'">
     <div class="rowFlex" style="gap:8px;margin-bottom:10px;flex-wrap:wrap"><input v-model="per.from" type="date" style="width:auto"><input v-model="per.to" type="date" style="width:auto"><button class="btn primary" @click="loadResult">Calculer</button></div>
@@ -155,17 +158,19 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
+import FinancialStatement from '../components/finance/FinancialStatement.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { money, num, fmtDate, todayStr } from '../utils/format.js';
 import { exportObjects, readFirstSheet } from '../utils/excel.js';
 
-const TABS = { overview: 'Vue d\'ensemble', result: 'Résultat', treasury: 'Trésorerie', reconcile: 'Rapprochement', recurring: 'Charges récurrentes', vat: 'TVA & comptabilité', clients: 'Avoirs & dettes clients' };
+const TABS = { overview: 'Vue d\'ensemble', statement: 'Résumé financier', result: 'Résultat', treasury: 'Trésorerie', reconcile: 'Rapprochement', recurring: 'Charges récurrentes', vat: 'TVA & comptabilité', clients: 'Avoirs & dettes clients' };
 const KINDS = ['Coffre', 'Banque', 'Wave', 'Orange Money'];
 const RES_ROWS = [['salesTtc', 'Ventes TTC'], ['salesHt', 'Ventes HT (nettes des avoirs)'], ['costOfSales', 'Coût des produits vendus'], ['grossMargin', 'Marge brute'], ['marginPct', 'Taux de marge %'], ['otherRevenue', 'Autres revenus'], ['charges', 'Charges'], ['stockLosses', 'Pertes de stock'], ['result', 'Résultat estimé (HT)']];
 const session = useSession();
@@ -346,7 +351,9 @@ async function editPlan() {
   if (!f) return;
   if (await ui.run('Enregistrement...', () => api.put('/accounting/plan', { ...plan, ...f }))) ui.toast('Plan comptable enregistré.');
 }
-onMounted(loadOv);
+// lien d'une notification (ex. résumé financier du mois : /finance?tab=statement)
+const route = useRoute();
+onMounted(() => { if (TABS[route.query.tab] && route.query.tab !== 'overview') go(route.query.tab); else loadOv(); });
 </script>
 
 <style scoped>

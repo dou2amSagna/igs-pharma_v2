@@ -223,7 +223,7 @@ public class AccountingEntries {
                 from expenses e join expense_categories c on c.id = e.category_id
                 where e.status = 'RECORDED' and e.expense_date between ? and ? and coalesce(e.reference, '') not like 'PAIE %'""", rs -> {
             String acc = switch (rs.getString(5)) {
-                case "CASH_REGISTER" -> p.get("Caisse");
+                case "CASH_REGISTER", "CASH_FLOAT" -> p.get("Caisse");
                 case "BANK" -> banks.getOrDefault(rs.getObject(7, UUID.class), p.get("Banque"));
                 default -> p.get("suspense");
             };
@@ -234,7 +234,7 @@ public class AccountingEntries {
             pc.add(expenseAccount(p, rs.getString(10), rs.getString(11)), tiers, lab + (vat > 0 ? " : HT" : ""), rs.getLong(3) - vat, 0);
             pc.add(p.get("vatDeductible"), tiers, lab + " : TVA", vat, 0);
             pc.add(acc, tiers, lab, 0, rs.getLong(3));
-            pc.flush(out, "CASH_REGISTER".equals(rs.getString(5)) ? "CA" : journalOf(acc, p), p);
+            pc.flush(out, rs.getString(5).startsWith("CASH_") ? "CA" : journalOf(acc, p), p);
         }, Date.valueOf(f), Date.valueOf(t));
     }
 

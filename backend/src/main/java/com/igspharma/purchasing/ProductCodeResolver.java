@@ -1,5 +1,6 @@
 package com.igspharma.purchasing;
 
+import com.igspharma.catalog.ProductSupplierCodeService;
 import com.igspharma.catalog.domain.CatalogEnums.CodeType;
 import com.igspharma.catalog.domain.Product;
 import com.igspharma.catalog.domain.ProductBarcode;
@@ -38,12 +39,19 @@ public class ProductCodeResolver {
     private final ProductBarcodeRepository barcodes;
     private final GlobalProductCodeRepository globalCodes;
     private final JdbcTemplate jdbc;
+    private final ProductSupplierCodeService supplierCodes;
 
-    /** Code de chaque article pour un fournisseur ; absent de la map si aucun code n'est connu. */
-    public Map<UUID, String> codesFor(Collection<Product> list, CodeType type, UUID globalSupplierId) {
+    /**
+     * Code de chaque article pour un fournisseur ; absent de la map si aucun code n'est connu. Code fournisseur : celui
+     * saisi par la pharmacie dans la fiche produit, sinon celui du référentiel.
+     */
+    public Map<UUID, String> codesFor(Collection<Product> list, CodeType type, UUID supplierId, UUID globalSupplierId) {
         Map<UUID, String> out = new HashMap<>();
         if (list.isEmpty()) {
             return out;
+        }
+        if (type == CodeType.SUPPLIER) {
+            out.putAll(supplierCodes.codesFor(list.stream().map(Product::getId).toList(), supplierId));
         }
         if (type == CodeType.INTERNAL) {
             list.stream().filter(p -> p.getInternalCode() != null).forEach(p -> out.put(p.getId(), p.getInternalCode()));
@@ -74,10 +82,17 @@ public class ProductCodeResolver {
         return codes.stream().findFirst();
     }
 
-    /** Rapprochement d'une ligne de BL : code-barres / CIP de la pharmacie, codes du référentiel, code interne, désignation. */
-    public Optional<Match> match(String rawCode, String rawLabel, UUID globalSupplierId) {
+    /**
+     * Rapprochement d'une ligne de BL : code de l'article chez ce fournisseur (saisi par la pharmacie), code-barres / CIP
+     * de la pharmacie, codes du référentiel, code interne, désignation.
+     */
+    public Optional<Match> match(String rawCode, String rawLabel, UUID supplierId, UUID globalSupplierId) {
         String code = rawCode == null ? null : rawCode.trim();
         if (code != null && !code.isEmpty()) {
+            Optional<Product> bySupplier = supplierCodes.productFor(supplierId, code).flatMap(products::findById);
+            if (bySupplier.isPresent()) {
+                return Optional.of(new Match(bySupplier.get(), MatchMethod.SUPPLIER));
+            }
             Optional<ProductBarcode> own = barcodes.findByCode(code);
             if (own.isPresent()) {
                 Optional<Product> p = products.findById(own.get().getProductId());

@@ -62,6 +62,7 @@ public class FinanceController {
     private final OpeningBalanceService openings;
     private final PurchasingDocumentService documents;
     private final MediaService media;
+    private final com.igspharma.finance.FinancialStatementService statements;
 
     // ------------------------------------------------------------- dépenses
 
@@ -90,7 +91,7 @@ public class FinanceController {
     @ResponseStatus(HttpStatus.CREATED)
     public FinanceDtos.ExpenseResponse createExpense(@Valid @RequestBody FinanceDtos.ExpenseRequest req) {
         SellerContext user = SellerContext.current(null);
-        if (!user.has("finance:write") && req.paidFrom() != com.igspharma.finance.domain.FinanceEnums.PaidFrom.CASH_REGISTER) {
+        if (!user.has("finance:write") && !req.paidFrom().drawer()) {
             throw new ApiException(ErrorCode.FORBIDDEN, "Seules les petites dépenses en caisse sont autorisées à ce profil");
         }
         return treasury.createExpense(req, user);
@@ -326,6 +327,15 @@ public class FinanceController {
     public FinanceDtos.FinancialSummary summary(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                                 @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return reports.summary(from, to);
+    }
+
+    @Operation(summary = "Résumé financier du mois (month=2026-11) ou de l'année (year=2026) : CA, marges, modes de règlement, "
+            + "différés, décaissements, réceptions, trésorerie et courbes")
+    @PreAuthorize(READ)
+    @GetMapping("/statement")
+    public java.util.Map<String, Object> statement(@RequestParam(required = false) java.time.YearMonth month,
+                                                   @RequestParam(required = false) Integer year) {
+        return statements.statement(month, year == null ? null : java.time.Year.of(year));
     }
 
     @Operation(summary = "Journal comptable (ventes, achats, dépenses) en CSV ou Excel pour le cabinet comptable")

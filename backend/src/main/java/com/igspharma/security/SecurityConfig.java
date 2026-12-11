@@ -89,6 +89,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/**").permitAll()
                         // téléphone scanner relié à une caisse : protégé par le jeton secret d'appairage
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/scanner/**").permitAll()
+                        // téléphone compteur d'inventaire : jeton du QR code puis jeton du compteur (en-tête X-Counter-Token)
+                        .requestMatchers(HttpMethod.POST, "/api/v1/public/inventory-phone/**").permitAll()
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/public/inventory-phone/**").permitAll()
                         .requestMatchers("/error").permitAll()
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().denyAll())
@@ -164,7 +167,7 @@ public class SecurityConfig {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOriginPatterns(props.security().corsAllowedOrigins());
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Request-Id", "X-Device-Id"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Request-Id", "X-Device-Id", "X-Counter-Token"));
         config.setExposedHeaders(List.of("X-Request-Id", "Content-Disposition"));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
