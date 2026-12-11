@@ -336,6 +336,7 @@ public class DeliveryService {
             l.setAwaitingCompletion(true);
             lines.save(l);
         }
+        learnSupplierCodes(s, ls);
         updateOrder(d, toReceive);
         recompute(d);
         d.setStatus(DeliveryStatus.VALIDATED);
@@ -346,6 +347,24 @@ public class DeliveryService {
                 "lines", toReceive.size(), "pendingLines", pending.size(), "totalTtc", d.getTotalTtc(),
                 "priceChanges", priceChanges));
         return get(id);
+    }
+
+    /**
+     * Code article du fournisseur lu sur le BL validé (article confirmé par la pharmacie) : retenu pour reconnaître
+     * l'article par son code aux prochains BL de ce fournisseur. Seulement si l'article n'a pas encore de code chez ce
+     * fournisseur, si le code n'est donné à aucun article chez lui et si ce n'est pas un code-barres déjà connu.
+     */
+    private void learnSupplierCodes(Supplier s, List<DeliveryLine> ls) {
+        Map<UUID, String> known = supplierCodes.codesFor(ls.stream().map(DeliveryLine::getProductId).distinct().toList(), s.getId());
+        for (DeliveryLine l : ls) {
+            String code = l.getRawCode() == null ? "" : l.getRawCode().replaceAll("\\s+", "");
+            if (code.isEmpty() || code.length() > 60 || known.containsKey(l.getProductId())
+                    || supplierCodes.productFor(s.getId(), code).isPresent() || products.findByBarcode(code).isPresent()) {
+                continue;
+            }
+            supplierCodes.save(l.getProductId(), List.of(new com.igspharma.catalog.ProductSupplierCodeService.SupplierCodeInput(s.getId(), code)));
+            known.put(l.getProductId(), code);
+        }
     }
 
     private static boolean incomplete(DeliveryLine l, Map<UUID, Product> prods, LocalDate today) {

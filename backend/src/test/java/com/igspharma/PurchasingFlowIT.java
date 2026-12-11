@@ -13,6 +13,7 @@ import com.igspharma.documents.PurchasingDocumentService;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
 import com.igspharma.finance.PayablesService;
+import com.igspharma.purchasing.DeliveryImportService;
 import com.igspharma.purchasing.DeliveryService;
 import com.igspharma.purchasing.PurchaseEntryService;
 import com.igspharma.purchasing.PurchaseOrderService;
@@ -60,6 +61,7 @@ class PurchasingFlowIT extends IntegrationTest {
     @Autowired PdfService pdf;
     @Autowired PurchaseEntryService purchases;
     @Autowired PayablesService payables;
+    @Autowired DeliveryImportService deliveryImport;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private Tenant demo;
@@ -373,5 +375,90 @@ class PurchasingFlowIT extends IntegrationTest {
                 () -> suppliers.setProfileActive(published.id(), false));
         assertThat(laborex().exchangeProfileVersion()).isEqualTo(1);
         assertThat(Map.of()).isEmpty();
+    }
+
+    @Test
+    void importedDeliveryKeepsKnownProductsAndCreatesUnknownOnesInOneClick() {
+        var sup = laborex();
+        String num = String.valueOf(System.nanoTime() % 1_000_000_000L);
+        // marque en lettres (un nombre dans la désignation compterait comme un dosage)
+        String tag = num.chars().mapToObj(ch -> String.valueOf((char) ('k' + ch - '0'))).collect(java.util.stream.Collectors.joining());
+        String knownCode = "61" + String.format("%011d", Long.parseLong(num));
+        String refEan = "62" + String.format("%011d", Long.parseLong(num));
+        String supCode = "LBX-" + num;
+        String supCode2 = "LBY-" + num;
+        UUID known = product("ZQX Fictivol " + tag + " 1000 mg cp B/8", knownCode, 0, 0);
+        UUID named = product("ZQX Nomina " + tag + " 250 mg cp B/20", null, 0, 0);
+        String supCode3 = "LBZ-" + num;
+        // fiche du catalogue de référence reconnue par son code-barres
+        UUID global = UUID.randomUUID();
+        TenantContext.call(TenantContext.system(null, null), () -> {
+            jdbc.update("insert into global_products (id, designation, dosage, public_price_box) values (?, ?, '500 mg', 2500)",
+                    global, "ZQX KOLIVAX " + tag);
+            jdbc.update("insert into global_product_codes (id, global_product_id, code_type, code) values (?, ?, 'EAN', ?)",
+                    UUID.randomUUID(), global, refEan);
+            return null;
+        });
+        List<Map<String, String>> rows = List.of(
+                Map.of("Code", knownCode, "Désignation", "FICTIVOL 1000MG CPR B/8", "Qté", "2", "PU", "900"),
+                Map.of("Code", refEan, "Désignation", "ZQX KOLIVAX " + tag + " 500 GELULES", "Qté", "3", "PU", "1800"),
+                Map.of("Code", supCode, "Désignation", "ZQX CREME NOUVELLE " + tag + " 50G", "Qté", "4", "PU", "1200"),
+                // code inconnu, nom proche d'un produit connu mais autre dosage : non reconnu (et jamais « code reconnu »)
+                Map.of("Code", supCode2, "Désignation", "ZQX FICTIVOL " + tag + " 500MG CP", "Qté", "1", "PU", "700"),
+                // code pas encore connu, nom complet de la fiche : reconnu par le nom (pas « code reconnu »)
+                Map.of("Code", supCode3, "Désignation", "ZQX NOMINA " + tag + " 250MG CPR B/20", "Qté", "2", "PU", "900"));
+        var pv = asDemo(() -> deliveryImport.preview(new DeliveryImportService.PreviewRequest("csv", rows, Map.of(), null, sup.id())));
+        assertThat(pv.lines().get(0).productId()).isEqualTo(known);
+        assertThat(pv.lines().get(0).score()).isEqualTo(1);
+        assertThat(pv.lines().get(4).productId()).isEqualTo(named);
+        assertThat(pv.lines().get(4).score()).isLessThan(1);
+        assertThat(pv.lines().subList(1, 4)).allSatisfy(l -> assertThat(l.productId()).isNull());
+        var amoxi = pv.lines().get(1);
+        assertThat(amoxi.refId()).isEqualTo(global);
+        assertThat(amoxi.refName()).isEqualTo("ZQX KOLIVAX " + tag + " 500 mg");
+        assertThat(amoxi.refPrice()).isEqualTo(2500);
+        assertThat(pv.lines().get(2).refId()).isNull();
+
+        // un clic : les fiches manquantes (la même ligne deux fois = une seule fiche)
+        var created = asDemo(() -> deliveryImport.createProducts(new DeliveryImportService.CreateProductsRequest(sup.id(), List.of(
+                new DeliveryImportService.NewProduct(refEan, amoxi.refName(), 1800L, null, amoxi.refId()),
+                new DeliveryImportService.NewProduct(supCode, "ZQX CREME NOUVELLE " + tag + " 50G", 1200L, 1680L, null),
+                new DeliveryImportService.NewProduct(supCode, "ZQX CREME NOUVELLE " + tag + " 50G", 1200L, 1680L, null),
+                new DeliveryImportService.NewProduct(supCode2, "ZQX FICTIVOL " + tag + " 500MG CP", 700L, 980L, null)))));
+        assertThat(created).hasSize(4).allSatisfy(c -> assertThat(c.created()).isTrue());
+        assertThat(created.get(1).productId()).isEqualTo(created.get(2).productId());
+        assertThat(created.get(3).productId()).isNotEqualTo(known);
+        var a = asDemo(() -> catalog.get(created.get(0).productId()));
+        assertThat(a.globalProductId()).isEqualTo(global);
+        assertThat(a.salePriceBox()).isEqualTo(2500);
+        assertThat(a.purchasePriceBox()).isEqualTo(1800);
+        assertThat(a.dosage()).isEqualTo("500 mg");
+        assertThat(a.barcodes()).anySatisfy(b -> assertThat(b.code()).isEqualTo(refEan));
+        var c = asDemo(() -> catalog.get(created.get(1).productId()));
+        assertThat(c.salePriceBox()).isEqualTo(1680);
+        assertThat(c.globalProductId()).isNull();
+
+        // BL validé : le code du grossiste lu sur la ligne reconnue par le nom est retenu
+        var d = asDemo(() -> deliveries.create(new PurchasingDtos.DeliveryRequest(sup.id(), null, "BL-IMP-" + num, null, null,
+                List.of(new PurchasingDtos.DeliveryLineRequest(named, supCode3, "ZQX NOMINA " + tag + " 250MG CPR B/20", 2, 0,
+                        "N1", LocalDate.now().plusYears(1), 900L, null, false, null, false)))));
+        asDemo(() -> deliveries.validate(d.id(), null));
+        assertThat(asDemo(() -> jdbc.queryForList("select code from product_supplier_codes where product_id = ? and supplier_id = ?",
+                String.class, named, sup.id()))).containsExactly(supCode3);
+
+        // prochain BL du même fournisseur : tout est reconnu par le code (code-barres ou code du grossiste)
+        var again = asDemo(() -> deliveryImport.preview(new DeliveryImportService.PreviewRequest("csv", rows, Map.of(), null, sup.id())));
+        assertThat(again.lines()).extracting(DeliveryImportService.Line::productId)
+                .containsExactly(known, created.get(0).productId(), created.get(1).productId(), created.get(3).productId(), named);
+        assertThat(again.lines()).allSatisfy(l -> assertThat(l.score()).isEqualTo(1));
+        assertThat(asDemo(() -> deliveryImport.match(List.of(new DeliveryImportService.MatchLine(supCode, "x", 1.0)), sup.id())))
+                .singleElement().satisfies(l -> assertThat(l.productId()).isEqualTo(created.get(1).productId()));
+        // deuxième clic : pas de doublon
+        var twice = asDemo(() -> deliveryImport.createProducts(new DeliveryImportService.CreateProductsRequest(sup.id(), List.of(
+                new DeliveryImportService.NewProduct(supCode, "autre nom", 1200L, 1680L, null)))));
+        assertThat(twice).singleElement().satisfies(t -> {
+            assertThat(t.created()).isFalse();
+            assertThat(t.productId()).isEqualTo(created.get(1).productId());
+        });
     }
 }

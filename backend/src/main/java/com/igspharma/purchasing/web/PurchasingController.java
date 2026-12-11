@@ -186,10 +186,19 @@ public class PurchasingController {
         return deliveryImport.preview(req);
     }
 
-    @Operation(summary = "Rapprocher des libellés ou des codes du catalogue (suggestions)")
+    @Operation(summary = "Rapprocher des libellés ou des codes du catalogue (suggestions) ; fournisseur indiqué : ses codes article sont reconnus")
     @PostMapping("/deliveries/import/match")
-    public List<com.igspharma.purchasing.DeliveryImportService.Line> importMatch(@RequestBody List<com.igspharma.purchasing.DeliveryImportService.MatchLine> lines) {
-        return deliveryImport.match(lines);
+    public List<com.igspharma.purchasing.DeliveryImportService.Line> importMatch(@RequestParam(required = false) UUID supplierId,
+                                                                                 @RequestBody List<com.igspharma.purchasing.DeliveryImportService.MatchLine> lines) {
+        return deliveryImport.match(lines, supplierId);
+    }
+
+    @Operation(summary = "Créer en une fois les fiches des produits d'un BL absents du catalogue (référentiel repris par le code, pas de doublon)")
+    @PreAuthorize("hasAuthority('PERM_purchase:manage') and hasAuthority('PERM_catalog:write')")
+    @PostMapping("/deliveries/import/products")
+    public List<com.igspharma.purchasing.DeliveryImportService.CreatedProduct> importProducts(
+            @Valid @RequestBody com.igspharma.purchasing.DeliveryImportService.CreateProductsRequest req) {
+        return deliveryImport.createProducts(req);
     }
 
     @GetMapping("/deliveries")

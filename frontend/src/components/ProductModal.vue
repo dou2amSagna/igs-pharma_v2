@@ -13,9 +13,10 @@
         <div class="field" style="margin-top:8px"><input v-model="f.ImageURL" type="text" placeholder="ou coller l'URL d'une image" @change="pending = null"></div>
       </div>
     </div>
+    <p v-if="fromPurchase" class="fHint mb14">Fiche créée depuis le bon de livraison : le stock entrera avec le BL (lot, péremption et quantité de la ligne).</p>
     <div v-if="!p.ProductID" class="refSearch"><label>Chercher dans le catalogue de référence (la fiche se remplit)</label>
-      <input v-model="refQ" type="search" placeholder="Nom, code ou code-barres… ex. amoxicilline" @input="searchRef">
-      <div v-if="refRows.length" class="refList"><button v-for="r in refRows" :key="r.Code" type="button" @click="useRef(r)"><b>{{ r.Name }} {{ r.Dosage }}</b> <span>{{ r.Form }} · {{ r.Category }}{{ r.List ? ' · liste ' + r.List : '' }}{{ r.Price ? ' · ' + money(r.Price, session.settings) : '' }}</span></button></div></div>
+      <input ref="refEl" v-model="refQ" type="search" placeholder="Nom, code ou code-barres… ex. amoxicilline" @input="searchRef" @focus="searchRef" @blur="hideRefSoon">
+      <div v-if="refRows.length" class="refList"><button v-for="r in refRows" :key="r.Code" type="button" @mousedown.prevent @click="useRef(r)"><b>{{ r.Name }} {{ r.Dosage }}</b> <span>{{ r.Form }} · {{ r.Category }}{{ r.List ? ' · liste ' + r.List : '' }}{{ r.Price ? ' · ' + money(r.Price, session.settings) : '' }}</span></button></div></div>
     <div class="fGrid">
       <div class="field"><label>Nom du produit *</label><input v-model="f.ProductName" type="text"></div>
       <div class="field"><label>Catégorie</label><ComboBox v-model="f.Category" :options="catOptions" /></div>
@@ -38,17 +39,17 @@
       <div class="field"><label>Prix d'achat</label><input v-model.number="f.PurchasePrice" type="number" step="any" min="0"></div>
       <div class="field"><label>Taux de taxe %</label><ComboBox v-model="f.TaxRate" :options="session.listOpts('Tax Rate')" :placeholder="'Par défaut : ' + (session.settings.DefaultTaxRate || 0) + ' %'" /></div>
       <div class="field"><label>Suivi du stock ?</label><select v-model="f.StockTracking"><option value="YES">OUI</option><option value="NO">NON</option></select></div>
-      <div class="field"><label>{{ p.ProductID ? 'Stock actuel (via ajustement)' : 'Stock initial' }}</label>
+      <div v-if="!fromPurchase" class="field"><label>{{ p.ProductID ? 'Stock actuel (via ajustement)' : 'Stock initial' }}</label>
         <input v-if="!p.ProductID" v-model.number="f.OpeningStock" type="number" step="any">
         <input v-else :value="p.CurrentStock" type="number" readonly></div>
       <div class="field"><label>Seuil minimum (« Stock bas »)</label><input v-model.number="f.ReorderLevel" type="number" step="any"></div>
       <div class="field"><label>Stock maximum (« Surstock »)</label><input v-model.number="f.MaxStock" type="number" step="any" min="0" placeholder="facultatif"></div>
       <div class="field"><label>Unité d'achat</label><input v-model="f.PurchaseUnit" type="text" placeholder="Carton / Boîte"></div>
       <div class="field"><label>Facteur de conversion</label><input v-model.number="f.ConversionFactor" type="number" step="any" min="0"></div>
-      <template v-if="!p.ProductID">
+      <template v-if="!p.ProductID && !fromPurchase">
         <div class="field"><label>Péremption du stock initial</label><input v-model="f.ExpiryDate" type="date"></div>
       </template>
-      <div v-else class="field"><label>Prochaine péremption vendue (FEFO)</label><input :value="p.ExpiryDate || '-'" type="text" readonly></div>
+      <div v-else-if="p.ProductID" class="field"><label>Prochaine péremption vendue (FEFO)</label><input :value="p.ExpiryDate || '-'" type="text" readonly></div>
       <div class="field"><label>Liste (ordonnancier)</label><select v-model="f.DrugList"><option value="">Aucune</option><option value="I">Liste I</option><option value="II">Liste II</option><option value="Stupéfiant">Stupéfiant</option></select></div>
       <!-- vente au détail : la boîte se déconditionne automatiquement à la caisse -->
       <div class="field"><label>Vendu au détail ?</label><select v-model="retail"><option :value="false">NON (boîte entière seulement)</option><option :value="true">OUI (boîte ou détail)</option></select></div>
@@ -85,12 +86,16 @@ import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { assetUrl, fileToBase64, money } from '../utils/format.js';
 
-const props = defineProps({ product: { type: Object, default: null } });
+// prefill : nouvelle fiche ouverte depuis un BL (Achats) { ProductName, Barcode, PurchasePrice, SellingPrice, supplierId,
+// supplierCode, refQuery } ; le catalogue de référence est cherché tout de suite, pas de stock initial (il vient du BL).
+const props = defineProps({ product: { type: Object, default: null }, prefill: { type: Object, default: null } });
 const emit = defineEmits(['close', 'saved']);
 const session = useSession();
 const pos = usePos();
 const ui = useUi();
-const p = props.product || {};
+const pre = (!props.product && props.prefill) || null;
+const fromPurchase = !!pre;
+const p = props.product || (pre ? { ProductName: pre.ProductName || '', Barcode: pre.Barcode || '', PurchasePrice: pre.PurchasePrice ?? '', SellingPrice: pre.SellingPrice ?? '' } : {});
 const busy = ref(false);
 const fileEl = ref(null);
 const pending = ref(null);
@@ -114,12 +119,18 @@ async function loadSupCodes(globalProductId = '') {
     const rows = (await api.get('/products/supplier-codes', { productId: p.ProductID || '', globalProductId })).rows;
     const typed = Object.fromEntries(supCodes.value.map((s) => [s.SupplierID, s.Code]));
     supCodes.value = rows.map((s) => ({ ...s, Code: typed[s.SupplierID] !== undefined ? typed[s.SupplierID] : s.Code }));
+    // code de l'article sur le BL : retenu pour ce fournisseur (prochains BL reconnus)
+    const own = pre && pre.supplierId && pre.supplierCode ? supCodes.value.find((s) => s.SupplierID === pre.supplierId) : null;
+    if (own && !String(own.Code || '').trim()) own.Code = pre.supplierCode;
     supLoaded = true;
   } catch (e) { supCodes.value = []; }
 }
 /* catalogue de référence commun (console) : remplit la fiche */
-const refQ = ref(''), refRows = ref([]);
+const refQ = ref(pre ? String(pre.refQuery ?? pre.ProductName ?? '') : ''), refRows = ref([]);
+const refEl = ref(null);
 let refT = null;
+// liste fermée en quittant le champ (le délai laisse passer le clic sur une fiche)
+function hideRefSoon() { setTimeout(() => { clearTimeout(refT); refRows.value = []; }, 200); }
 function searchRef() { clearTimeout(refT); refT = setTimeout(async () => { if (refQ.value.trim().length < 2) { refRows.value = []; return; } try { refRows.value = (await api.get('/refcatalog', { q: refQ.value })).rows; } catch (e) { refRows.value = []; } }, 250); }
 function useRef(r) {
   Object.assign(f, { ProductName: r.Dosage && !r.Name.includes(r.Dosage) ? `${r.Name} ${r.Dosage}` : r.Name, ProductCode: f.ProductCode || r.Code, Barcode: f.Barcode || r.Barcode, Category: r.Category || f.Category, Unit: r.Form || f.Unit, DCI: r.Dci || f.DCI, DrugList: r.List || f.DrugList, TaxRate: r.Tva !== null && r.Tva !== undefined ? String(r.Tva) : f.TaxRate });
@@ -146,7 +157,7 @@ const packText = computed(() => {
   return t;
 });
 const zones = ref([]);
-onMounted(async () => { loadSupCodes(); try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
+onMounted(async () => { loadSupCodes(); if (pre && refQ.value.trim() && refEl.value) refEl.value.focus(); try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
 const preview = computed(() => (pending.value ? pending.value.dataUrl : assetUrl(f.ImageURL)));
 
 async function pickFile(e) {
@@ -180,7 +191,7 @@ async function save() {
     }
     pos.invalidate();
     if (r.warning) ui.toast(r.warning, true);
-    else ui.toast(`Produit ${r.id} ${r.mode === 'created' ? 'créé' : 'modifié'}.`);
+    else ui.toast(`Produit « ${(r.product && r.product.ProductName) || f.ProductName.trim()} » ${r.mode === 'created' ? 'créé' : 'modifié'}.`);
     emit('saved', r);
   });
   busy.value = false;

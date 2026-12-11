@@ -22,6 +22,21 @@ class DeliveryImportParsingTest {
     }
 
     @Test
+    void productTakenByNameOnlyWhenAllItsWordsAreOnTheLine() {
+        assertThat(covers("DOLIPRANE 1000MG CPR B/8", "Doliprane 1000 mg cp B/8")).isTrue();
+        assertThat(covers("AMOXI 500MG GELULES B/12", "Amoxicilline 500 mg gél B/12")).isTrue();
+        assertThat(covers("SERUM PHYSIO 5ML B20", "Sérum physiologique 5 ml B/20 0,9 %")).isTrue();
+        // autre produit au nom proche : reste une suggestion
+        assertThat(covers("SIROP TOUX ADULTE 125ML", "Sirop toux enfant 125 ml 2 %")).isFalse();
+        // autre conditionnement (B/16 au lieu de B/8) ou conditionnement absent du BL
+        assertThat(covers("DOLIPRANE 1000MG CPR B/8", "Doliprane 1000 mg cp B/16")).isFalse();
+    }
+
+    private static boolean covers(String line, String product) {
+        return DeliveryImportService.covers(DeliveryImportService.tokens(line), DeliveryImportService.tokens(product));
+    }
+
+    @Test
     void pdfTextWithShiftedColumnsAndTotals() {
         String text = """
                 LABOREX SENEGAL - Avenue Faidherbe Dakar
