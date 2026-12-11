@@ -1,5 +1,6 @@
 // Impression des reçus (80 mm / 100 mm / A4), tickets de dispensation, résumés de caisse et rapports.
-import { num, money, fmtDate, statusLabel, lineGross, lineDiscount } from './format.js';
+import { num, money, fmtDate, statusLabel } from './format.js';
+import { saleDocHtml, invoiceHtml, quoteDoc } from './invoiceDoc.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -38,49 +39,10 @@ export function receiptCss(size) {
 
 const absUrl = (u) => (u && u.startsWith('/') ? location.origin + u : u);
 
-export function printReceipt(bill, items, s, sizeOverride) {
+/** Reçu (80 / 100 mm) ou facture A4 au format du modèle IGS, avec tampon PAYÉ / REMBOURSÉ / ANNULÉ (utils/invoiceDoc.js). */
+export function printReceipt(bill, items, s, sizeOverride, payments) {
   const size = sizeOverride || s.ReceiptPaperSize || '3 inch';
-  const m = (v) => money(v, s);
-  const showTax = String(s.ShowTaxBreakup).toUpperCase() === 'YES';
-  const logo = s.LogoImageURL ? absUrl(s.LogoImageURL) : '';
-  const prov = bill.Provisional ? '<div style="text-align:center;font-weight:bold;border:1px dashed #000;padding:3px;margin:4px 0">Ticket provisoire (hors ligne)<br><span style="font-weight:normal;font-size:10px">Numéro définitif attribué au retour du réseau</span></div>' : '';
-  const tp = num(bill.InsurerShare) ? `Tiers payant : ${esc(bill.InsurerName)} · matricule ${esc(bill.MemberNo)}${bill.CoverageRef ? ' · bon n° ' + esc(bill.CoverageRef) : ''}` : '';
-  const rx = bill.RxVerified === 'YES' ? `Ordonnance vérifiée${bill.PrescriptionRef ? ' n° ' + esc(bill.PrescriptionRef) : ''}${bill.PrescriberName ? ' - Dr ' + esc(bill.PrescriberName) : ''}` : '';
-  let html;
-  if (size === 'A4') {
-    const rows = (items || []).map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.ProductName)}${it.ExpiryDate ? `<br><small style="color:#777">Exp. ${esc(fmtDate(it.ExpiryDate))}</small>` : ''}</td><td class="num">${it.Qty}</td><td class="num">${m(it.Price)}</td>${showTax ? `<td class="num">${num(it.TaxRate)}%</td>` : ''}<td class="num">${m(lineGross(it))}${lineDiscount(it) ? `<br><small style="color:#777">remise -${m(lineDiscount(it))}</small>` : ''}</td></tr>`).join('');
-    html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(bill.BillNo)}</title><style>${receiptCss('A4')}</style></head><body><div class="wrap">` +
-      `<div class="head"><div class="biz">${logo ? `<img src="${esc(logo)}"><br>` : ''}<h1>${esc(s.BusinessName)}</h1><p>${esc(s.Address)}<br>${esc(s.Phone)}${s.Email ? ' | ' + esc(s.Email) : ''}</p></div>` +
-      `<div class="meta"><b>FACTURE ${esc(bill.BillNo)}</b><br>${esc(fmtDate(bill.DateTime))}<br>Caissier : ${esc(bill.Cashier)}${bill.TableNumber ? '<br>Comptoir : ' + esc(bill.TableNumber) : ''}<br>${esc(bill.OrderType || '')}</div></div>` +
-      prov + `<p><b>Client :</b> ${esc(bill.CustomerName || 'Client de passage')}${bill.Mobile ? ' | ' + esc(bill.Mobile) : ''}</p>${rx ? `<p>${rx}</p>` : ''}${tp ? `<p>${tp}</p>` : ''}` +
-      `<table><thead><tr><th>#</th><th>Article</th><th class="num">Qté</th><th class="num">P.U.</th>${showTax ? '<th class="num">Taxe</th>' : ''}<th class="num">Montant</th></tr></thead><tbody>${rows}</tbody></table>` +
-      `<table style="width:46%;margin-left:auto"><tr class="tot"><td>Sous-total</td><td class="num">${m(bill.Subtotal)}</td></tr>` +
-      (num(bill.DiscountAmount) ? `<tr class="tot"><td>Remise</td><td class="num">-${m(bill.DiscountAmount)}</td></tr>` : '') +
-      (showTax && num(bill.TaxAmount) ? `<tr class="tot"><td>${esc(s.TaxName || 'Taxe')}</td><td class="num">${m(bill.TaxAmount)}</td></tr>` : '') +
-      (num(bill.ServiceCharge) ? `<tr class="tot"><td>Frais de livraison</td><td class="num">${m(bill.ServiceCharge)}</td></tr>` : '') +
-      `<tr class="grand"><td>TOTAL</td><td class="num">${m(bill.GrandTotal)}</td></tr>` +
-      (num(bill.InsurerShare) ? `<tr class="tot"><td>Part ${esc(bill.InsurerName)} (${num(bill.CoverageRate)} %)</td><td class="num">-${m(bill.InsurerShare)}</td></tr><tr class="grand"><td>PART PATIENT</td><td class="num">${m(bill.PatientShare)}</td></tr>` : '') +
-      `<tr class="tot"><td>Payé (${esc(bill.PaymentMode)})</td><td class="num">${m(bill.PaidAmount)}</td></tr>` +
-      (num(bill.ChangeDue) ? `<tr class="tot"><td>Monnaie rendue</td><td class="num">${m(bill.ChangeDue)}</td></tr>` : '') + '</table>' +
-      stampBlock(s) + `<div class="foot">${esc(s.ReceiptFooterText)}<br>${esc(s.Website)}${s.TaxID ? '<br>NINEA ' + esc(s.TaxID) : ''}${s.RCCM ? ' · RCCM ' + esc(s.RCCM) : ''}</div></div></body></html>`;
-  } else {
-    const rows = (items || []).map((it) => `<tr><td>${esc(it.ProductName)}<br><span style="font-size:9.5px">${it.Qty} x ${m(it.Price)}${showTax && num(it.TaxRate) ? ' | T' + num(it.TaxRate) + '%' : ''}${lineDiscount(it) ? ' | remise -' + m(lineDiscount(it)) : ''}</span></td><td class="num">${m(lineGross(it))}</td></tr>`).join('');
-    html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(bill.BillNo)}</title><style>${receiptCss(size)}</style></head><body>` +
-      `<div class="c biz">${logo ? `<img class="logo" src="${esc(logo)}"><br>` : ''}<h1>${esc(s.BusinessName)}</h1><p>${esc(s.Address)}</p><p>${esc(s.Phone)}</p></div><hr>` + prov +
-      `<p style="margin:2px 0">Reçu : <b>${esc(bill.BillNo)}</b><br>${esc(fmtDate(bill.DateTime))}<br>Caissier : ${esc(bill.Cashier)}${bill.TableNumber ? ' | Comptoir : ' + esc(bill.TableNumber) : ''}` +
-      `${bill.CustomerName && bill.CustomerName !== 'Client de passage' ? '<br>Client : ' + esc(bill.CustomerName) : ''}${rx ? '<br>' + rx : ''}${tp ? '<br>' + tp : ''}</p><hr>` +
-      `<table><thead><tr><th>Article</th><th class="num">Montant</th></tr></thead><tbody>${rows}</tbody></table><hr>` +
-      `<table><tr><td>Sous-total</td><td class="num">${m(bill.Subtotal)}</td></tr>` +
-      (num(bill.DiscountAmount) ? `<tr><td>Remise</td><td class="num">-${m(bill.DiscountAmount)}</td></tr>` : '') +
-      (showTax && num(bill.TaxAmount) ? `<tr><td>${esc(s.TaxName || 'Taxe')}</td><td class="num">${m(bill.TaxAmount)}</td></tr>` : '') +
-      (num(bill.ServiceCharge) ? `<tr><td>Livraison</td><td class="num">${m(bill.ServiceCharge)}</td></tr>` : '') +
-      `<tr class="grand"><td>TOTAL</td><td class="num">${m(bill.GrandTotal)}</td></tr>` +
-      (num(bill.InsurerShare) ? `<tr><td>Part assureur ${num(bill.CoverageRate)} %</td><td class="num">-${m(bill.InsurerShare)}</td></tr><tr class="grand"><td>PART PATIENT</td><td class="num">${m(bill.PatientShare)}</td></tr>` : '') +
-      `<tr><td>Payé (${esc(bill.PaymentMode)})</td><td class="num">${m(bill.PaidAmount)}</td></tr>` +
-      (num(bill.ChangeDue) ? `<tr><td>Monnaie</td><td class="num">${m(bill.ChangeDue)}</td></tr>` : '') + '</table><hr>' +
-      `<div class="c foot">${esc(s.ReceiptFooterText)}<br>${esc(s.Website)}</div></body></html>`;
-  }
-  printHtml(html);
+  printHtml(saleDocHtml(size === 'A4' ? 'invoice' : 'receipt', bill, items, s, { size, payments }));
 }
 
 export function printTicket(ticket, s) {
@@ -139,19 +101,7 @@ const head = (s, title, right) => `<div class="hd"><div><b style="font-size:15px
 
 /** Facture proforma (devis) A4 : aucun stock ne bouge, valable jusqu'à la date indiquée. */
 export function printQuote(q, s) {
-  const m = (v) => money(v, s);
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(q.QuoteID)}</title><style>${A4CSS}</style></head><body>` +
-    head(s, 'FACTURE PROFORMA', `<p><b>N° ${esc(q.QuoteID)}</b></p><p>du ${esc(fmtDate(q.DateTime))}</p><p>valable jusqu'au ${esc(fmtDate(q.ValidUntil))}</p>`) +
-    `<p><b>Client :</b> ${esc(q.CustomerName || 'Client de passage')}${q.Mobile ? ' | ' + esc(q.Mobile) : ''}</p>` +
-    '<table><thead><tr><th>#</th><th>Désignation</th><th class="num">Qté</th><th class="num">P.U.</th><th class="num">Remise</th><th class="num">Montant</th></tr></thead><tbody>' +
-    (q.items || []).map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.name)}${it.unit && it.unit !== 'box' ? ' (au détail)' : ''}</td><td class="num">${num(it.qty)}</td><td class="num">${m(it.price)}</td><td class="num">${num(it.itemDiscount) ? m(it.itemDiscount) : ''}</td><td class="num">${m(it.lineTotal)}</td></tr>`).join('') +
-    `</tbody></table><table style="width:45%;margin-left:55%"><tr class="tot"><td>Sous-total</td><td class="num">${m(q.Subtotal)}</td></tr>` +
-    (num(q.DiscountAmount) ? `<tr><td>Remise</td><td class="num">-${m(q.DiscountAmount)}</td></tr>` : '') +
-    (num(q.TaxAmount) ? `<tr><td>${esc(s.TaxName || 'Taxe')}</td><td class="num">${m(q.TaxAmount)}</td></tr>` : '') +
-    `<tr class="grand"><td>TOTAL</td><td class="num">${m(q.GrandTotal)}</td></tr>` +
-    (num(q.InsurerShare) ? `<tr><td>Part ${esc(q.InsurerName)} (${num(q.CoverageRate)} %)</td><td class="num">-${m(q.InsurerShare)}</td></tr><tr class="grand"><td>PART PATIENT</td><td class="num">${m(q.PatientShare)}</td></tr>` : '') +
-    '</table>' + stampBlock(s) + '<p class="note">Document sans valeur de facture : les prix sont garantis jusqu\'à la date de validité, sous réserve de disponibilité.</p></body></html>';
-  printHtml(html);
+  printHtml(invoiceHtml(quoteDoc(q), s));
 }
 
 /** Reçu d'acompte (commande client) : l'argent reste au nom du client. */

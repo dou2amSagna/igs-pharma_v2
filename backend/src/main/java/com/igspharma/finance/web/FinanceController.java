@@ -91,7 +91,7 @@ public class FinanceController {
     @ResponseStatus(HttpStatus.CREATED)
     public FinanceDtos.ExpenseResponse createExpense(@Valid @RequestBody FinanceDtos.ExpenseRequest req) {
         SellerContext user = SellerContext.current(null);
-        if (!user.has("finance:write") && req.paidFrom() != com.igspharma.finance.domain.FinanceEnums.PaidFrom.CASH_REGISTER) {
+        if (!user.has("finance:write") && !req.paidFrom().drawer()) {
             throw new ApiException(ErrorCode.FORBIDDEN, "Seules les petites dépenses en caisse sont autorisées à ce profil");
         }
         return treasury.createExpense(req, user);

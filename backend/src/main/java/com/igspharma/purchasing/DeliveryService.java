@@ -677,7 +677,7 @@ public class DeliveryService {
         audit.record("DELIVERY_LINE_CORRECTED", "Delivery", d.getId(), details);
         String by = TenantContext.actorName();
         ownerAlerts.alert("DELIVERY_CORRECTED", "BL corrigé · " + d.getNumber() + (d.getSupplierReference() == null ? "" : " (" + d.getSupplierReference() + ")"),
-                by + " · " + pNew.getName() + " · " + what + " · motif : " + req.reason().trim(), "/procurement?tab=purchases",
+                by + " · " + pNew.getName() + " · " + what + " · motif : " + req.reason().trim(), "/purchasing?tab=purchases",
                 "📦 " + ownerAlerts.pharmacyName() + "\nBL " + d.getNumber() + " (" + s.getName() + ") corrigé par " + by
                         + "\n" + pNew.getName() + " : " + what + "\nMotif : " + req.reason().trim(),
                 TenantContext.actorId(), "Delivery", d.getId().toString());

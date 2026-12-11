@@ -14,7 +14,11 @@
       <button class="btn secondary" @click="whatsapp"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
       <button class="btn secondary" @click="email"><AppIcon name="mail" :size="15" />E-mail</button>
     </div>
-    <p class="fHint" style="text-align:center;margin-top:8px">{{ kind === 'invoice' ? 'Facture' : 'Reçu' }} envoyé en PDF joint par WhatsApp ou e-mail.</p>
+    <div class="docPrevH">
+      <span class="fHint" style="margin:0">{{ kind === 'invoice' ? 'Facture' : 'Reçu' }} envoyé en PDF joint par WhatsApp ou e-mail.<template v-if="stamp"> Tampon <b :class="'st-' + stamp.cls">{{ stamp.text }}</b>.</template></span>
+      <button type="button" class="btn ghost sm" @click="togglePreview"><AppIcon :name="preview ? 'eyeoff' : 'eye'" :size="14" />{{ preview ? 'Masquer l’aperçu' : 'Aperçu' }}</button>
+    </div>
+    <DocPreview v-if="preview" :html="html" :width="kind === 'invoice' ? 820 : 360" :max-height="kind === 'invoice' ? '60vh' : '52vh'" :title="'Aperçu : ' + label" />
   </div>
 </template>
 
@@ -24,10 +28,12 @@ import AppIcon from './AppIcon.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
-import { printReceipt } from '../utils/print.js';
+import DocPreview from './DocPreview.vue';
+import { printHtml } from '../utils/print.js';
+import { saleDocHtml, billStamp } from '../utils/invoiceDoc.js';
 import { shareWhatsApp, emailBill, downloadBillPdf } from '../utils/share.js';
 
-const props = defineProps({ bill: { type: Object, required: true }, items: { type: Array, required: true } });
+const props = defineProps({ bill: { type: Object, required: true }, items: { type: Array, required: true }, payments: { type: Array, default: () => [] } });
 const session = useSession();
 const pos = usePos();
 const ui = useUi();
@@ -37,7 +43,13 @@ const kind = ref(s.value.ReceiptPaperSize === 'A4' ? 'invoice' : 'receipt');
 const label = computed(() => (kind.value === 'invoice' ? 'la facture' : 'le reçu'));
 const customer = computed(() => pos.customers.find((c) => c.CustomerID === props.bill.CustomerID) || {});
 
-function print() { printReceipt(props.bill, props.items, s.value, kind.value === 'invoice' ? 'A4' : receiptSize.value); }
+// aperçu affiché par défaut (préférence du poste) ; le même HTML part à l'imprimante
+const preview = ref(localStorage.getItem('igs-doc-preview') !== 'off');
+function togglePreview() { preview.value = !preview.value; try { localStorage.setItem('igs-doc-preview', preview.value ? 'on' : 'off'); } catch (e) { /* stockage indisponible */ } }
+const html = computed(() => saleDocHtml(kind.value, props.bill, props.items, s.value, { size: receiptSize.value, payments: props.payments }));
+const stamp = computed(() => billStamp(props.bill));
+
+function print() { printHtml(html.value); }
 
 async function pdf() {
   const name = await ui.run('Création du PDF...', () => downloadBillPdf(props.bill, props.items, s.value, kind.value));
@@ -73,4 +85,8 @@ async function email() {
 .docSwitch button.on { border-color: var(--brand); background: var(--soft); color: var(--price); box-shadow: inset 0 -3px 0 var(--brand); }
 .docActs { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .docActs .btn { min-height: 44px; }
+.docPrevH { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 8px; }
+.st-paid { color: #1E7A46; }
+.st-refund { color: #1f5fa8; }
+.st-void { color: var(--danger); }
 </style>
