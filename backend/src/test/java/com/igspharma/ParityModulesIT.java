@@ -393,6 +393,58 @@ class ParityModulesIT extends IntegrationTest {
     }
 
     @Test
+    void inventoryPhoneCountsExpiryAndStaysConnectedUntilValidation() throws Exception {
+        String name = "Parité péremption " + UUID.randomUUID().toString().substring(0, 6);
+        UUID pid = product(name, 3);
+        Res inv = call("POST", "/api/v1/inventories", "titulaire", Map.of("name", name, "location", "SALES_FLOOR", "scope", "PARTIAL"));
+        String invId = inv.body().path("id").asText();
+        assertThat(inv.body().path("defaultExpiry").asText()).as("péremption proposée par défaut").isNotBlank();
+        assertThat(call("PUT", "/api/v1/inventories/" + invId + "/default-expiry", "titulaire",
+                Map.of("defaultExpiry", "2028-12-31")).body().path("defaultExpiry").asText()).isEqualTo("2028-12-31");
+        assertThat(call("PUT", "/api/v1/inventories/" + invId + "/default-expiry", "caissier",
+                Map.of("defaultExpiry", "2028-12-31")).status()).isEqualTo(403);
+        assertThat(call("POST", "/api/v1/inventories/" + invId + "/start", "titulaire", null)).matches(Res::ok, "réponse 2xx").isNotNull();
+        String qrToken = call("POST", "/api/v1/inventories/" + invId + "/phone-session", "titulaire", null).body().path("token").asText();
+        String t1 = phone("POST", "/join", null, Map.of("token", qrToken, "name", "Compteur péremption")).body().path("counterToken").asText();
+        assertThat(phone("GET", "/state", t1, null).body().at("/inventory/DefaultExpiry").asText()).isEqualTo("2028-12-31");
+        String itemId = null;
+        for (JsonNode it : phone("GET", "/catalog", t1, null).body().path("items")) {
+            if (it.path("itemId").asText().startsWith(pid.toString())) {
+                itemId = it.path("itemId").asText();
+            }
+        }
+        assertThat(itemId).isNotNull();
+
+        // péremption lue sur la boîte : mois seul (fin du mois) ou date complète ; une saisie illisible est refusée
+        assertThat(phone("POST", "/entries", t1, Map.of("itemId", itemId, "qty", 1, "clientKey", "e1", "expiryDate", "2027-05")).ok()).isTrue();
+        assertThat(phone("POST", "/entries", t1, Map.of("itemId", itemId, "qty", 1, "clientKey", "e2", "expiryDate", "31/05/2027")).status()).isEqualTo(400);
+        JsonNode mine = phone("GET", "/state", t1, null).body().path("mine");
+        assertThat(mine.size()).isEqualTo(1);
+        assertThat(mine.at("/0/ExpiryDate").asText()).isEqualTo("2027-05-31");
+        String entryId = mine.at("/0/EntryID").asText();
+
+        // comptage terminé : il corrige encore (quantité et péremption), reprend et compte d'autres boîtes
+        assertThat(phone("POST", "/finish", t1, Map.of("done", true)).ok()).isTrue();
+        assertThat(phone("GET", "/state", t1, null).body().at("/counter/finished").asBoolean()).isTrue();
+        assertThat(phone("PUT", "/entries/" + entryId, t1, Map.of("qty", 3, "mode", "correct", "expiryDate", "2027-06-30")).ok()).isTrue();
+        assertThat(phone("POST", "/finish", t1, Map.of("done", false)).ok()).isTrue();
+        assertThat(phone("POST", "/entries", t1, Map.of("itemId", itemId, "qty", 1, "clientKey", "e3", "expiryDate", "2027-06-30")).ok()).isTrue();
+        assertThat(phone("GET", "/state", t1, null).body().at("/mine/1/ExpiryDate").asText()).isEqualTo("2027-06-30");
+
+        // validation sur l'ordinateur : le téléphone est déconnecté, le QR code ne relie plus personne
+        assertThat(call("POST", "/api/v1/inventories/" + invId + "/close", "titulaire", null)).matches(Res::ok, "réponse 2xx").isNotNull();
+        Res after = phone("GET", "/state", t1, null);
+        assertThat(after.status()).isEqualTo(401);
+        assertThat(after.body().path("reason").asText()).isEqualTo("INVENTORY_CLOSED");
+        assertThat(phone("POST", "/join", null, Map.of("token", qrToken, "name", "Retardataire")).status()).isEqualTo(401);
+        // le lot (daté dans 2 ans) prend la date lue sur les boîtes : 4 boîtes de juin 2027
+        var lots = as(() -> stock.productStock(pid)).batches();
+        assertThat(lots).hasSize(1);
+        assertThat(lots.getFirst().expiryDate()).isEqualTo(LocalDate.of(2027, 6, 30));
+        assertThat(lots.getFirst().sealedBoxes()).isEqualTo(4);
+    }
+
+    @Test
     void officeDeskMailAndFinancialAudit() throws Exception {
         // produits demandés
         Res pr = call("POST", "/api/v1/product-requests", "caissier", Map.of("productName", "Produit demandé", "qty", 2,

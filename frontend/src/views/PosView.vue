@@ -461,14 +461,15 @@ function voice() {
 onBeforeUnmount(() => { if (rec) rec.abort(); });
 
 
-const PRICE_REASONS = ['Prix étiquette', 'Prix négocié', 'Geste commercial', 'Erreur de prix catalogue', 'Alignement sur la concurrence'];
+// valeurs proposées par défaut (pour aller vite) : erreur de prix catalogue, corrigée sur la fiche article
+const PRICE_REASONS = ['Erreur de prix catalogue', 'Prix étiquette', 'Prix négocié', 'Geste commercial', 'Alignement sur la concurrence'];
 const SCOPE_SALE = 'Cette vente seulement';
 const SCOPE_CATALOG = 'Cette vente et la fiche article (nouveau prix catalogue)';
 
 /**
  * Modifier le prix d'une ligne (et/ou sa remise). Réservé au droit « Modifier les prix » : le prix modifié vaut pour
- * cette vente, le prix catalogue reste sur la ligne, le motif est tracé et le propriétaire est prévenu. Le nouveau prix
- * peut aussi être enregistré sur la fiche article (historique des prix).
+ * cette vente, le prix catalogue reste sur la ligne, le motif est tracé et le propriétaire est prévenu. Par défaut, le
+ * nouveau prix est enregistré sur la fiche article (historique des prix ; le titulaire est prévenu aussi).
  */
 async function editLine(c) {
   const unitLabel = c.unitName || 'boîte';
@@ -479,8 +480,8 @@ async function editLine(c) {
   if (pos.canEditPrice) {
     fields.push({ key: 'price', label: 'Prix unitaire (' + unitLabel + ')', type: 'number', value: c.price,
       hint: 'Prix catalogue : ' + m(c.listPrice) + (cost ? ' · prix d\'achat : ' + m(cost) : '') + ' · le propriétaire est prévenu de chaque prix modifié' });
-    fields.push({ key: 'note', label: 'Motif du prix modifié', value: c.priceNote || '', options: PRICE_REASONS, placeholder: 'Ex. prix étiquette' });
-    if (off.online && (!c.unit || c.unit === 'box' || c.unit === 'L1')) fields.push({ key: 'scope', label: 'Appliquer à', type: 'select', value: SCOPE_SALE, options: [SCOPE_SALE, SCOPE_CATALOG] });
+    fields.push({ key: 'note', label: 'Motif du prix modifié', value: c.priceNote || PRICE_REASONS[0], options: PRICE_REASONS, placeholder: 'Ex. prix étiquette' });
+    if (off.online && (!c.unit || c.unit === 'box' || c.unit === 'L1')) fields.push({ key: 'scope', label: 'Appliquer à', type: 'select', value: SCOPE_CATALOG, options: [SCOPE_CATALOG, SCOPE_SALE] });
   }
   if (yes(s.value.AllowDiscount)) fields.push({ key: 'disc', label: 'Remise sur la ligne (montant)', type: 'number', value: c.itemDiscount || 0 });
   if (!fields.length) { ui.toast('Modification du prix réservée au droit « Modifier les prix » ; remises non autorisées.', true); return; }

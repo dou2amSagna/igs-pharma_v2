@@ -397,6 +397,12 @@ class PosFlowIT extends IntegrationTest {
         var p = as(owner, () -> catalog.changeSalePrice(pid, new CatalogDtos.SalePriceRequest(4800L, null, "Hausse fournisseur")));
         assertThat(p.salePriceBox()).isEqualTo(4800);
         assertThat(as(owner, () -> catalog.priceHistory(pid))).anyMatch(h -> h.salePriceBox() == 4800);
+        assertThat(as(owner, () -> notificationRepo.countByUserIdAndReadAtIsNull(owner.userId())))
+                .as("le titulaire qui change lui-même le prix n'est pas prévenu").isEqualTo(notifBefore + 1);
+        // un vendeur enregistre le prix sur la fiche article depuis la caisse : le titulaire est prévenu aussi
+        as(pricer, () -> catalog.changeSalePrice(pid, new CatalogDtos.SalePriceRequest(4600L, null, "Erreur de prix catalogue")));
+        assertThat(as(owner, () -> notificationRepo.countByUserIdAndReadAtIsNull(owner.userId()))).isEqualTo(notifBefore + 2);
+        assertThat(as(owner, () -> catalog.get(pid)).salePriceBox()).isEqualTo(4600);
     }
 
     @Test

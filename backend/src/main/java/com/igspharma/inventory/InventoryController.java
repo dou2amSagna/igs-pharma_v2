@@ -12,6 +12,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -79,10 +80,19 @@ public class InventoryController {
         return service.close(id);
     }
 
+    @Operation(summary = "Annuler : stock inchangé, QR code désactivé et téléphones déconnectés")
     @PreAuthorize("hasAuthority('PERM_inventory:validate')")
     @PostMapping("/{id}/cancel")
     public InventoryService.CampaignResponse cancel(@PathVariable UUID id) {
         return service.cancel(id);
+    }
+
+    @Operation(summary = "Péremption proposée aux compteurs quand le lot n'a pas de date (ajustable à chaque comptage)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PutMapping("/{id}/default-expiry")
+    public InventoryService.CampaignResponse defaultExpiry(@PathVariable UUID id,
+                                                           @Valid @RequestBody InventoryService.DefaultExpiryRequest req) {
+        return service.setDefaultExpiry(id, req.defaultExpiry());
     }
 
     @Operation(summary = "Périmètre de l'inventaire : articles concernés (rayons choisis, délivrés sur la période) ; all = tous")

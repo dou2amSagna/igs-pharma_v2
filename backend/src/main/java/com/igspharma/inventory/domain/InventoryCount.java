@@ -9,6 +9,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 
 /**
@@ -36,6 +37,8 @@ public class InventoryCount extends TenantScoped {
     @Column(nullable = false)
     private UUID clientUuid;
     private UUID deviceId;
+    /** Péremption lue sur les boîtes (null : non saisie) ; appliquée au lot à la validation. */
+    private LocalDate expiryDate;
     private UUID countedBy;
     private String countedByName;
     @Column(nullable = false)

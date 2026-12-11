@@ -55,6 +55,8 @@
         <div class="sumChip">Écart de valeur<b :style="{ color: cur.summary.gapValue < 0 ? 'var(--danger)' : 'var(--price)' }">{{ m(cur.summary.gapValue) }}</b></div>
       </template>
       <div v-if="cur.inventory.qrActive" class="sumChip">QR code<b style="color:var(--price)">actif</b></div>
+      <div v-if="cur.inventory.DefaultExpiry && ['Draft', 'Counting', 'ToValidate'].includes(st)" class="sumChip" title="Proposée aux compteurs quand le lot n'a pas de date connue ; ils l'ajustent en lisant la boîte">Péremption proposée<b>{{ monthTxt(cur.inventory.DefaultExpiry) }}</b></div>
+      <button v-if="canW && cur.inventory.DefaultExpiry && ['Draft', 'Counting', 'ToValidate'].includes(st)" class="btn ghost sm" @click="setDefaultExpiry">Modifier</button>
     </div>
 
     <!-- compteurs -->
@@ -109,7 +111,7 @@
           <tr v-if="openRows[it.ItemID]" class="detail"><td></td><td :colspan="cur.owner ? 13 : 7">
             <div v-if="!it.entries.length" class="fHint">Pas encore compté.</div>
             <div v-for="e in it.entries" :key="e.EntryID" class="tRow">
-              <span class="tl">{{ fmtNum(e.Qty) }} · {{ e.Zone }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
+              <span class="tl">{{ fmtNum(e.Qty) }} · {{ e.Zone }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template><small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
               <span v-if="canCount" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="change(e, 'correct')">Corriger</button><button class="btn ghost sm" @click="change(e, 'recount')">Recompter</button></span>
             </div>
             <div v-for="ps in (it.pendingSales || [])" :key="ps.ledgerId" class="tRow" style="color:var(--warn-ink)">
@@ -141,6 +143,8 @@
       </template>
       <div v-if="nw.kind === 'opening'" class="field full"><label>Périmètre</label><select v-model="nw.scope"><option value="global">Tout le catalogue (même jamais reçu)</option><option value="zones">Par rayon</option></select></div>
       <div class="field full"><label>Nom</label><input v-model="nw.title" type="text" :placeholder="KIND[nw.kind] + ' du ' + fmtDate(new Date().toISOString().slice(0, 10))"></div>
+      <div class="field full"><label>Péremption proposée aux compteurs</label><input v-model="nw.defaultExpiry" type="month">
+        <small class="fHint">Préremplie à chaque comptage quand le lot n'a pas de date connue : le compteur l'ajuste en lisant la boîte. Le lot prend la date saisie à la validation.</small></div>
     </div>
     <p class="fHint">{{ KIND_INFO[nw.kind].more }}</p>
     <template v-if="nw.scope === 'zones' && nw.kind !== 'dispensation'">
@@ -176,8 +180,8 @@
           <button class="btn ghost sm" @click="copyLink"><AppIcon name="copy" :size="13" />Copier le lien</button>
           <a class="btn ghost sm" :href="qr.url" target="_blank" rel="noopener"><AppIcon name="pos" :size="13" />Ouvrir sur ce poste</a>
         </div>
-        <p class="fHint" style="text-align:center">QR code valable 12 heures{{ cur && cur.inventory.qrExpiresAt ? ' (jusqu\'au ' + fmtDateTime(cur.inventory.qrExpiresAt) + ')' : '' }}, au nom de {{ session.user.name || session.user.username }}.
-          En afficher un nouveau remplace l'ancien sans déconnecter les téléphones déjà reliés. Le compteur ne voit jamais le stock attendu.</p>
+        <p class="fHint" style="text-align:center">QR code valable 7 jours{{ cur && cur.inventory.qrExpiresAt ? ' (jusqu\'au ' + fmtDateTime(cur.inventory.qrExpiresAt) + ')' : '' }}, au nom de {{ session.user.name || session.user.username }}.
+          En afficher un nouveau remplace l'ancien sans déconnecter les téléphones déjà reliés. Un téléphone relié le reste, même après « J'ai terminé » : il peut reprendre et corriger ses comptages jusqu'à ce que vous le déconnectiez, ou que l'inventaire soit validé ou annulé (tous les téléphones sont alors déconnectés). Le compteur ne voit jamais le stock attendu.</p>
       </div>
       <div class="phList">
         <h4><AppIcon name="users" :size="15" /> Téléphones reliés <span class="pill">{{ phones.length }}</span></h4>
@@ -199,6 +203,7 @@
   <!-- validation -->
   <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
     <p class="dlgText">Seuls les lots comptés sont corrigés, et seulement de leur écart : les ventes faites depuis le comptage sont conservées. Les lots déclarés qui n'existaient pas sont créés. La validation est définitive.</p>
+    <p class="dlgText">Péremptions lues sur les boîtes : un lot sans date (ou dont la date a été corrigée) prend la date comptée ; des boîtes d'une autre date vont sur le lot de leur date, créé au besoin. Tous les téléphones compteurs sont déconnectés.</p>
     <p v-if="cur.summary.zeroUncounted" class="dlgText" style="color:var(--danger)"><b>Inventaire de démarrage (ou global de l'ancienne version) : chaque lot en stock qui n'a pas été compté passe à zéro.</b></p>
     <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés ({{ cur.summary.zeroUncounted ? 'mis à zéro' : 'inchangés' }})<b>{{ cur.summary.toCount }}</b></div>
       <div v-if="cur.inventory.Mode === 'count'" class="sumChip">Écarts au-delà du seuil<b>{{ cur.summary.overThreshold }}</b></div><div class="sumChip">Ventes sans décision (comptées « avant »)<b>{{ cur.summary.pendingDecisions }}</b></div></div>
@@ -272,6 +277,12 @@ function sendWa() {
 }
 async function copyLink() { try { await navigator.clipboard.writeText(qr.value.url); ui.toast('Lien copié.'); } catch (e) { ui.toast('Copie impossible : sélectionnez le lien.', true); } }
 const fmtDateTime = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); };
+/** 2028-12-31 -> « 12/2028 » (les boîtes portent le mois et l'année). */
+const monthTxt = (v) => (v && v.length >= 7 ? v.slice(5, 7) + '/' + v.slice(0, 4) : '');
+/** Fin du mois, dans 24 mois (AAAA-MM) : péremption proposée par défaut. */
+const defaultMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + 24); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+/** Mois saisi : la date exacte du lot est gardée si le mois n'a pas changé (AAAA-MM sinon : fin du mois). */
+const expiryValue = (month, base) => (!month ? '' : base && base.slice(0, 7) === month ? base : month);
 const shown = computed(() => {
   if (!cur.value) return [];
   const t = q.value.toLowerCase();
@@ -299,7 +310,7 @@ onBeforeUnmount(() => clearInterval(timer));
 async function openNew() {
   await ui.run('Chargement...', async () => { await pos.ensureCatalog(); zones.value = (await api.get('/zones')).rows.map((z) => z.Name); });
   const today = new Date().toISOString().slice(0, 10);
-  nw.value = { kind: 'stock', mode: 'count', scope: 'global', title: '', zones: [], includeNoZone: false, periodFrom: today, periodTo: today };
+  nw.value = { kind: 'stock', mode: 'count', scope: 'global', title: '', zones: [], includeNoZone: false, periodFrom: today, periodTo: today, defaultExpiry: defaultMonth() };
 }
 function toggleGroup(g, on) { nw.value.zones = on ? [...new Set([...nw.value.zones, ...g.zones])] : nw.value.zones.filter((z) => !g.zones.includes(z)); }
 async function create() {
@@ -356,16 +367,28 @@ async function disableQr() {
   await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/qr`)); qr.value = null; open(cur.value.inventory.InvID, true);
 }
 async function count(it) {
+  // péremption préremplie : date du lot, sinon celle proposée pour l'inventaire ; ajustable à la lecture de la boîte
+  const base = it.ExpiryDate || cur.value.inventory.DefaultExpiry || '';
   const f = await ui.form({ title: it.ProductName, icon: 'layers', okLabel: 'Valider', message: `Lot ${it.LotNo || '-'} · ${it.ExpiryDate || 'sans date'}. ${cur.value.inventory.Mode === 'check' ? '1 = présent, 0 = vérifié absent.' : 'Nombre de boîtes (0 = vérifié, absent). Ce comptage s\'ajoute à ceux des autres zones.'}`,
-    fields: [{ key: 'qty', label: cur.value.inventory.Mode === 'check' ? 'Présent ?' : 'Boîtes', type: 'number', value: cur.value.inventory.Mode === 'check' ? 1 : '' }, { key: 'zone', label: 'Zone', type: 'text', value: it.Zone, options: zones.value }] });
+    fields: [{ key: 'qty', label: cur.value.inventory.Mode === 'check' ? 'Présent ?' : 'Boîtes', type: 'number', value: 1 },
+      { key: 'exp', label: 'Péremption lue sur la boîte', type: 'month', value: base.slice(0, 7), hint: it.ExpiryDate ? '' : 'Lot sans date connue : date proposée par défaut, à ajuster.' },
+      { key: 'zone', label: 'Zone', type: 'text', value: it.Zone, options: zones.value }] });
   if (!f || f.qty === '') return;
-  const ok = await ui.run('Enregistrement...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/entries`, { itemId: it.ItemID, qty: num(f.qty), zone: f.zone }); return true; });
+  const ok = await ui.run('Enregistrement...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/entries`, { itemId: it.ItemID, qty: num(f.qty), zone: f.zone, expiryDate: expiryValue(f.exp, base) }); return true; });
   if (ok) open(cur.value.inventory.InvID, true);
 }
 async function change(e, mode) {
-  const v = await ui.prompt(mode === 'recount' ? 'Recompter' : 'Corriger', mode === 'recount' ? 'Nouveau comptage maintenant :' : 'Erreur de saisie (l\'heure d\'origine est gardée) :', e.Qty, { type: 'number' });
+  const f = await ui.form({ title: mode === 'recount' ? 'Recompter' : 'Corriger', icon: 'edit', okLabel: 'Enregistrer',
+    message: mode === 'recount' ? 'Nouveau comptage maintenant.' : 'Erreur de saisie (l\'heure d\'origine est gardée).',
+    fields: [{ key: 'qty', label: 'Boîtes', type: 'number', value: e.Qty }, { key: 'exp', label: 'Péremption lue sur la boîte', type: 'month', value: (e.ExpiryDate || '').slice(0, 7) }] });
+  if (!f || f.qty === '') return;
+  const ok = await ui.run('...', async () => { await api.put(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/entries/${e.EntryID}`, { qty: num(f.qty), mode, expiryDate: expiryValue(f.exp, e.ExpiryDate) }); return true; });
+  if (ok) open(cur.value.inventory.InvID, true);
+}
+async function setDefaultExpiry() {
+  const v = await ui.prompt('Péremption proposée', 'Mois et année proposés aux compteurs quand le lot n\'a pas de date connue (déjà comptés : inchangés)', cur.value.inventory.DefaultExpiry.slice(0, 7), { type: 'month' });
   if (v === null) return;
-  const ok = await ui.run('...', async () => { await api.put(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/entries/${e.EntryID}`, { qty: num(v), mode }); return true; });
+  const ok = await ui.run('...', async () => { await api.put(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/default-expiry`, { defaultExpiry: v }); return true; });
   if (ok) open(cur.value.inventory.InvID, true);
 }
 async function decide(ps, decision) {
@@ -440,7 +463,7 @@ function exportXlsx() {
   const owner = cur.value.owner;
   const rows = cur.value.items.map((it) => ({ Médicament: it.ProductName, Lot: it.LotNo, Péremption: it.ExpiryDate, Rayon: it.Zone,
     ...(owner ? { Début: it.StartQty, Avant: it.before, Pendant: it.during, Après: it.after, Attendu: it.expected } : {}),
-    Compté: it.counted, ...(owner ? { Écart: it.gap } : {}), Constat: it.constat, Comptages: it.entries.map((e) => `${e.Qty} ${e.Zone} ${e.CounterName} ${e.CountedAt}`).join(' | ') }));
+    Compté: it.counted, ...(owner ? { Écart: it.gap } : {}), Constat: it.constat, Comptages: it.entries.map((e) => `${e.Qty} ${e.Zone} ${e.CounterName} ${e.CountedAt}${e.ExpiryDate ? ' pér. ' + monthTxt(e.ExpiryDate) : ''}`).join(' | ') }));
   exportObjects('Inventaire_' + cur.value.inventory.InvID, Object.keys(rows[0] || { Médicament: '' }), rows);
 }
 onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.rows.map((z) => z.Name); }).catch(() => {}); });

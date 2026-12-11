@@ -1,11 +1,18 @@
 <template>
   <div class="ph">
     <header class="phHead">
-      <div><b>{{ st ? st.inventory.Title : 'Inventaire' }}</b><small v-if="st">{{ st.inventory.KindLabel }} · {{ st.counter.name }} · {{ st.inventory.pharmacy }} · {{ ST[st.inventory.Status] || st.inventory.Status }}</small></div>
+      <div><b>{{ st ? st.inventory.Title : 'Inventaire' }}</b><small v-if="st">{{ st.inventory.KindLabel }} · {{ st.counter.name }} · {{ st.inventory.pharmacy }} · {{ ended ? 'Terminé' : ST[st.inventory.Status] || st.inventory.Status }}</small></div>
       <span v-if="queue.length" class="pend">{{ queue.length }} à envoyer</span>
     </header>
 
-    <div v-if="error" class="box err">{{ error }}<button v-if="needJoin" class="btn primary" style="margin-top:10px" @click="rejoin">Rejoindre à nouveau</button></div>
+    <!-- inventaire validé ou annulé sur l'ordinateur : téléphone déconnecté, sans proposer de revenir -->
+    <div v-if="ended" class="box">
+      <h2>✓ Inventaire terminé</h2>
+      <p>{{ ended }}</p>
+      <p v-if="queue.length" style="color:var(--danger)">{{ queue.length }} comptage(s) n'ont pas pu être envoyés avant la fin : signalez-les au responsable.</p>
+    </div>
+
+    <div v-else-if="error" class="box err">{{ error }}<button v-if="needJoin" class="btn primary" style="margin-top:10px" @click="rejoin">Rejoindre à nouveau</button></div>
 
     <!-- 1. Rejoindre -->
     <div v-else-if="!me" class="box">
@@ -21,6 +28,7 @@
       <div v-if="closed" class="box">
         <h2>{{ st.inventory.Status === 'Counting' ? '✓ Comptage terminé' : 'Le comptage est fermé' }}</h2>
         <p>{{ st.mine.length }} comptage(s), tous reçus par l'ordinateur.</p>
+        <p v-if="st.inventory.Status === 'Counting'">Ce téléphone reste relié : reprenez à tout moment pour compter d'autres boîtes ou corriger vos comptages, tant que l'inventaire n'est pas validé sur l'ordinateur.</p>
         <button v-if="st.inventory.Status === 'Counting'" class="btn secondary big" @click="resume">Reprendre le comptage</button>
       </div>
 
@@ -51,8 +59,12 @@
               <div class="qty"><button @click="sub[i] = Math.max(0, num(sub[i]) - 1)">−</button><input v-model.number="sub[i]" type="number" min="0" inputmode="numeric"><button @click="sub[i] = num(sub[i]) + 1">+</button></div>
             </template>
             <p class="hint">0 veut dire « vérifié, absent ».<template v-if="(item.packs || []).length"> Total : {{ totalTxt }}</template></p>
+            <!-- péremption : date du lot, sinon celle proposée pour l'inventaire ; le compteur l'ajuste en lisant la boîte -->
+            <label>Péremption lue sur la boîte (mois / année)</label>
+            <input v-model="exp" type="month" placeholder="AAAA-MM">
+            <p v-if="!item.expiryDate && exp && exp === (st.inventory.DefaultExpiry || '').slice(0, 7)" class="hint">Date proposée par défaut : ajustez-la si la boîte indique autre chose.</p>
             <button class="btn primary big" @click="send(totalBoxes)">Valider</button>
-            <button class="btn ghost" @click="boxMode = !boxMode; boxMode && startCam()">{{ boxMode ? 'Arrêter le comptage à la caméra' : 'Compter boîte par boîte avec la caméra' }}</button>
+            <button class="btn ghost" @click="toggleBoxMode">{{ boxMode ? 'Arrêter le comptage à la caméra' : 'Compter boîte par boîte avec la caméra' }}</button>
           </template>
         </div>
 
@@ -79,8 +91,8 @@
           <!-- mes comptages -->
           <div class="box">
             <b>Mes comptages</b>
-            <div v-for="q in queue" :key="q.clientKey" class="entry"><span>{{ itemName(q.itemId) }} · {{ q.qty }} · {{ q.zone }}</span><span class="pend">À envoyer</span></div>
-            <div v-for="e in st.mine" :key="e.EntryID" class="entry"><span>{{ e.ProductName }} ({{ e.LotNo || '-' }}) · <b>{{ fmt(e.Qty) }}</b> · {{ e.Zone }} · {{ e.CountedAt.slice(11, 16) }}</span>
+            <div v-for="q in queue" :key="q.clientKey" class="entry"><span>{{ itemName(q.itemId) }} · {{ q.qty }} · {{ q.zone }}<template v-if="q.expiryDate"> · pér. {{ monthTxt(q.expiryDate) }}</template></span><span class="pend">À envoyer</span></div>
+            <div v-for="e in st.mine" :key="e.EntryID" class="entry"><span>{{ e.ProductName }} ({{ e.LotNo || '-' }}) · <b>{{ fmt(e.Qty) }}</b> · {{ e.Zone }} · {{ e.CountedAt.slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template></span>
               <span class="row3"><button @click="fix(e, 'correct')">Corriger</button><button @click="fix(e, 'recount')">Recompter</button><button @click="other(e)">Autre zone</button></span></div>
             <button v-if="queue.length" class="btn ghost" @click="flush">Envoyer maintenant</button>
           </div>
@@ -99,6 +111,15 @@
       <label>N° de lot (facultatif)</label><input v-model="declOpen.lotNo" type="text">
       <label>Péremption</label><input v-model="declOpen.expiryDate" type="date">
       <div class="row2"><button class="btn secondary" @click="declOpen = null">Annuler</button><button class="btn primary" @click="saveDecl">Ajouter et compter</button></div>
+    </div></div>
+    <!-- corriger / recompter un de mes comptages : quantité et péremption -->
+    <div v-if="fixOpen" class="sheet"><div class="box">
+      <b>{{ fixOpen.mode === 'recount' ? 'Recompter' : 'Corriger' }} : {{ fixOpen.e.ProductName }}</b>
+      <p>{{ fixOpen.mode === 'recount' ? 'Nouveau comptage, à l\'heure de maintenant.' : 'Erreur de saisie : l\'heure du comptage est gardée.' }}</p>
+      <label>Boîtes</label>
+      <div class="qty"><button @click="fixOpen.qty = Math.max(0, num(fixOpen.qty) - 1)">−</button><input v-model.number="fixOpen.qty" type="number" min="0" step="any" inputmode="decimal"><button @click="fixOpen.qty = num(fixOpen.qty) + 1">+</button></div>
+      <label>Péremption lue sur la boîte (mois / année)</label><input v-model="fixOpen.exp" type="month" placeholder="AAAA-MM">
+      <div class="row2"><button class="btn secondary" @click="fixOpen = null">Annuler</button><button class="btn primary" @click="saveFix">Enregistrer</button></div>
     </div></div>
     <div v-if="unknownOpen" class="sheet"><div class="box">
       <b>Produit inconnu du logiciel</b>
@@ -138,8 +159,13 @@ const search = ref('');
 const item = ref(null);
 const choices = ref(null);
 const zone = ref('');
-const qty = ref('');
+// quantité préremplie à 1 (la boîte qu'on a en main) et péremption préremplie (date du lot, sinon celle de l'inventaire)
+const qty = ref(1);
+const exp = ref('');
+let expBase = '';
 const sub = ref([]);
+const ended = ref('');
+const fixOpen = ref(null);
 /** Boîtes fermées + plaquettes / comprimés de la boîte ouverte → boîtes (fraction). */
 const totalBoxes = computed(() => {
   if (!item.value) return qty.value;
@@ -163,14 +189,37 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const fmt = (v) => String(Math.round(num(v) * 100) / 100).replace('.', ',');
 const saveQ = () => { try { localStorage.setItem(QKEY, JSON.stringify(queue.value)); } catch (e) { /* stockage plein */ } };
 const say = (m) => { toast.value = m; setTimeout(() => { toast.value = ''; }, 2200); };
+/** 2027-05-31 -> « 05/2027 » (les boîtes portent le mois et l'année). */
+const monthTxt = (v) => (v && v.length >= 7 ? v.slice(5, 7) + '/' + v.slice(0, 4) : '');
+/**
+ * Péremption saisie -> valeur envoyée : '' (sans date), la date exacte du lot si le mois n'a pas changé, sinon AAAA-MM
+ * (fin du mois). « 05/2027 » ou « 05/27 » tapés au clavier sont acceptés ; null si illisible.
+ */
+function expiryToSend(v, base) {
+  let s = String(v || '').trim();
+  if (!s) return '';
+  let m = s.match(/^(\d{1,2})[/.-](\d{4}|\d{2})$/);
+  if (m) s = (m[2].length === 2 ? '20' + m[2] : m[2]) + '-' + m[1].padStart(2, '0');
+  m = s.match(/^(\d{4})-(\d{2})(-\d{2})?$/);
+  if (!m || Number(m[1]) < 2000 || Number(m[1]) > 2099 || Number(m[2]) < 1 || Number(m[2]) > 12) return null;
+  const month = m[1] + '-' + m[2];
+  return base && base.slice(0, 7) === month ? base : m[3] ? s : month;
+}
 
 /** Serveur Java : /api/v1/public/inventory-phone/… (jeton du compteur dans l'en-tête X-Counter-Token). */
 async function call(method, path, body) {
   const url = API_ORIGIN + '/api/v1/public/inventory-phone' + path.replace(/^\/inv-phone/, '');
   const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Counter-Token': me.value ? me.value.counterToken : '' }, body: body ? JSON.stringify(body) : undefined });
   const j = await res.json().catch(() => ({ ok: false, error: 'Réponse invalide du serveur.' }));
-  if (!res.ok || !j.ok) { const e = new Error(j.detail || j.message || j.error || 'Erreur ' + res.status); e.status = res.status; throw e; }
+  if (!res.ok || !j.ok) { const e = new Error(j.detail || j.message || j.error || 'Erreur ' + res.status); e.status = res.status; e.reason = j.reason || ''; throw e; }
   return j;
+}
+/** Inventaire validé ou annulé sur l'ordinateur : ce téléphone est déconnecté pour de bon. */
+function endSession(message) {
+  ended.value = message;
+  clearInterval(timer);
+  stopCam();
+  try { localStorage.removeItem(KEY); } catch (e) { /* stockage indisponible */ }
 }
 /** Liste des lots : chargée une fois (et après une déclaration), l'état léger est relu toutes les 6 s. */
 const cat = ref(null);
@@ -203,7 +252,8 @@ async function refresh() {
   if (!me.value) return;
   try { st.value = await readState(); error.value = ''; flush(); }
   catch (e) {
-    if (e.status === 401) { error.value = e.message; needJoin.value = true; }
+    if (e.status === 401 && e.reason === 'INVENTORY_CLOSED') endSession(e.message);
+    else if (e.status === 401) { error.value = e.message; needJoin.value = true; }
     else if (!navigator.onLine || e.message === 'Failed to fetch') { /* Wi-Fi coupé : tout reste sur le téléphone */ }
     else error.value = e.message;
   }
@@ -219,15 +269,24 @@ function openItem(x) {
   item.value = x;
   const mine = st.value.counter.zones;
   zone.value = x.zone && (!mine.length || mine.includes(x.zone)) ? x.zone : (zone.value || x.zone || 'Rayon');
-  qty.value = '';
+  qty.value = 1;
+  expBase = x.expiryDate || (st.value.inventory.DefaultExpiry || '');
+  exp.value = expBase.slice(0, 7);
   sub.value = (x.packs || []).map(() => '');
   call('POST', '/inv-phone/current', { label: x.name + (x.lotNo ? ' (lot ' + x.lotNo + ')' : '') }).catch(() => {});
 }
 function closeItem() { item.value = null; boxMode.value = false; stopCam(); call('POST', '/inv-phone/current', { label: '' }).catch(() => {}); }
+/** Boîte par boîte à la caméra : le compte repart de zéro, chaque boîte scannée ajoute 1. */
+function toggleBoxMode() {
+  boxMode.value = !boxMode.value;
+  if (boxMode.value) { qty.value = 0; startCam(); }
+}
 /** Le comptage reste sur le téléphone tant que l'ordinateur ne l'a pas reçu (même si le Wi-Fi coupe). */
 function send(n) {
   if (n === '' || n === null || num(n) < 0) { say('Saisissez le nombre de boîtes.'); return; }
-  queue.value.push({ itemId: item.value.itemId, qty: num(n), zone: zone.value, clientKey: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
+  const expiryDate = expiryToSend(exp.value, expBase);
+  if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
+  queue.value.push({ itemId: item.value.itemId, qty: num(n), zone: zone.value, expiryDate, clientKey: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
   saveQ();
   say('Comptage enregistré.');
   closeItem();
@@ -239,17 +298,29 @@ async function flush() {
   flushing = true;
   try {
     while (queue.value.length) {
-      await call('POST', '/inv-phone/entries', queue.value[0]);
+      try {
+        await call('POST', '/inv-phone/entries', queue.value[0]);
+      } catch (e) {
+        // comptage refusé (lot inconnu, date illisible...) : le renvoyer ne servirait à rien, il ne bloque pas les suivants
+        if (e.status !== 400) throw e;
+        say('Comptage refusé : ' + e.message);
+      }
       queue.value.shift();
       saveQ();
     }
     st.value = await readState();
-  } catch (e) { if (e.status && e.status !== 409) say(e.message); } finally { flushing = false; }
+  } catch (e) {
+    if (e.status === 401 && e.reason === 'INVENTORY_CLOSED') endSession(e.message);
+    else if (e.status && e.status !== 409) say(e.message);
+  } finally { flushing = false; }
 }
-async function fix(e, mode) {
-  const v = prompt(mode === 'recount' ? 'Nouveau comptage (maintenant)' : 'Corriger la quantité (l\'heure est gardée)', e.Qty);
-  if (v === null) return;
-  try { await call('PUT', '/inv-phone/entries/' + e.EntryID, { qty: num(v), mode }); refresh(); } catch (err) { say(err.message); }
+function fix(e, mode) { fixOpen.value = { e, mode, qty: e.Qty, exp: (e.ExpiryDate || '').slice(0, 7) }; }
+async function saveFix() {
+  const f = fixOpen.value;
+  if (f.qty === '' || num(f.qty) < 0) { say('Saisissez le nombre de boîtes.'); return; }
+  const expiryDate = expiryToSend(f.exp, f.e.ExpiryDate);
+  if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
+  try { await call('PUT', '/inv-phone/entries/' + f.e.EntryID, { qty: num(f.qty), mode: f.mode, expiryDate }); fixOpen.value = null; say('Comptage corrigé.'); refresh(); } catch (err) { say(err.message); }
 }
 function other(e) { const x = st.value.items.find((i) => i.itemId === e.ItemID); if (x) { openItem(x); zone.value = ''; } }
 async function answer(a, inCount) { try { await call('POST', '/inv-phone/sale-answer', { ledgerId: a.ledgerId, inCount }); refresh(); } catch (e) { say(e.message); } }

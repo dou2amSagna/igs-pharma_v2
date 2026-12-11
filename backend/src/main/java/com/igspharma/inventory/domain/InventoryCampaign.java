@@ -52,4 +52,6 @@ public class InventoryCampaign extends TenantAuditedEntity {
     private boolean includeNoZone;
     private LocalDate periodFrom;
     private LocalDate periodTo;
+    /** Péremption proposée aux compteurs quand le lot n'a pas de date connue (ajustable à chaque comptage). */
+    private LocalDate defaultExpiry;
 }

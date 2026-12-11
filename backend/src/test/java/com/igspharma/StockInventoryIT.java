@@ -106,6 +106,60 @@ class StockInventoryIT extends IntegrationTest {
     }
 
     @Test
+    void inventoryCloseDatesLotsWithTheExpiryReadOnTheBoxes() {
+        // A : lot de reprise sans date (5 boîtes) ; B : sans stock ; K : lot daté (4 boîtes)
+        UUID a = newRetailProduct("IT-EXP-A");
+        UUID b = newRetailProduct("IT-EXP-B");
+        UUID k = newRetailProduct("IT-EXP-K");
+        LocalDate kDate = LocalDate.of(2027, 9, 30);
+        var ouv = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(a, "OUV", null, 5, 0, null, null,
+                MovementType.OPENING, null, null))).batches().getFirst();
+        var lotK = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(k, "K1", kDate, 4, 0, null, null,
+                MovementType.OPENING, null, null))).batches().getFirst();
+
+        var campaign = asDemo(() -> inventory.create(new InventoryService.CampaignRequest("IT péremption",
+                InventoryCampaign.Location.ALL, InventoryCampaign.Scope.PARTIAL, null, null)));
+        assertThat(campaign.defaultExpiry()).as("péremption proposée par défaut").isAfter(LocalDate.now().plusMonths(23));
+        asDemo(() -> inventory.start(campaign.id()));
+        LocalDate mar27 = LocalDate.of(2027, 3, 31);
+        LocalDate jan28 = LocalDate.of(2028, 1, 31);
+        LocalDate jun27 = LocalDate.of(2027, 6, 30);
+        LocalDate dec27 = LocalDate.of(2027, 12, 31);
+        asDemo(() -> inventory.addCounts(campaign.id(), List.of(
+                // A : 3 boîtes de mars 2027 et 2 de janvier 2028 trouvées sur le lot sans date
+                new InventoryService.CountRequest(UUID.randomUUID(), a, ouv.id(), null, 3, 0, null, mar27),
+                new InventoryService.CountRequest(UUID.randomUUID(), a, ouv.id(), null, 2, 0, null, jan28),
+                // B : 4 boîtes de juin 2027, sans lot (article sans stock)
+                new InventoryService.CountRequest(UUID.randomUUID(), b, null, null, 4, 0, null, jun27),
+                // K : 1 boîte confirme la date du lot, 3 boîtes d'une autre date
+                new InventoryService.CountRequest(UUID.randomUUID(), k, lotK.id(), null, 1, 0, null, kDate),
+                new InventoryService.CountRequest(UUID.randomUUID(), k, lotK.id(), null, 3, 0, null, dec27))));
+        assertThatThrownBy(() -> asDemo(() -> inventory.addCounts(campaign.id(), List.of(new InventoryService.CountRequest(
+                UUID.randomUUID(), a, null, null, 1, 0, null, LocalDate.of(227, 1, 1)))))).isInstanceOf(ApiException.class);
+
+        var res = asDemo(() -> inventory.close(campaign.id()));
+
+        var lotsA = asDemo(() -> stock.productStock(a)).batches();
+        assertThat(lotsA).extracting(StockDtos.BatchResponse::lotNumber, StockDtos.BatchResponse::expiryDate,
+                StockDtos.BatchResponse::sealedBoxes).containsExactlyInAnyOrder(
+                org.assertj.core.groups.Tuple.tuple("OUV", mar27, 3), org.assertj.core.groups.Tuple.tuple("OUV", jan28, 2));
+        assertThat(lotsA.stream().filter(x -> x.id().equals(ouv.id())).findFirst().orElseThrow().expiryDate())
+                .as("le lot sans date prend la date la plus comptée").isEqualTo(mar27);
+        var lotsB = asDemo(() -> stock.productStock(b)).batches();
+        assertThat(lotsB).extracting(StockDtos.BatchResponse::expiryDate, StockDtos.BatchResponse::sealedBoxes)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(jun27, 4));
+        var lotsK = asDemo(() -> stock.productStock(k)).batches();
+        assertThat(lotsK).extracting(StockDtos.BatchResponse::lotNumber, StockDtos.BatchResponse::expiryDate,
+                StockDtos.BatchResponse::sealedBoxes).containsExactlyInAnyOrder(
+                org.assertj.core.groups.Tuple.tuple("K1", kDate, 1), org.assertj.core.groups.Tuple.tuple("K1", dec27, 3));
+        // valeur : A sans écart (5 boîtes réparties), B +4 boîtes, K +0 boîte (4 réparties) ; boîte à 3 000 F
+        assertThat(res.totalValueDiff()).isEqualTo(4 * 3000);
+        var after = asDemo(() -> inventory.listCounts(campaign.id(), org.springframework.data.domain.PageRequest.of(0, 50)));
+        assertThat(after.content()).filteredOn(l -> jan28.equals(l.expiryDate())).singleElement()
+                .matches(l -> !ouv.id().equals(l.batchId()), "comptage rattaché au lot de sa date");
+    }
+
+    @Test
     void retailRequiresUnitsPerBoxAndRetailPrice() {
         assertThatThrownBy(() -> asDemo(() -> catalog.create(new CatalogDtos.ProductRequest("Sans prix détail", null,
                 null, null, null, null, null, null, null, null, null, null, null, null, 100L, 200L, true, 10, null,
