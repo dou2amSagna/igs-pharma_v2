@@ -84,8 +84,11 @@ route('POST', '/purchases', async ({ body }) => {
     const p = knownProducts()[it.productId] || {};
     const f = Number(it.conversionFactor) || 1;
     return {
-      productId: it.productId, rawLabel: p.ProductName || it.productName || null, quantity: Math.round(Number(it.qty) * f), freeQuantity: 0,
-      lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0
+      productId: it.productId, rawLabel: p.ProductName || it.productName || null, rawCode: String(it.supplierCode || '').trim().slice(0, 60) || null,
+      quantity: Math.round(Number(it.qty) * f), freeQuantity: Math.max(0, Math.round((Number(it.freeQty) || 0) * f)),
+      lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0,
+      // prix public : nouveau prix de vente de la fiche (droit « Modifier les prix ») ; ligne non livrée : hors stock, avoir à réclamer
+      salePrice: Number(it.salePrice) > 0 ? Math.round(Number(it.salePrice)) : null, notDelivered: it.delivered === false
     };
   });
   const paid = Math.round(Number(body.paidAmount) || 0);
@@ -97,6 +100,12 @@ route('POST', '/purchases', async ({ body }) => {
   return { purchaseId: d.number, pendingLines: d.pendingLines || 0 };
 });
 
+/** Préremplissage d'une ligne de BL saisi à la main : prix cession, prix public, TVA, dernière péremption, lot, code fournisseur. */
+route('GET', '/purchases/last-entry/:productId', async ({ params, query }) => {
+  const e = await java.get('/purchasing/products/' + params.productId + '/last-entry', query.supplierId ? { supplierId: query.supplierId } : undefined);
+  return { ...e, lastExpiry: day(e.lastExpiry), lastDeliveredOn: day(e.lastDeliveredOn), vatRate: Number(e.vatRate) || 0 };
+});
+
 route('GET', '/purchases/:id', async ({ params }) => {
   const [d, { map }] = await Promise.all([java.get('/purchasing/deliveries/' + params.id), invoicesByDelivery()]);
   return {
@@ -104,7 +113,7 @@ route('GET', '/purchases/:id', async ({ params }) => {
     items: (d.lines || []).filter((l) => !l.ignored).map((l) => ({
       PurchaseItemID: l.id, ProductID: l.productId, ProductName: l.productName || l.rawLabel, Qty: l.quantity, PurchaseUnit: '', ConversionFactor: 1,
       StockQty: l.quantity + (l.freeQuantity || 0), Rate: l.unitPrice, TaxRate: Number(l.vatRate) || 0, LineTotal: l.quantity * l.unitPrice, BatchNo: l.lotNumber || '', ExpiryDate: day(l.expiryDate),
-      Pending: !!l.awaitingCompletion, FreeQty: l.freeQuantity || 0, RawCode: l.rawCode || ''
+      Pending: !!l.awaitingCompletion, FreeQty: l.freeQuantity || 0, RawCode: l.rawCode || '', SalePrice: l.salePrice || null, NotDelivered: !!l.notDelivered
     }))
   };
 });

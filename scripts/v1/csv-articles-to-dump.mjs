@@ -64,8 +64,10 @@ const num = (v) => {
 
 /** Code-barres scannable (7 à 14 chiffres) ; une chaîne GS1 est ramenée à son GTIN. */
 function barcode(raw) {
-  const s = raw.replace(/\s/g, '');
+  const s = raw.replace(/\s/g, '').replace(/^\(01\)/, '01');
   if (/^\d{7,14}$/.test(s) && !/^0+$/.test(s)) return { code: s };
+  const junk = s.match(/^(\d{13})[<&]/); // EAN suivi de restes HTML collés à l'export
+  if (junk) return { code: junk[1], gs1: true };
   const twice = s.match(/^(\d{8,14})\1$/); // code scanné deux fois
   if (twice) return { code: twice[1], gs1: true };
   let gtin = s.match(/^01(\d{14})/)?.[1];

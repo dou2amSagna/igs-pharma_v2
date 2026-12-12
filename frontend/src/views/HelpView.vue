@@ -66,8 +66,9 @@ const sections = computed(() => {
       <li><code>Inventaire → Ajuster le stock</code> pour la casse, les périmés retirés ou les corrections d'inventaire (motif obligatoire, tracé).</li></ul>` },
     { title: 'Clôture de caisse', body: `<ol>
       <li><code>Caisse &amp; sessions</code> → Clôturer : l'application totalise les ventes par mode, les entrées/sorties et dépenses en espèces.</li>
+      <li>Fond de caisse : cochez « Mon comptage inclut le fond de caisse » si vous comptez tout l'argent du tiroir ; décochez-la si vous avez mis le fond de départ de côté et ne comptez que la recette (le fond mis de côté, prérempli, est ajouté au comptage). Le choix est gardé sur le poste.</li>
       <li>Comptez le tiroir et saisissez le montant : l'écart s'affiche immédiatement.</li>
-      <li>Imprimez le résumé pour vos archives.</li></ol>` },
+      <li>Le résumé et le ticket de clôture rappellent le fond de départ, le fond de clôture, la recette nette des ventes en espèces et l'écart. Imprimez-le, ou envoyez-le au pharmacien titulaire par WhatsApp (numéro dans Paramètres).</li></ol>` },
     { title: 'Import / export', body: `<ul>
       <li>Téléchargez le modèle Excel du module, remplissez-le (sans ID = création, avec ID = mise à jour), puis importez-le.</li>
       <li>Un rapport indique les lignes ajoutées, modifiées et rejetées avec la raison. Codes produits et codes-barres en double sont refusés.</li>

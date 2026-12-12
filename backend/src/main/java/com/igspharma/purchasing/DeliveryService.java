@@ -95,6 +95,7 @@ public class DeliveryService {
     private final AuditService audit;
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
     private final com.igspharma.catalog.ProductSupplierCodeService supplierCodes;
+    private final com.igspharma.stock.domain.BatchRepository batches;
 
     // ============================================================ création
 
@@ -283,16 +284,18 @@ public class DeliveryService {
     public DeliveryResponse validate(UUID id, PurchasingDtos.ValidateRequest req) {
         Delivery d = draft(id);
         Supplier s = supplierService.load(d.getSupplierId());
-        List<DeliveryLine> ls = lines.findByDeliveryIdOrderByLineNo(id).stream()
+        List<DeliveryLine> all = lines.findByDeliveryIdOrderByLineNo(id).stream()
                 .filter(l -> !l.isIgnored() && l.getQuantity() + l.getFreeQuantity() > 0).toList();
-        if (ls.isEmpty()) {
+        if (all.isEmpty()) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Aucune ligne à réceptionner");
         }
-        List<String> unmatched = ls.stream().filter(l -> l.getProductId() == null).map(DeliveryService::labelOf).toList();
+        List<String> unmatched = all.stream().filter(l -> l.getProductId() == null).map(DeliveryService::labelOf).toList();
         if (!unmatched.isEmpty()) {
             throw new ApiException(ErrorCode.DELIVERY_UNMATCHED, unmatched.size() + " ligne(s) sans article",
                     GlobalExceptionHandler.details("lines", unmatched));
         }
+        // lignes facturées mais non livrées : comptées dans la facture, hors stock (avoir à réclamer au fournisseur)
+        List<DeliveryLine> ls = all.stream().filter(l -> !l.isNotDelivered()).toList();
         LocalDate today = LocalDate.now();
         Map<UUID, Product> prods = productsById(ls.stream().map(DeliveryLine::getProductId).collect(Collectors.toSet()));
         boolean allowMissing = req != null && Boolean.TRUE.equals(req.allowMissingExpiry());
@@ -344,8 +347,8 @@ public class DeliveryService {
         d.setValidatedBy(TenantContext.actorName());
         deliveries.save(d);
         audit.record("DELIVERY_VALIDATED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName(),
-                "lines", toReceive.size(), "pendingLines", pending.size(), "totalTtc", d.getTotalTtc(),
-                "priceChanges", priceChanges));
+                "lines", toReceive.size(), "pendingLines", pending.size(), "notDelivered", all.size() - ls.size(),
+                "totalTtc", d.getTotalTtc(), "priceChanges", priceChanges));
         return get(id);
     }
 
@@ -379,6 +382,15 @@ public class DeliveryService {
         return l.getExpiryDate().isBefore(today) ? "date de péremption déjà passée (" + l.getExpiryDate() + ")" : null;
     }
 
+    /** Droit « Modifier les prix » de l'utilisateur ; traitement interne sans utilisateur (reprise, démo) : autorisé. */
+    private static boolean mayChangeSalePrice() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (!(auth instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken)) {
+            return TenantContext.get().actorType() == TenantContext.ActorType.SYSTEM;
+        }
+        return auth.getAuthorities().stream().anyMatch(a -> "PERM_price:write".equals(a.getAuthority()));
+    }
+
     /** Entrée en stock d'une ligne : détail CH, prix d'achat de l'article, lot. */
     private void receive(Delivery d, Supplier s, DeliveryLine l, Product p, List<Map<String, Object>> priceChanges) {
         boolean productChanged = false;
@@ -395,6 +407,16 @@ public class DeliveryService {
             priceChanges.add(Map.of("product", p.getName(), "before", p.getPurchasePriceBox(), "after", l.getUnitPrice()));
             p.setPurchasePriceBox(l.getUnitPrice());
             productChanged = true;
+        }
+        // prix public saisi sur la ligne : nouveau prix de vente de la fiche (droit « Modifier les prix », comme à la caisse)
+        if (l.getSalePrice() != null && l.getSalePrice() > 0 && l.getSalePrice() != p.getSalePriceBox()) {
+            boolean allowed = mayChangeSalePrice();
+            priceChanges.add(Map.of("product", p.getName(), "field", allowed ? "salePrice" : "salePriceRefused",
+                    "before", p.getSalePriceBox(), "after", l.getSalePrice()));
+            if (allowed) {
+                p.setSalePriceBox(l.getSalePrice());
+                productChanged = true;
+            }
         }
         if (productChanged) {
             products.save(p);
@@ -714,6 +736,27 @@ public class DeliveryService {
 
     // ================================================================ lecture
 
+    /**
+     * Préremplissage d'une ligne de BL saisi à la main : prix cession et prix public de la fiche, TVA, dernière
+     * péremption connue (dernier lot reçu, sinon dernier BL), dernier lot et code article chez le fournisseur.
+     */
+    @Transactional(readOnly = true)
+    public PurchasingDtos.LastEntry lastEntry(UUID productId, UUID supplierId) {
+        Product p = products.findById(productId).orElseThrow(() -> ApiException.notFound("Article"));
+        Object[] last = lines.lastLine(productId).stream().findFirst().orElse(null);
+        Batch batch = batches.findByProductIdIn(List.of(productId)).stream()
+                .filter(b -> b.getExpiryDate() != null && b.getReceivedAt() != null)
+                .max(java.util.Comparator.comparing(Batch::getReceivedAt)).orElse(null);
+        LocalDate lineExpiry = last == null || last[2] == null ? null : ((java.sql.Date) last[2]).toLocalDate();
+        LocalDate expiry = batch != null ? batch.getExpiryDate() : lineExpiry;
+        String lot = batch != null && batch.getLotNumber() != null ? batch.getLotNumber() : last == null ? null : (String) last[1];
+        String code = supplierId == null ? null : supplierCodes.codesFor(List.of(productId), supplierId).get(productId);
+        return new PurchasingDtos.LastEntry(p.getId(), p.getPurchasePriceBox(), p.getSalePriceBox(),
+                p.getVatRate() == null ? BigDecimal.ZERO : p.getVatRate(), expiry, lot, code,
+                last == null ? null : ((Number) last[0]).longValue(),
+                last == null || last[3] == null ? null : ((java.sql.Date) last[3]).toLocalDate());
+    }
+
     @Transactional(readOnly = true)
     public DeliveryResponse get(UUID id) {
         Delivery d = load(id);
@@ -845,6 +888,8 @@ public class DeliveryService {
         l.setVatRate(r.vatRate() != null ? r.vatRate() : p != null && p.getVatRate() != null ? p.getVatRate() : BigDecimal.ZERO);
         l.setForRetail(Boolean.TRUE.equals(r.forRetail()));
         l.setRetailPrice(r.retailPrice());
+        l.setSalePrice(r.salePrice() == null || r.salePrice() <= 0 ? null : r.salePrice());
+        l.setNotDelivered(Boolean.TRUE.equals(r.notDelivered()));
         l.setIgnored(Boolean.TRUE.equals(r.ignored()));
     }
 
@@ -885,6 +930,8 @@ public class DeliveryService {
         LocalDate today = LocalDate.now();
         if (l.isIgnored()) {
             warnings.add("Ligne ignorée");
+        } else if (l.isNotDelivered()) {
+            warnings.add("Non livrée : hors stock, avoir à réclamer au fournisseur");
         } else {
             if (l.isAwaitingCompletion()) {
                 warnings.add("En attente de complétion : hors stock tant que la péremption n'est pas renseignée");
@@ -913,7 +960,7 @@ public class DeliveryService {
                 l.getLotNumber(), l.getExpiryDate(), l.getUnitPrice(), l.getVatRate(), l.getOrderedQty(), l.isForRetail(),
                 l.getRetailPrice(), p == null ? null : suggestedRetail(p), p == null ? null : p.getPurchasePriceBox(),
                 p != null && l.getUnitPrice() != p.getPurchasePriceBox(), l.isIgnored(), l.getBatchId(),
-                l.isAwaitingCompletion(), warnings);
+                l.isAwaitingCompletion(), warnings, l.getSalePrice(), l.isNotDelivered());
     }
 
     /** Prix du détail proposé : prix de la boîte divisé par le nombre d'unités, arrondi aux 5 F supérieurs. */

@@ -2,6 +2,7 @@
   <PageHead :title="key ? 'Carte de ' + (d && d.name) : tab === 'team' ? 'Cartes de visite de l\'équipe' : 'Ma carte de visite'"
             :sub="tab === 'team' && !key ? 'Une carte avec QR code pour chaque membre : modifiez-la, partagez-la sur WhatsApp ou imprimez toute l\'équipe.' : 'Carte numérique avec QR code : touchez-la pour la retourner, puis partagez-la sur WhatsApp, en image ou imprimée.'">
     <button v-if="key" class="btn secondary" @click="back"><AppIcon name="chevr" :size="15" style="transform:rotate(180deg)" />Retour à l'équipe</button>
+    <button v-if="tab === 'team' && !key" class="btn secondary" @click="sheetOpen(team.map((r) => r.userId))"><AppIcon name="layers" :size="15" />Planche A4 recto verso</button>
     <button v-if="tab === 'team' && !key" class="btn primary" :disabled="busy" @click="printAll"><AppIcon name="print" :size="15" />{{ busy ? 'Préparation...' : 'Imprimer toutes les cartes' }}</button>
   </PageHead>
 
@@ -49,6 +50,7 @@
           <a class="btn primary waBtn" :href="waFor(d, to)" target="_blank" rel="noopener"><AppIcon name="whatsapp" :size="16" />Envoyer sur WhatsApp</a>
           <button class="btn secondary" type="button" :disabled="busy" @click="makeImage"><AppIcon name="download" :size="15" />{{ busy ? 'Préparation...' : 'Image de la carte' }}</button>
           <button class="btn secondary" type="button" @click="printCards([cur])"><AppIcon name="print" :size="15" />Imprimer</button>
+          <button class="btn secondary" type="button" @click="sheetOpen([cur.userId])"><AppIcon name="layers" :size="15" />Planche A4 (10 cartes)</button>
           <button class="btn ghost" type="button" @click="vcf"><AppIcon name="download" :size="15" />Fiche contact (.vcf)</button>
         </div>
         <p class="fHint" style="margin-bottom:0">WhatsApp reçoit vos coordonnées et, si vous l'avez renseigné, le lien de votre carte en ligne. L'image se partage depuis un téléphone (bouton Partager) ou par copier-coller dans WhatsApp Web.</p>
@@ -78,6 +80,30 @@
       <p v-if="savedAt" class="fHint" style="margin-bottom:0">Enregistré à {{ savedAt }}.</p>
     </div></div>
   </div>
+
+  <AppModal v-if="vs" title="Planche A4 recto verso" icon="layers" size="xl" @close="vs = null">
+    <p class="fHint" style="margin-top:0">10 cartes de 85 × 55 mm par feuille A4 (2 colonnes × 5 lignes). Le verso est placé exactement derrière chaque recto : imprimez en recto verso, puis coupez le long des traits.</p>
+    <div class="vsRows">
+      <div v-for="r in vs.rows" :key="r.k" class="vsRow" :class="{ on: r.n > 0 }"><span><b>{{ r.name }}</b><small>{{ r.title }}</small></span>
+        <button class="btn ghost sm vsFill" type="button" @click="sheetFill(r)">+ compléter la feuille</button>
+        <input v-model.number="r.n" type="number" min="0" max="500" step="1" :aria-label="'Nombre de cartes pour ' + r.name" @input="vs.pages = []"></div>
+    </div>
+    <div class="vsOpts">
+      <div class="field"><label>Impression recto verso</label><select v-model="vs.flip" @change="vs.pages = []"><option value="long">Automatique · bord long (le plus courant)</option><option value="short">Automatique · bord court</option><option value="manual">À la main : rectos, puis versos</option></select><small v-if="vs.flip === 'manual'" class="fHint" style="margin:2px 0 0">Les rectos sortent d'abord ; remettez la pile dans le bac, face imprimée selon votre imprimante, puis imprimez les versos.</small></div>
+      <div class="field"><label>Décalage du verso (mm)</label><div style="display:flex;gap:6px"><input v-model.number="vs.dx" type="number" step="0.5" title="Vers la droite (+) ou la gauche (-)" placeholder="horizontal" @input="vs.pages = []"><input v-model.number="vs.dy" type="number" step="0.5" title="Vers le bas (+) ou le haut (-)" placeholder="vertical" @input="vs.pages = []"></div><small class="fHint" style="margin:2px 0 0">Si le verso est décalé après un essai, corrigez ici (ex. 1,5).</small></div>
+      <div class="field"><label>Traits de coupe</label><label class="dFld"><input v-model="vs.marks" type="checkbox" @change="vs.pages = []">Repères dans les marges</label><label class="dFld"><input v-model="vs.lines" type="checkbox" @change="vs.pages = []">Fins traits gris entre les cartes</label></div>
+    </div>
+    <div v-if="sheetTotal" class="vsSum">{{ sheetTotal }} carte{{ sheetTotal > 1 ? 's' : '' }} → {{ Math.ceil(sheetTotal / 10) }} feuille{{ sheetTotal > 10 ? 's' : '' }} A4, soit {{ Math.ceil(sheetTotal / 10) * 2 }} pages{{ sheetTotal % 10 ? ' · ' + (10 - sheetTotal % 10) + ' emplacement(s) vide(s) sur la dernière feuille' : '' }}.</div>
+    <div v-else class="vsSum" style="background:var(--danger-bg, #fdecea);color:var(--danger, #B3261E)">Indiquez au moins une carte.</div>
+    <p v-if="vs.err" class="fHint" style="margin:10px 0 0;color:var(--danger)">{{ vs.err }}</p>
+    <div v-if="vs.pages.length" class="vsPages"><figure v-for="(p, i) in vs.pages" :key="i"><img :src="p.img" :alt="p.label"><figcaption>{{ p.label }}</figcaption></figure></div>
+    <details class="waHelp"><summary>Conseils pour un résultat propre</summary><ol>
+      <li>Dans la fenêtre d'impression, choisissez <b>taille réelle / échelle 100 %</b> (pas « ajuster à la page »).</li>
+      <li>Faites d'abord un essai sur papier ordinaire : regardez la feuille à contre-jour pour vérifier que recto et verso se superposent, puis corrigez le décalage si besoin.</li>
+      <li>Papier conseillé : bristol ou papier photo mat 250 à 300 g/m². Coupez au massicot ou au cutter avec une règle métallique.</li>
+    </ol></details>
+    <template #footer><button class="btn secondary" @click="vs = null">Fermer</button><button class="btn secondary" :disabled="!!vs.busy || !sheetTotal" @click="sheetMake('')"><AppIcon name="eye" :size="15" />{{ vs.busy === 'prev' ? 'Préparation…' : 'Aperçu' }}</button><button class="btn secondary" :disabled="!!vs.busy || !sheetTotal" @click="sheetMake('pdf')"><AppIcon name="download" :size="15" />{{ vs.busy === 'pdf' ? 'Préparation…' : 'Télécharger le PDF' }}</button><button class="btn primary" :disabled="!!vs.busy || !sheetTotal" @click="sheetMake('print')"><AppIcon name="print" :size="15" />{{ vs.busy === 'print' ? 'Préparation…' : 'Imprimer' }}</button></template>
+  </AppModal>
 </template>
 
 <script setup>
@@ -85,6 +111,7 @@ import { ref, computed, onMounted, watch, reactive } from 'vue';
 import QRCode from 'qrcode';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
+import AppModal from '../components/AppModal.vue';
 import { java } from '../api.js';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
@@ -194,15 +221,15 @@ function back() { key.value = ''; img.value = ''; flip.value = false; }
 /* ---------- image (canvas) ---------- */
 const GRAD = { petrole: ['#2e8b8b', '#1B475D', '#0e2a38'], emeraude: ['#5fd3a5', '#16835f', '#0b4a3a'], nuit: ['#3a3f63', '#1b1e33', '#0c0d18'], corail: ['#ffb38a', '#e76f51', '#9c3b2a'] };
 const loadImg = (src) => new Promise((res) => { if (!src) { res(null); return; } const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
-async function drawCard(x) {
-  const W = 1012, H = 638, c = document.createElement('canvas');
+async function drawCard(x, sheet = false) {
+  const W = 1012, H = sheet ? 655 : 638, c = document.createElement('canvas');
   c.width = W; c.height = H;
   const g = c.getContext('2d');
   const col = GRAD[x.theme] || GRAD.petrole;
   const rg = g.createRadialGradient(W, 0, 40, W, 0, W * 1.3);
   rg.addColorStop(0, col[0]); rg.addColorStop(0.45, col[1]); rg.addColorStop(1, col[2]);
   g.fillStyle = rg;
-  g.beginPath(); g.roundRect(0, 0, W, H, 36); g.fill();
+  g.beginPath(); g.roundRect(0, 0, W, H, sheet ? 0 : 36); g.fill();
   g.strokeStyle = 'rgba(255,255,255,.06)'; g.lineWidth = 60; g.beginPath(); g.arc(W - 30, H + 20, 230, 0, Math.PI * 2); g.stroke();
   const gold = x.theme === 'nuit' ? '#e9c46a' : '#fff';
   g.fillStyle = 'rgba(255,255,255,.14)'; g.beginPath(); g.roundRect(48, 44, 72, 72, 18); g.fill();
@@ -273,6 +300,104 @@ async function printCards(list) {
   } finally { busy.value = false; }
 }
 const printAll = () => printCards(team.value);
+
+/* ---------- planche A4 recto verso : 10 cartes 85 × 55 mm, verso aligné derrière chaque recto ---------- */
+const SHEET_KEY = 'igs.vcSheet';
+const vs = ref(null);
+const sheetTotal = computed(() => (vs.value ? vs.value.rows.reduce((a, r) => a + Math.max(0, Math.floor(+r.n || 0)), 0) : 0));
+function sheetOpen(keys) {
+  let P = {}; try { P = JSON.parse(localStorage.getItem(SHEET_KEY) || '{}'); } catch (e) { P = {}; }
+  const list = canTeam.value ? team.value : team.value.filter((r) => r.userId === me.value || keys.includes(r.userId));
+  vs.value = { rows: list.map((r) => ({ k: r.userId, name: r.d.name, title: r.d.title || '', n: keys.includes(r.userId) ? 10 : 0 })), flip: P.flip || 'long', marks: P.marks !== false, lines: !!P.lines, dx: +P.dx || 0, dy: +P.dy || 0, busy: '', pages: [], err: '' };
+}
+function sheetFill(r) { const rest = sheetTotal.value % 10; r.n = Math.max(0, Math.floor(+r.n || 0)) + (rest ? 10 - rest : 10); vs.value.pages = []; }
+/** Verso au format de la planche : QR code, pharmacie, consigne de scan, horaires. */
+async function drawBack(x) {
+  const W = 1012, H = 655, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), col = GRAD[x.theme] || GRAD.petrole;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  g.fillStyle = col[1]; g.fillRect(0, H - 26, W, 26);
+  const t = qrText(x); await ensureQr(t);
+  const q = await loadImg(qr[t]);
+  if (q) g.drawImage(q, 60, (H - 26 - 420) / 2, 420, 420);
+  const wrap = (txt, maxW) => { const out = []; let line = ''; String(txt || '').split(/\s+/).forEach((w) => { const tt = line ? line + ' ' + w : w; if (g.measureText(tt).width > maxW && line) { out.push(line); line = w; } else line = tt; }); if (line) out.push(line); return out; };
+  let y = 200; g.fillStyle = col[1]; g.font = 'bold 40px sans-serif';
+  wrap(x.pharma, 430).slice(0, 2).forEach((l) => { g.fillText(l, 530, y); y += 48; });
+  g.fillStyle = '#3a4550'; g.font = '28px sans-serif'; y += 10;
+  wrap(backTxt(x), 430).forEach((l) => { g.fillText(l, 530, y); y += 36; });
+  if (x.hours) { g.font = '24px sans-serif'; g.fillStyle = '#5a6570'; y += 12; wrap(x.hours, 430).slice(0, 2).forEach((l) => { g.fillText(l, 530, y); y += 32; }); }
+  if (x.motto) { g.font = 'italic 24px sans-serif'; g.fillStyle = col[0]; y += 8; wrap('« ' + x.motto + ' »', 430).slice(0, 2).forEach((l) => { g.fillText(l, 530, y); y += 32; }); }
+  if (x.url) { g.font = '22px sans-serif'; g.fillStyle = col[1]; g.fillText(x.url.slice(0, 40), 530, Math.min(H - 50, y + 20)); }
+  return c;
+}
+function sheetPos(i, back) {
+  const V = vs.value, W = 85, H = 55, X0 = (210 - 2 * W) / 2, Y0 = (297 - 5 * H) / 2; let col = i % 2, r = Math.floor(i / 2);
+  if (back) { if (V.flip === 'short') r = 4 - r; else col = 1 - col; }
+  return { x: X0 + col * W + (back ? +V.dx || 0 : 0), y: Y0 + r * H + (back ? +V.dy || 0 : 0), w: W, h: H };
+}
+function sheetMarks() {
+  const W = 85, H = 55, X0 = (210 - 2 * W) / 2, Y0 = (297 - 5 * H) / 2, X1 = X0 + 2 * W, Y1 = Y0 + 5 * H, L = [], gp = 1.5, len = 7;
+  if (vs.value.marks) {
+    for (let col = 0; col <= 2; col++) { const x = X0 + col * W; L.push([x, Y0 - gp - len, x, Y0 - gp], [x, Y1 + gp, x, Y1 + gp + len]); }
+    for (let r = 0; r <= 5; r++) { const y = Y0 + r * H; L.push([X0 - gp - len, y, X0 - gp, y], [X1 + gp, y, X1 + gp + len, y]); }
+  }
+  return L;
+}
+function sheetLines() { const W = 85, H = 55, X0 = (210 - 2 * W) / 2, Y0 = (297 - 5 * H) / 2, out = [[X0 + W, Y0, X0 + W, Y0 + 5 * H]]; for (let r = 1; r < 5; r++) out.push([X0, Y0 + r * H, X0 + 2 * W, Y0 + r * H]); return out; }
+async function sheetMake(how) {
+  const V = vs.value; V.err = '';
+  const list = []; V.rows.forEach((r) => { const n = Math.max(0, Math.min(500, Math.floor(+r.n || 0))); for (let i = 0; i < n; i++) list.push(r.k); });
+  if (!list.length) return;
+  V.busy = how || 'prev';
+  try { localStorage.setItem(SHEET_KEY, JSON.stringify({ flip: V.flip, marks: V.marks, lines: V.lines, dx: +V.dx || 0, dy: +V.dy || 0 })); } catch (e) { /* stockage plein */ }
+  try {
+    const faces = {};
+    for (const k of new Set(list)) {
+      const r = team.value.find((t) => t.userId === k); if (!r) continue;
+      const x = cur.value && k === cur.value.userId && d.value ? d.value : r.d;
+      faces[k] = { front: (await drawCard(x, true)).toDataURL('image/jpeg', 0.93), back: (await drawBack(x)).toDataURL('image/jpeg', 0.93) };
+    }
+    const sheets = []; for (let i = 0; i < list.length; i += 10) sheets.push(list.slice(i, i + 10));
+    // ordre : recto 1, verso 1, recto 2… (automatique) ou tous les rectos puis tous les versos (à la main)
+    const pages = []; sheets.forEach((sh, n) => { pages.push({ sh, back: false, n }); if (V.flip !== 'manual') pages.push({ sh, back: true, n }); });
+    if (V.flip === 'manual') sheets.forEach((sh, n) => pages.push({ sh, back: true, n }));
+    const marks = sheetMarks(), lbl = (p) => 'Feuille ' + (p.n + 1) + ' · ' + (p.back ? 'verso' : 'recto');
+    if (!how) {
+      const imgs = {}; const load = (u) => imgs[u] || (imgs[u] = loadImg(u));
+      V.pages = [];
+      for (const p of pages) {
+        const c = document.createElement('canvas'), z = 2; c.width = 210 * z; c.height = 297 * z; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        for (let i = 0; i < p.sh.length; i++) { const q = sheetPos(i, p.back), im = await load(faces[p.sh[i]][p.back ? 'back' : 'front']); if (im) g.drawImage(im, q.x * z, q.y * z, q.w * z, q.h * z); }
+        g.strokeStyle = '#000'; g.lineWidth = 0.6; (p.back ? [] : marks).forEach((l) => { g.beginPath(); g.moveTo(l[0] * z, l[1] * z); g.lineTo(l[2] * z, l[3] * z); g.stroke(); });
+        if (V.lines && !p.back) { g.strokeStyle = 'rgba(0,0,0,.25)'; g.lineWidth = 0.4; sheetLines().forEach((l) => { g.beginPath(); g.moveTo(l[0] * z, l[1] * z); g.lineTo(l[2] * z, l[3] * z); g.stroke(); }); }
+        V.pages.push({ img: c.toDataURL('image/jpeg', 0.8), label: lbl(p) });
+      }
+    } else if (how === 'pdf') {
+      const { jsPDF } = await import('jspdf');
+      const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+      pages.forEach((p, pi) => {
+        if (pi) pdf.addPage();
+        p.sh.forEach((k, i) => { const q = sheetPos(i, p.back); pdf.addImage(faces[k][p.back ? 'back' : 'front'], 'JPEG', q.x, q.y, q.w, q.h, 'vc_' + k + (p.back ? '_b' : '_f'), 'NONE'); });
+        if (!p.back) { pdf.setLineWidth(0.2); pdf.setDrawColor(0); marks.forEach((l) => pdf.line(l[0], l[1], l[2], l[3])); if (V.lines) { pdf.setLineWidth(0.1); pdf.setDrawColor(170); sheetLines().forEach((l) => pdf.line(l[0], l[1], l[2], l[3])); } }
+        pdf.setFontSize(7); pdf.setTextColor(150); pdf.text(lbl(p) + (p.back ? '' : ' · échelle 100 % · ' + (V.flip === 'short' ? 'bord court' : V.flip === 'manual' ? 'verso à la main' : 'bord long')), 105, 292, { align: 'center' });
+      });
+      const name = 'Cartes de visite ' + String(s.value.BusinessName || 'pharmacie').replace(/[^\w\s-]/g, '').trim() + '.pdf';
+      const a = document.createElement('a'); a.href = URL.createObjectURL(pdf.output('blob')); a.download = name; document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+      ui.toast('PDF enregistré : « ' + name + ' ».');
+    } else {
+      const ln = (l, color, w) => { const x = Math.min(l[0], l[2]), y = Math.min(l[1], l[3]), h = Math.abs(l[3] - l[1]), wd = Math.abs(l[2] - l[0]); return '<i style="position:absolute;left:' + x + 'mm;top:' + y + 'mm;width:' + (wd || w) + 'mm;height:' + (h || w) + 'mm;background:' + color + '"></i>'; };
+      const html = pages.map((p) => '<div class="pg">' + p.sh.map((k, i) => { const q = sheetPos(i, p.back); return '<img src="' + faces[k][p.back ? 'back' : 'front'] + '" style="left:' + q.x + 'mm;top:' + q.y + 'mm;width:' + q.w + 'mm;height:' + q.h + 'mm">'; }).join('') + (p.back ? '' : marks.map((l) => ln(l, '#000', 0.2)).join('') + (V.lines ? sheetLines().map((l) => ln(l, '#bbb', 0.1)).join('') : '')) + '</div>').join('');
+      const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0'; document.body.appendChild(f);
+      f.contentDocument.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cartes de visite</title><style>@page{size:A4 portrait;margin:0}html,body{margin:0;padding:0}.pg{position:relative;width:210mm;height:297mm;overflow:hidden;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}.pg img,.pg i{position:absolute;display:block}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}</style></head><body>' + html + '</body></html>');
+      f.contentDocument.close();
+      await new Promise((ok) => setTimeout(ok, 300));
+      f.contentWindow.focus(); f.contentWindow.print();
+      setTimeout(() => f.remove(), 5000);
+    }
+  } catch (e) { V.err = 'Préparation impossible : ' + ((e && e.message) || e) + '.'; }
+  V.busy = '';
+}
 onMounted(load);
 </script>
 

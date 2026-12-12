@@ -16,6 +16,8 @@ public enum ErrorCode {
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "Authentification requise"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Erreur interne"),
     BAD_FILE(HttpStatus.BAD_REQUEST, "Fichier illisible ou format non supporté"),
+    /** Service extérieur (cartes, répartiteur Pharma ML) injoignable, en erreur ou qui refuse le message. */
+    REMOTE_UNAVAILABLE(HttpStatus.BAD_GATEWAY, "Service extérieur injoignable"),
 
     // Contexte / tenant
     TENANT_REQUIRED(HttpStatus.BAD_REQUEST, "Pharmacie non déterminée"),

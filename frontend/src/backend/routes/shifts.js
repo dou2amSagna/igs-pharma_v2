@@ -24,7 +24,9 @@ async function counts(d = {}) {
 }
 
 const GAP = (s) => (s.JavaStatus === 'VALIDATED' ? 'Vérifiée' : s.JavaStatus === 'CLOSED' && Number(s.Difference) !== 0 ? 'Écart à vérifier' : s.JavaStatus === 'CLOSED' ? 'À valider' : '');
-const row = (s) => { const x = shiftFromJava(s); return { ...x, ActualCash: x.ClosingCash === '' ? null : x.ClosingCash, ExpectedCash: x.ExpectedCash === '' ? null : x.ExpectedCash, TotalSales: Number((s.summary || {}).revenue ?? x.TotalSales) || null, GapState: GAP(x) }; };
+// recette nette des ventes en espèces : fond de clôture - fond de départ, retraits rajoutés, apports retirés
+const netTakings = (s) => { const sm = s.summary || {}; return s.countedCash === null || s.countedCash === undefined ? null : Number(s.countedCash) - Number(s.openingFloat || 0) - (Number(sm.cashIn) || 0) + (Number(sm.cashOut) || 0); };
+const row = (s) => { const x = shiftFromJava(s); return { ...x, ActualCash: x.ClosingCash === '' ? null : x.ClosingCash, ExpectedCash: x.ExpectedCash === '' ? null : x.ExpectedCash, TotalSales: Number((s.summary || {}).revenue ?? x.TotalSales) || null, NetTakings: netTakings(s), FloatMode: s.countedCash === null || s.countedCash === undefined ? '' : (s.summary || {}).floatIncluded === false ? 'Fond mis de côté' : 'Fond compris', GapState: GAP(x) }; };
 
 // historique des sessions : titulaire (cash:validate) ; un caissier ne voit que sa session en cours (clôture à l'aveugle)
 async function sessions() {
@@ -77,7 +79,9 @@ async function summaryOf(id) {
       byMode: modes.map((k) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(byMethod[k]) || 0, refunded: Number(refundBy[k]) || 0, net: (Number(byMethod[k]) || 0) - (Number(refundBy[k]) || 0) })),
       refunds: refundTotal,
       refundsByMode: Object.entries(refundBy).filter(([, v]) => Number(v) > 0).map(([k, v]) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(v) || 0 })), cashOther: live.creditCollected || 0, cashIn: live.cashIn || 0, cashOut: live.cashOut || 0, cashExpenses: 0,
-      electronic, grossMargin: live.grossMargin, discounts: live.discounts, voidedCount: live.voidedCount, voidedTotal: live.voidedTotal
+      electronic, grossMargin: live.grossMargin, discounts: live.discounts, voidedCount: live.voidedCount, voidedTotal: live.voidedTotal,
+      // fond compris dans le comptage, ou mis de côté puis ajouté au compté (clôture)
+      floatIncluded: live.floatIncluded !== false, floatSetAside: Number(live.floatSetAside) || 0, drawerCount: live.drawerCount ?? null
     },
     movements: (r.movements || []).map((mv) => ({ Type: mv.type === 'CASH_IN' ? 'Apport' : 'Retrait', Reason: mv.reason, Amount: mv.amount, DateTime: dt(mv.createdAt) })),
     counts: r.counts || [],
@@ -94,7 +98,8 @@ route('GET', '/shifts/reading-types', async () => ({
 route('POST', '/shifts/:id/close', async ({ params, body }) => {
   const readings = (body.readings || []).filter((r) => r && r.typeCode && r.value !== '' && r.value !== null && r.value !== undefined && Number.isFinite(Number(r.value)))
     .map((r) => ({ typeCode: r.typeCode, value: Number(r.value), comment: r.comment || null }));
-  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/close', { counts: await counts(body.denominations), readings, notes: body.notes || null, differenceReason: body.differenceReason || null });
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/close', { counts: await counts(body.denominations), readings, notes: body.notes || null, differenceReason: body.differenceReason || null,
+    floatIncluded: body.floatIncluded !== false, floatSetAside: body.floatIncluded === false && body.floatSetAside !== null && body.floatSetAside !== undefined ? Math.max(0, Math.round(Number(body.floatSetAside) || 0)) : null });
   const x = shiftFromJava(s);
   return { blind: s.cashDifference === null || s.cashDifference === undefined, counted: s.countedCash, difference: s.cashDifference, shift: x };
 });

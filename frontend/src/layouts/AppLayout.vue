@@ -56,6 +56,17 @@
           </template>
           <template v-for="(n, i) in (space === 'rh' ? [] : navItems)" :key="i">
             <div v-if="n.sec" class="navSec">{{ n.sec }}</div>
+            <!-- menu déroulant (accordéon) : ouvert sur une de ses pages, ou au clic -->
+            <div v-else-if="n.acc" class="navAcc" :class="{ open: accOpen(n) }">
+              <button type="button" class="navItem accHead" :class="{ active: accActive(n) && !accOpen(n) }" :aria-expanded="accOpen(n)" @click="toggleAcc(n)">
+                <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}<span class="accChev"><AppIcon name="chevd" :size="15" /></span>
+              </button>
+              <div v-show="accOpen(n)" class="accBody">
+                <router-link v-for="c in n.children" :key="c.path" :to="'/' + c.path" class="navItem sub" :class="{ offDim: !off.online && !OFFLINE_OK.includes(c.module) }" active-class="active" @click="sideOpen = false">
+                  <span class="nIc"><AppIcon :name="c.icon" :size="15" /></span>{{ c.label }}
+                </router-link>
+              </div>
+            </div>
             <router-link v-else :to="'/' + n.path" class="navItem" :class="{ offDim: !off.online && !OFFLINE_OK.includes(n.module) }" active-class="active" @click="sideOpen = false">
               <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}
               <span v-if="n.path === 'orders' && pos.heldCount" class="badge">{{ pos.heldCount }}</span>
@@ -252,13 +263,22 @@ function setSpace(v) {
   else if (inRh(route.path, route.query)) router.push(homeFor(session));
 }
 
-// Masque les rubriques vides (sections sans page autorisée) ; l'espace RH a son propre menu
+// Masque les rubriques vides (sections sans page autorisée) ; l'espace RH a son propre menu.
+// Menu déroulant : l'entrée { accordion } regroupe les pages { parent } qui la suivent (affiché s'il en reste une).
 const navItems = computed(() => {
   const out = [];
   let pending = null;
+  const groups = {};
   NAV.forEach((n) => {
     if (n.sec) { pending = n; return; }
+    if (n.accordion) { groups[n.accordion] = { acc: true, key: n.accordion, label: n.label, icon: n.icon, children: [] }; return; }
     if (!session.sees(n)) return;
+    if (n.parent && groups[n.parent]) {
+      const g = groups[n.parent];
+      if (!g.children.length) { if (pending) { out.push(pending); pending = null; } out.push(g); }
+      g.children.push(n);
+      return;
+    }
     if (rhItems.value.length && ['hrspace', 'clock'].includes(n.module)) return;
     if (n.hide) return; // page ouverte par un onglet d'une autre (ex. proformas dans Factures)
     if (n.bottom) return; // regroupé en bas du menu (assistant, aide et support, administration)
@@ -266,6 +286,18 @@ const navItems = computed(() => {
     out.push(n);
   });
   return out;
+});
+
+const accState = ref(JSON.parse(localStorage.getItem('igs.navAcc') || '{}'));
+const accActive = (g) => g.children.some((c) => route.path === '/' + c.path);
+const accOpen = (g) => (accState.value[g.key] !== undefined ? accState.value[g.key] : accActive(g));
+function toggleAcc(g) {
+  accState.value = { ...accState.value, [g.key]: !accOpen(g) };
+  localStorage.setItem('igs.navAcc', JSON.stringify(accState.value));
+}
+// une page du menu déroulant ouverte (lien, recherche) : le menu s'ouvre
+watch(() => route.path, () => {
+  navItems.value.filter((g) => g.acc && accActive(g) && accState.value[g.key] === false).forEach((g) => { accState.value = { ...accState.value, [g.key]: true }; });
 });
 
 const mobileTabs = computed(() => [

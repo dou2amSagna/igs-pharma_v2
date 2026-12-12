@@ -84,6 +84,12 @@ public class PosDocumentService {
         long expected = number(sum.get("expectedCash"));
         long counted = sum.containsKey("countedCash") ? number(sum.get("countedCash")) : expected;
         model.put("diff", r.session().cashDifference() != null ? r.session().cashDifference() : counted - expected);
+        // recette nette des ventes en espèces (fond de clôture - fond de départ, retraits rajoutés, apports retirés)
+        long opening = r.session().openingFloat();
+        long moves = number(sum.get("cashOut")) - number(sum.get("cashIn"));
+        model.put("netTakings", r.session().countedCash() == null ? null : r.session().countedCash() - opening + moves);
+        model.put("expectedNet", expected - opening + moves);
+        model.put("floatSetAside", number(sum.get("floatSetAside")));
         model.put("statusLabel", switch (r.session().status()) {
             case OPEN -> "Ouverte";
             case CLOSED -> "Clôturée";

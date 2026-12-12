@@ -287,11 +287,15 @@ class PosFlowIT extends IntegrationTest {
         assertThatThrownBy(() -> as(cashier, () -> sessions.close(session.id(), new CashSessionService.CloseRequest(
                 closeCounts, readingValues, null, null), cashier)))
                 .extracting("code").isEqualTo(ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED);
+        // fond de départ (15 000) mis de côté avant de compter : seule la recette (10 000) est comptée,
+        // le fond est ajouté au comptage, l'écart reste celui du tiroir entier
         var closed = as(cashier, () -> sessions.close(session.id(), new CashSessionService.CloseRequest(
-                closeCounts, readingValues, "Monnaie manquante", "RAS"), cashier));
+                counts(Map.of(10000L, 1)), readingValues, "Monnaie manquante", "RAS", false, null), cashier));
         assertThat(closed.status()).isEqualTo(SessionStatus.CLOSED);
         assertThat(closed.countedCash()).isEqualTo(25_000);
         assertThat(closed.cashDifference()).isEqualTo(-400);
+        assertThat(closed.summary()).containsEntry("floatIncluded", false).containsEntry("floatSetAside", 15_000L)
+                .containsEntry("drawerCount", 10_000L);
         var frigo = as(cashier, () -> readings.forSession(session.id())).stream()
                 .filter(r -> r.typeCode().equals("TEMP_FRIGO")).findFirst().orElseThrow();
         assertThat(frigo.outOfRange()).isTrue();

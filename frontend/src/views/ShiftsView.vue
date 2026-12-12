@@ -7,7 +7,7 @@
     <template v-if="shift">
       <div class="cardHead"><h3><AppIcon name="clock" :size="16" /> Session ouverte : {{ shift.ShiftID }}</h3><span class="pill ok">Depuis {{ fmtDate(shift.OpeningTime) }}</span></div>
       <div class="cardBody" style="display:flex;gap:9px;flex-wrap:wrap">
-        <span class="sumChip">Fond de caisse<b>{{ m(shift.OpeningCash) }}</b></span>
+        <span class="sumChip">Fond de caisse de départ<b>{{ m(shift.OpeningCash) }}</b></span>
         <template v-if="session.canWrite('shifts')">
           <button class="btn secondary" @click="cashMove('Retrait coffre')"><AppIcon name="minus" :size="14" />Retrait vers le coffre</button>
           <button class="btn secondary" @click="cashMove('Dépense')"><AppIcon name="wallet" :size="14" />Dépense</button>
@@ -87,9 +87,11 @@ const corrText = (row) => { try { return JSON.parse(row.Corrections).map((c) => 
 const shift = computed(() => pos.openShift);
 const cols = computed(() => [
   { key: 'ShiftID', label: 'Session' }, { key: 'Username', label: 'Utilisateur' }, { key: 'OpeningTime', label: 'Ouverture', format: fmtDate },
-  { key: 'ClosingTime', label: 'Clôture', format: fmtDate }, { key: 'OpeningCash', label: 'Fond', num: true, format: (v) => m(v) },
+  { key: 'ClosingTime', label: 'Clôture', format: fmtDate }, { key: 'OpeningCash', label: 'Fond de départ', num: true, format: (v) => m(v) },
   ...(owner.value ? [{ key: 'TotalSales', label: 'Ventes', num: true, format: (v) => (v === null ? '-' : m(v)) }, { key: 'ExpectedCash', label: 'Attendu', num: true, format: (v) => (v === null ? '-' : m(v)) }] : []),
-  { key: 'ActualCash', label: 'Compté', num: true, format: (v) => (v === null || v === undefined ? '-' : m(v)) },
+  { key: 'ActualCash', label: 'Fond de clôture', num: true, format: (v) => (v === null || v === undefined ? '-' : m(v)) },
+  { key: 'NetTakings', label: 'Recette nette', num: true, format: (v) => (v === null || v === undefined ? '-' : m(v)) },
+  { key: 'FloatMode', label: 'Comptage' },
   ...(owner.value ? [{ key: 'Difference', label: 'Écart', num: true }, { key: 'GapState', label: 'Vérification' }] : []), { key: 'Status', label: 'Statut' }
 ]);
 
@@ -126,7 +128,7 @@ async function verify(row) {
 }
 async function correctCount(row) {
   const f = await ui.form({ title: 'Corriger le comptage · ' + row.ShiftID, icon: 'edit', okLabel: 'Corriger',
-    fields: [{ key: 'actualCash', label: `Espèces réellement comptées * (caissier : ${m(row.OriginalClosing || row.ActualCash)})`, type: 'number', required: true, value: row.ActualCash }, { key: 'reason', label: 'Motif *', required: true }] });
+    fields: [{ key: 'actualCash', label: `Fond de caisse de clôture réel, fond compris * (caissier : ${m(row.OriginalClosing || row.ActualCash)})`, type: 'number', required: true, value: row.ActualCash }, { key: 'reason', label: 'Motif *', required: true }] });
   if (!f) return;
   const r = await ui.run('Correction...', () => api.post('/shifts/' + encodeURIComponent(row.ShiftID) + '/correct-count', { actualCash: num(f.actualCash), reason: f.reason }));
   if (r) { ui.toast('Comptage corrigé : écart ' + m(r.difference) + '. Le comptage du caissier est gardé.'); load(); }

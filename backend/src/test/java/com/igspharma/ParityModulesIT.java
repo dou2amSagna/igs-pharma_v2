@@ -539,4 +539,56 @@ class ParityModulesIT extends IntegrationTest {
         assertThat(call("GET", "/api/v1/financial-audit", "caissier", null).status()).isEqualTo(403);
         assertThat(call("POST", "/api/v1/financial-audit/reviews", "comptable", Map.of("month", "2026-13x", "checkId", checkId)).status()).isEqualTo(400);
     }
+
+    @Test
+    void officeDocumentsAndPharmaMlRespectRights() throws Exception {
+        // position : lue par toute l'équipe, changée par le pharmacien ; version obligatoire pour ne rien écraser
+        Res pos = call("GET", "/api/v1/office/documents/position", "caissier", null);
+        assertThat(pos.status()).isEqualTo(200);
+        int v = pos.body().path("version").asInt();
+        assertThat(call("PUT", "/api/v1/office/documents/position", "caissier",
+                Map.of("data", Map.of("lat", 14.69), "version", v)).status()).isEqualTo(403);
+        Res saved = call("PUT", "/api/v1/office/documents/position", "titulaire", Map.of("data", Map.of("lat", 14.69, "lng", -17.44), "version", v));
+        assertThat(saved.status()).isEqualTo(200);
+        assertThat(saved.body().path("version").asInt()).isEqualTo(v + 1);
+        assertThat(saved.body().path("data").path("lng").asDouble()).isEqualTo(-17.44);
+        assertThat(call("PUT", "/api/v1/office/documents/position", "titulaire", Map.of("data", Map.of("lat", 1), "version", v)).status())
+                .isEqualTo(409);
+        assertThat(call("GET", "/api/v1/office/documents/inconnu", "titulaire", null).status()).isEqualTo(404);
+        // signature : réservée à ceux qui signent ; secrets Pharma ML : jamais par l'API documents
+        assertThat(call("GET", "/api/v1/office/documents/signature", "caissier", null).status()).isEqualTo(403);
+        assertThat(call("GET", "/api/v1/office/documents/signature", "titulaire", null).status()).isEqualTo(200);
+        // le pharmacien assistant appose la signature mais ne la remplace pas (titulaire seul)
+        Res sig = call("GET", "/api/v1/office/documents/signature", "assistant", null);
+        assertThat(sig.status()).isEqualTo(200);
+        assertThat(call("PUT", "/api/v1/office/documents/signature", "assistant",
+                Map.of("data", Map.of("sign", Map.of("data", "x")), "version", sig.body().path("version").asInt())).status()).isEqualTo(403);
+        assertThat(call("PUT", "/api/v1/office/documents/letterhead", "assistant", Map.of("data", Map.of("model", "moderne"), "version", 0)).status())
+                .isEqualTo(200);
+        assertThat(call("GET", "/api/v1/office/documents/pharmaml_secrets", "titulaire", null).status()).isEqualTo(403);
+        assertThat(call("PUT", "/api/v1/office/documents/pharmaml_secrets", "titulaire", Map.of("data", Map.of())).status()).isEqualTo(403);
+
+        // Pharma ML : mot de passe chiffré, jamais renvoyé ; adresse interne refusée
+        String secret = "pml-" + UUID.randomUUID();
+        UUID laborex = as(() -> jdbc.queryForObject("select id from suppliers where code = 'LABOREX'", UUID.class));
+        Res cfg = call("PUT", "/api/v1/pharmaml/config/" + laborex, "titulaire", Map.of("pwd", secret, "key", "k-" + secret));
+        assertThat(cfg.status()).isEqualTo(200);
+        assertThat(cfg.body().path(laborex.toString()).path("hasPwd").asBoolean()).isTrue();
+        assertThat(call("PUT", "/api/v1/pharmaml/config/" + UUID.randomUUID(), "titulaire", Map.of("pwd", "x")).status()).isEqualTo(404);
+        assertThat(cfg.body().toString()).doesNotContain(secret);
+        assertThat(as(() -> jdbc.queryForObject("select data::text from office_documents where kind = 'pharmaml_secrets'", String.class)))
+                .doesNotContain(secret);
+        assertThat(call("GET", "/api/v1/pharmaml/config", "caissier", null).status()).isEqualTo(403);
+        // codes des articles chez le répartiteur (appris des BL) : acheteurs seulement, fournisseur de la pharmacie
+        assertThat(call("GET", "/api/v1/pharmaml/codes?supplierId=" + laborex, "titulaire", null).status()).isEqualTo(200);
+        assertThat(call("GET", "/api/v1/pharmaml/codes?supplierId=" + UUID.randomUUID(), "titulaire", null).status()).isEqualTo(404);
+        assertThat(call("GET", "/api/v1/pharmaml/codes?supplierId=" + laborex, "caissier", null).status()).isEqualTo(403);
+        Res internal = call("POST", "/api/v1/pharmaml/send", "titulaire", Map.of("sup", laborex, "kind", "test",
+                "lines", List.of(), "cfg", Map.of("mode", "reel", "url", "https://127.0.0.1/pharmaml")));
+        assertThat(internal.status()).isEqualTo(400);
+        assertThat(internal.body().toString()).contains("interne");
+        assertThat(call("POST", "/api/v1/pharmaml/send", "titulaire", Map.of("sup", laborex, "kind", "test",
+                "lines", List.of(), "cfg", Map.of("mode", "reel", "url", "http://example.com/pharmaml"))).status()).isEqualTo(400);
+        assertThat(call("GET", "/api/v1/geo/route?from=abc&to=1,2", "caissier", null).status()).isEqualTo(400);
+    }
 }
