@@ -44,7 +44,7 @@
 <h2>Synthèse</h2>
 <table class="kpi">
     <tr>
-        <td><div class="muted">Fond de caisse</div><strong th:text="${f.money(r.session().openingFloat())}"/></td>
+        <td><div class="muted">Fond de caisse de départ</div><strong th:text="${f.money(r.session().openingFloat())}"/></td>
         <td><div class="muted">Ventes</div><strong th:text="${f.text(sum.get('salesCount'))}"/></td>
         <td><div class="muted" th:text="${'Chiffre d’affaires (' + h.currency() + ')'}"/><strong th:text="${f.money(sum.get('revenue'))}"/></td>
         <td><div class="muted">Panier moyen</div><strong th:text="${f.money(sum.get('averageBasket'))}"/></td>
@@ -52,13 +52,16 @@
     </tr>
     <tr>
         <td><div class="muted">Espèces théoriques</div><strong th:text="${f.money(sum.get('expectedCash'))}"/></td>
-        <td><div class="muted">Espèces comptées</div><strong th:text="${f.money(sum.get('countedCash'))}"/></td>
+        <td><div class="muted">Fond de caisse de clôture</div><strong th:text="${f.money(sum.get('countedCash'))}"/></td>
         <td><div class="muted">Écart</div>
             <strong th:class="${diff == 0 ? 'good' : 'bad'}" th:text="${f.money(diff)}"/></td>
         <td><div class="muted">Tiers payant</div><strong th:text="${f.money(sum.get('thirdPartyAmount'))}"/></td>
         <td><div class="muted">Crédits accordés</div><strong th:text="${f.money(sum.get('creditGranted'))}"/></td>
     </tr>
 </table>
+<p th:if="${netTakings != null}"><strong>Recette nette des ventes (espèces) : </strong><span th:text="${f.money(netTakings)}"/>
+    · attendue <span th:text="${f.money(expectedNet)}"/>
+    · comptage <span th:text="${floatSetAside > 0 ? 'recette seule, fond mis de côté ' + f.money(floatSetAside) + ' ajouté' : 'fond compris'}"/></p>
 <p th:if="${r.session().differenceReason() != null}"><strong>Justification de l'écart : </strong>
     <span th:text="${r.session().differenceReason()}"/></p>
 

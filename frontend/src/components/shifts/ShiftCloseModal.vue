@@ -1,9 +1,18 @@
 <template>
   <AppModal v-if="x && !done" :title="'Clôturer ' + shift.ShiftID" icon="clock" size="lg" @close="$emit('close')">
     <p class="fHint" style="margin-top:0">Comptez votre tiroir coupure par coupure. {{ owner ? '' : 'Vous ne voyez pas l\'écart : le titulaire, si.' }}</p>
+    <!-- fond de caisse : compté avec la recette, ou mis de côté avant de compter (selon l'usage de la pharmacie) -->
+    <div class="floatBox">
+      <div class="tRow"><span class="tl">Fond de caisse de départ</span><b>{{ m(opening) }}</b></div>
+      <label class="dFld"><input v-model="floatIncluded" type="checkbox" @change="rememberChoice">Mon comptage inclut le fond de caisse (je compte tout l'argent du tiroir)</label>
+      <div v-if="!floatIncluded" class="field" style="margin:8px 0 0"><label for="cl-aside">Fond mis de côté, non compté ci-dessous</label><input id="cl-aside" v-model.number="setAside" type="number" min="0" step="any"></div>
+      <p class="fHint" style="margin:6px 0 0">{{ floatIncluded ? 'Comptez la totalité des espèces du tiroir, fond de départ compris.' : 'Comptez seulement la recette : le fond mis de côté est ajouté à votre comptage pour calculer l\'écart.' }}</p>
+    </div>
     <DenomGrid v-model="d" :m="m" />
-    <div class="tRow grand" style="margin-top:10px"><span class="tl">Espèces comptées</span><span>{{ m(total) }}</span></div>
-    <p class="fHint words">{{ cashWords(total) }}</p>
+    <div class="tRow" style="margin-top:10px"><span class="tl">{{ floatIncluded ? 'Espèces comptées' : 'Recette comptée' }}</span><span>{{ m(total) }}</span></div>
+    <div v-if="!floatIncluded" class="tRow"><span class="tl">+ Fond mis de côté</span><span>{{ m(aside) }}</span></div>
+    <div class="tRow grand"><span class="tl">Fond de caisse de clôture</span><span>{{ m(closingCash) }}</span></div>
+    <p class="fHint words">{{ cashWords(closingCash) }}</p>
     <div v-if="Object.keys(electronic).length" class="fGrid" style="margin-top:10px">
       <div v-for="(v, k) in electronic" :key="k" class="field"><label>{{ k }} (prérempli avec les paiements)</label><input v-model.number="electronic[k]" type="number" step="any"></div>
     </div>
@@ -25,6 +34,7 @@
       <div class="sumChips" style="margin-top:12px">
         <div class="sumChip">Factures<b>{{ x.summary.billCount }}</b></div>
         <div class="sumChip">Ventes<b>{{ m(x.summary.totalSales) }}</b></div>
+        <div class="sumChip">Recette nette espèces<b>{{ m(netTakings) }}</b></div>
         <div class="sumChip">Attendu<b>{{ m(x.summary.expectedCash) }}</b></div>
         <div class="sumChip">Écart<b :style="{ color: diff < 0 ? 'var(--danger)' : 'var(--price)' }">{{ m(diff) }}</b></div>
       </div>
@@ -47,7 +57,7 @@ import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
 import { api, java } from '../../api.js';
 import { money, num, r2, fmtDate } from '../../utils/format.js';
-import { denomTotal, cashWords } from '../../utils/cash.js';
+import { denomTotal, cashWords, closeText } from '../../utils/cash.js';
 
 const props = defineProps({ shift: { type: Object, required: true } });
 const emit = defineEmits(['close', 'closed']);
@@ -66,8 +76,18 @@ const reason = ref('');
 const busy = ref(false);
 const done = ref(false);
 const total = computed(() => denomTotal(d.value));
+// choix gardé sur le poste : chaque pharmacie a son habitude (fond compté avec la recette, ou mis de côté)
+const FLOAT_KEY = 'igs.closeFloatIncluded';
+const floatIncluded = ref(localStorage.getItem(FLOAT_KEY) !== 'NO');
+const setAside = ref(0);
+const opening = computed(() => num(x.value && x.value.shift && x.value.shift.OpeningCash));
+const aside = computed(() => (floatIncluded.value ? 0 : Math.max(0, num(setAside.value))));
+const closingCash = computed(() => r2(total.value + aside.value));
+const sm = computed(() => (x.value && x.value.summary) || {});
+const netTakings = computed(() => r2(closingCash.value - opening.value - num(sm.value.cashIn) + num(sm.value.cashOut)));
+function rememberChoice() { try { localStorage.setItem(FLOAT_KEY, floatIncluded.value ? 'YES' : 'NO'); } catch (e) { /* stockage indisponible */ } }
 const hasExpected = computed(() => !!x.value && x.value.summary.expectedCash !== undefined && x.value.summary.expectedCash !== null);
-const diff = computed(() => (hasExpected.value ? r2(total.value - num(x.value.summary.expectedCash)) : 0));
+const diff = computed(() => (hasExpected.value ? r2(closingCash.value - num(x.value.summary.expectedCash)) : 0));
 const sid = () => encodeURIComponent(props.shift.ShiftID);
 
 const filled = (v) => v !== '' && v !== null && v !== undefined && !Number.isNaN(Number(v));
@@ -93,6 +113,7 @@ onMounted(async () => {
   ]));
   if (!r) { emit('close'); return; }
   x.value = r[0];
+  setAside.value = num(r[0].shift && r[0].shift.OpeningCash);
   electronic.value = { ...(r[0].summary.electronic || {}) };
   types.value = r[1].rows || [];
 });
@@ -102,6 +123,7 @@ async function send(differenceReason) {
   try {
     return await api.post('/shifts/' + sid() + '/close', {
       denominations: d.value, electronic: electronic.value, notes: notes.value, differenceReason: differenceReason || null,
+      floatIncluded: floatIncluded.value, floatSetAside: floatIncluded.value ? null : Math.round(aside.value),
       readings: types.value.filter((t) => filled(readings.value[t.code])).map((t) => ({ typeCode: t.code, value: Number(readings.value[t.code]) }))
     });
   } catch (e) {
@@ -118,7 +140,9 @@ async function doClose() {
   const ownerGap = owner.value && diff.value !== 0;
   if (ownerGap && !reason.value.trim()) { ui.toast('Justifiez l\'écart de caisse avant de clôturer.', true); return; }
   const keep = String(session.settings.KeepCashInDrawer || '').toUpperCase() === 'YES';
-  if (!(await ui.confirm('Clôturer', `Espèces comptées : <b>${m(total.value)}</b><br><i>${cashWords(total.value)}</i>.<br>${keep ? 'Les espèces restent dans le tiroir.' : 'Le compté moins le fond d\'ouverture part au coffre.'} La clôture est définitive.`, 'Clôturer'))) return;
+  if (!floatIncluded.value && aside.value <= 0 && !(await ui.confirm('Fond de caisse', 'Vous indiquez avoir mis le fond de côté, mais le montant est à 0. Continuer ?', 'Continuer'))) return;
+  const detail = floatIncluded.value ? `Espèces comptées (fond compris) : <b>${m(total.value)}</b>` : `Recette comptée : <b>${m(total.value)}</b> + fond mis de côté : <b>${m(aside.value)}</b><br>Fond de caisse de clôture : <b>${m(closingCash.value)}</b>`;
+  if (!(await ui.confirm('Clôturer', `${detail}<br><i>${cashWords(closingCash.value)}</i>.<br>${keep ? 'Les espèces restent dans le tiroir.' : 'Le compté moins le fond d\'ouverture part au coffre.'} La clôture est définitive.`, 'Clôturer'))) return;
   busy.value = true;
   try {
     let r = await send(ownerGap ? reason.value.trim() : null);
@@ -153,12 +177,7 @@ async function notifyClose(id) {
   if (!phone) return;
   let r;
   try { r = await api.get('/shifts/' + encodeURIComponent(id) + '/summary'); } catch (e) { return; }
-  const sh = r.shift, sm = r.summary;
-  const lines = [`${session.settings.BusinessName} · clôture de caisse ${sh.ShiftID}`, `Caissier : ${sh.Username}`, `${fmtDate(sh.OpeningTime)} → ${fmtDate(sh.ClosingTime)}`, `Factures : ${sm.billCount}`];
-  if (!sm.blind) { (sm.byMode || []).forEach((b) => lines.push(`${b.mode} : ${m(b.net ?? b.total)}${b.refunded ? ` (dont ${m(b.refunded)} remboursé)` : ''}`)); if (sm.refunds) lines.push(`Remboursements : ${m(sm.refunds)}`); lines.push(`Total ventes : ${m(sm.totalSales)}`, `Espèces attendues : ${m(sm.expectedCash)}`); }
-  lines.push(`Espèces comptées : ${m(sh.ActualCash)}`);
-  if (!sm.blind) lines.push(`Écart : ${m(sh.Difference)}`);
-  const text = encodeURIComponent(lines.join('\n'));
+  const text = encodeURIComponent(closeText(r, session.settings));
   const ch = await ui.ask({ title: 'Prévenir le propriétaire', icon: 'whatsapp', message: 'Envoyer le résumé de la clôture au ' + session.settings.CloseNotifyPhone + ' ?',
     buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'SMS', value: 'sms', cls: 'secondary' }, { label: 'WhatsApp', value: 'wa', cls: 'primary' }] });
   if (ch === 'wa') window.open('https://wa.me/' + phone + '?text=' + text, '_blank', 'noopener');
@@ -168,6 +187,7 @@ async function notifyClose(id) {
 
 <style scoped>
 .words { margin: 2px 0 6px; font-style: italic; text-align: right; }
+.floatBox { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; background: var(--card2, transparent); }
 .secT { display: flex; align-items: center; gap: 6px; margin: 16px 0 4px; font-size: 13.5px; }
 .rGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
 .unit { font-weight: 500; color: var(--muted); }

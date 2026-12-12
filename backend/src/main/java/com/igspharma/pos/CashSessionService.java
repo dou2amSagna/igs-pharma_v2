@@ -76,10 +76,23 @@ public class CashSessionService {
                                   @NotBlank @Size(max = 300) String reason) {
     }
 
-    @Schema(description = "Clôture : comptage, relevés (températures, Woyofal…), justification de l'écart")
+    /**
+     * Clôture : comptage, relevés (températures, Woyofal…), justification de l'écart. Deux usages selon les
+     * pharmacies : tout l'argent du tiroir est compté (fond compris, par défaut), ou le fond de départ est mis de
+     * côté avant de compter la recette seule (floatIncluded = false) : le fond mis de côté est alors ajouté au
+     * comptage pour le calcul de l'écart.
+     */
+    @Schema(description = "Clôture : comptage, relevés, justification de l'écart, fond compris ou mis de côté")
     public record CloseRequest(@NotNull List<@Valid CountLineRequest> counts,
                                @Valid List<ReadingService.ReadingRequest> readings,
-                               @Size(max = 500) String differenceReason, @Size(max = 1000) String notes) {
+                               @Size(max = 500) String differenceReason, @Size(max = 1000) String notes,
+                               @Schema(description = "Le comptage inclut le fond de caisse (défaut : oui)") Boolean floatIncluded,
+                               @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(100_000_000_000L)
+                               @Schema(description = "Fond mis de côté, non compté (défaut : fond de départ)") Long floatSetAside) {
+        public CloseRequest(List<CountLineRequest> counts, List<ReadingService.ReadingRequest> readings,
+                            String differenceReason, String notes) {
+            this(counts, readings, differenceReason, notes, null, null);
+        }
     }
 
     public record SessionResponse(UUID id, String number, String team, UUID cashierId, String cashierName,
@@ -190,10 +203,14 @@ public class CashSessionService {
         }
         CashCount closing = buildCount(req.counts(), CountKind.CLOSING);
         long expected = expectedCash(s);
-        long difference = closing.getTotal() - expected;
+        // fond mis de côté avant le comptage : ajouté au compté (espèces réellement en caisse à la clôture)
+        boolean floatIncluded = !Boolean.FALSE.equals(req.floatIncluded());
+        long setAside = floatIncluded ? 0 : (req.floatSetAside() == null ? s.getOpeningFloat() : req.floatSetAside());
+        long counted = closing.getTotal() + setAside;
+        long difference = counted - expected;
         if (difference != 0 && (req.differenceReason() == null || req.differenceReason().isBlank())) {
             throw new ApiException(ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED, ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED
-                    .defaultMessage(), GlobalExceptionHandler.details("expected", expected, "counted", closing.getTotal(),
+                    .defaultMessage(), GlobalExceptionHandler.details("expected", expected, "counted", counted,
                     "difference", difference));
         }
         closing.setSessionId(s.getId());
@@ -201,11 +218,14 @@ public class CashSessionService {
         readings.record(given, s.getId());
         Map<String, Object> summary = summary(s);
         summary.put("expectedCash", expected);
-        summary.put("countedCash", closing.getTotal());
+        summary.put("countedCash", counted);
         summary.put("difference", difference);
+        summary.put("floatIncluded", floatIncluded);
+        summary.put("floatSetAside", setAside);
+        summary.put("drawerCount", closing.getTotal());
         s.setSummary(summary);
         s.setExpectedCash(expected);
-        s.setCountedCash(closing.getTotal());
+        s.setCountedCash(counted);
         s.setCashDifference(difference);
         s.setDifferenceReason(req.differenceReason());
         s.setNotes(req.notes());
@@ -221,10 +241,11 @@ public class CashSessionService {
                 }
             }
         }
-        ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, closing.getTotal(), difference,
+        ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, counted, difference,
                 req.differenceReason()), seller.userId(), "CashSession", s.getId().toString());
         audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
-                "expected", expected, "counted", closing.getTotal(), "difference", difference));
+                "expected", expected, "counted", counted, "difference", difference, "floatIncluded", floatIncluded,
+                "floatSetAside", setAside));
         return toResponse(s);
     }
 
@@ -379,8 +400,16 @@ public class CashSessionService {
                     .map(e -> e.getKey() + " " + com.igspharma.notification.OwnerAlertService.money(((Number) e.getValue()).longValue()))
                     .collect(java.util.stream.Collectors.joining(" · ")));
         }
-        b.append("\nEspèces attendues ").append(com.igspharma.notification.OwnerAlertService.money(expected))
-                .append(" · comptées ").append(com.igspharma.notification.OwnerAlertService.money(counted));
+        long movesIn = ((Number) sum.getOrDefault("cashIn", 0L)).longValue();
+        long movesOut = ((Number) sum.getOrDefault("cashOut", 0L)).longValue();
+        long setAside = ((Number) sum.getOrDefault("floatSetAside", 0L)).longValue();
+        b.append("\nFond de départ ").append(com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()))
+                .append(" · fond de clôture ").append(com.igspharma.notification.OwnerAlertService.money(counted))
+                .append(setAside > 0 ? " (dont " + com.igspharma.notification.OwnerAlertService.money(setAside) + " de fond mis de côté)" : "");
+        b.append("\nRecette nette espèces ").append(com.igspharma.notification.OwnerAlertService.money(
+                netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)))
+                .append(" · attendue ").append(com.igspharma.notification.OwnerAlertService.money(
+                        netTakings(expected, s.getOpeningFloat(), movesIn, movesOut)));
         if (difference != 0) {
             b.append("\nÉCART : ").append(difference > 0 ? "+" : "").append(com.igspharma.notification.OwnerAlertService.money(difference))
                     .append(why == null || why.isBlank() ? "" : " (" + why.trim() + ")");
@@ -393,6 +422,14 @@ public class CashSessionService {
                     .append(com.igspharma.notification.OwnerAlertService.money(((Number) sum.getOrDefault("voidedTotal", 0L)).longValue())).append(")");
         }
         return b.toString();
+    }
+
+    /**
+     * Recette nette des ventes en espèces : espèces de clôture moins le fond de départ, retraits (coffre, dépenses)
+     * rajoutés et apports retirés. Sur l'attendu, c'est ventes espèces + règlements - remboursements.
+     */
+    static long netTakings(long closingCash, long openingFloat, long cashIn, long cashOut) {
+        return closingCash - openingFloat - cashIn + cashOut;
     }
 
     Map<String, Object> summary(CashSession s) {
