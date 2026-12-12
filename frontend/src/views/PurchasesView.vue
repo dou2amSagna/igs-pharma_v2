@@ -101,15 +101,16 @@
 
   <AppModal v-if="detail" :title="'Achat ' + detail.purchase.PurchaseID" icon="cart" size="xl" @close="detail = null">
     <div class="sumChips">
-      <div class="sumChip">Fournisseur<b>{{ detail.purchase.SupplierName }}</b></div><div class="sumChip">Total<b>{{ m(detail.purchase.Total) }}</b></div>
+      <div class="sumChip">Fournisseur<b>{{ detail.purchase.SupplierName }}</b></div><div class="sumChip">Total HT<b>{{ m(detail.purchase.Subtotal) }}</b></div>
+      <div class="sumChip">TVA<b>{{ m(detail.purchase.TaxAmount) }}</b></div><div class="sumChip">Total TTC<b>{{ m(detail.purchase.Total) }}</b></div>
       <div class="sumChip">Payé<b>{{ m(detail.purchase.PaidAmount) }}</b></div><div class="sumChip">Statut<b>{{ statusLabel(detail.purchase.PaymentStatus) }}</b></div>
       <div class="sumChip">N° facture<b>{{ detail.purchase.InvoiceNo || '—' }}</b></div>
     </div>
     <p v-if="detail.purchase.PendingLines" class="fHint" style="margin:8px 0">{{ detail.purchase.PendingLines }} ligne(s) en attente de complétion : elles n'entreront en stock qu'une fois la péremption renseignée (bouton Modifier).</p>
     <p v-if="session.canWrite('purchases')" class="fHint" style="margin:8px 0">Erreur de quantité, d'article ou de code sur une ligne ? Bouton « Corriger » : le stock est ajusté et le titulaire est prévenu.</p>
     <div class="tScroll"><table class="dt">
-      <thead><tr><th>Produit</th><th>Code</th><th class="num">Qté</th><th class="num">Gratuites</th><th class="num">Qté stock</th><th>Lot</th><th>Péremption</th><th class="num">P.U.</th><th class="num">Total</th><th></th></tr></thead>
-      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span></td><td>{{ it.RawCode || '—' }}</td><td class="num">{{ it.Qty }}</td><td class="num">{{ it.FreeQty || '' }}</td><td class="num">{{ it.StockQty }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
+      <thead><tr><th>Médicament</th><th>Code</th><th class="num">Qté</th><th class="num">Gratuites</th><th class="num">Qté stock</th><th class="num">Prix cession</th><th class="num">TVA %</th><th class="num">Prix public</th><th>Lot</th><th>Péremption</th><th>Livré</th><th class="num">Total HT</th><th></th></tr></thead>
+      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span><span v-if="it.NotDelivered" class="pill warn">avoir à réclamer</span></td><td>{{ it.RawCode || '—' }}</td><td class="num">{{ it.Qty }}</td><td class="num">{{ it.FreeQty || '' }}</td><td class="num">{{ it.NotDelivered ? 0 : it.StockQty }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num">{{ it.TaxRate }}</td><td class="num">{{ it.SalePrice ? m(it.SalePrice) : '—' }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td>{{ it.NotDelivered ? 'Non' : 'Oui' }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
         <td><button v-if="session.canWrite('purchases') && detail.purchase.Validated" class="btn ghost sm" @click="startFix(it)"><AppIcon name="edit" :size="13" />Corriger</button></td></tr></tbody>
     </table></div>
   </AppModal>
@@ -143,29 +144,53 @@
         <div class="field"><label>Référence</label><input v-model="form.paymentRef" type="text" placeholder="VIR-118"></div>
       </template>
     </div>
-    <h4 style="margin:14px 0 8px">Lignes</h4>
-    <div v-for="(ln, i) in form.lines" :key="i" class="fGrid" style="grid-template-columns:2.2fr .6fr .9fr .5fr .8fr 1fr .9fr auto;align-items:end;margin-bottom:8px">
-      <div class="field" style="margin:0"><label v-if="i === 0">Produit</label><ComboBox v-model="ln.name" :options="productOpts" :free="false" :create="canCreateProduct ? 'Créer la fiche' : ''"
-        @update:model-value="(v) => { if (ln.productId && v !== ln.pickedName) ln.productId = ''; }" @pick="(o) => pickProduct(ln, o.row)" @create="(t) => askNewProduct(ln, t)" /></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Qté</label><input v-model.number="ln.qty" type="number" step="any" min="0"></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Prix / unité achat</label><input v-model.number="ln.rate" type="number" step="any" min="0"></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Taxe %</label><input v-model.number="ln.taxRate" type="number" step="any" min="0"></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Lot</label><input v-model="ln.batchNo" type="text"></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Péremption</label><input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" :class="'exp-' + (expiryState(ln.expiryDate) || 'none')" :title="expiryHint(ln.expiryDate)"></div>
-      <div class="field" style="margin:0"><label v-if="i === 0">Total ligne</label><input :value="m(lineTotal(ln))" readonly></div>
-      <button class="rowBtn del" :disabled="form.lines.length === 1" @click="form.lines.splice(i, 1)"><AppIcon name="trash" :size="14" /></button>
-      <div v-if="ln.productId && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint" style="grid-column:1/-1;margin-top:-4px">{{ expiryHint(ln.expiryDate) }} — la ligne sera enregistrée en attente de complétion, hors stock.</div>
-      <div v-if="ln.factor > 1" class="hint" style="grid-column:1/-1;margin-top:-4px">→ {{ fmtNum(num(ln.qty) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
-      <div v-if="ln.created" class="hint" style="grid-column:1/-1;margin-top:-4px;color:var(--price)">Fiche créée pour ce BL.</div>
+    <h4 style="margin:14px 0 8px">Saisie manuelle du bon de livraison</h4>
+    <div class="scanBar">
+      <AppIcon name="search" :size="15" />
+      <input v-model="scan" type="text" :placeholder="'Scanner ou taper le code ' + supLabel + ' / CIP / code-barres, ou le nom'" @keydown.enter.prevent="scanAdd">
+      <button class="btn secondary sm" :disabled="!String(scan).trim()" @click="scanAdd"><AppIcon name="plus" :size="13" />Ajouter</button>
     </div>
-    <div class="rowFlex" style="gap:8px;flex-wrap:wrap;align-items:center">
+    <div class="tScroll blWrap"><div class="blGrid blHead">
+      <span>Médicament</span><span>Code {{ supLabel }}</span><span class="r">Qté</span><span class="r">Gratuites</span><span class="r">Prix cession</span><span>TVA %</span>
+      <span class="r">Prix public</span><span>Lot</span><span>Péremption</span><span>Livré</span><span class="r">Total HT</span><span></span>
+    </div>
+    <template v-for="(ln, i) in form.lines" :key="i">
+      <div class="blGrid" :class="{ off: ln.delivered === false }">
+        <ComboBox v-model="ln.name" :options="productOpts" :free="false" :create="canCreateProduct ? 'Créer la fiche' : ''" placeholder="Nom, DCI, CIP..."
+          @update:model-value="(v) => { if (ln.productId && v !== ln.pickedName) ln.productId = ''; }" @pick="(o) => pickProduct(ln, o.row)" @create="(t) => askNewProduct(ln, t)" />
+        <input v-model="ln.supplierCode" type="text" maxlength="60" :placeholder="'code ' + supLabel" title="Code de l'article chez le fournisseur (retenu pour les prochains BL)">
+        <input v-model.number="ln.qty" class="r" type="number" step="any" min="0" title="Quantité facturée">
+        <input v-model.number="ln.freeQty" class="r" type="number" step="1" min="0" title="Boîtes gratuites données en plus par le fournisseur (UG) : elles entrent en stock sans être facturées">
+        <input v-model.number="ln.rate" class="r" type="number" step="any" min="0" title="Prix cession HT (prix d'achat d'une boîte)">
+        <select v-model.number="ln.taxRate" title="TVA de la ligne"><option v-for="t in vatOptions(ln)" :key="t" :value="t">{{ t }} %</option></select>
+        <input v-model.number="ln.salePrice" class="r" type="number" step="any" min="0" :readonly="!canPrice"
+          :title="canPrice ? 'Prix public (prix de vente) : la fiche article est mise à jour à l\'entrée en stock' : 'Prix de vente de la fiche ; le changer demande le droit « Modifier les prix »'">
+        <input v-model="ln.batchNo" type="text" maxlength="60" :placeholder="ln.lastLot ? 'dernier : ' + ln.lastLot : 'n° de lot'">
+        <input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" :class="ln.delivered === false ? '' : 'exp-' + (expiryState(ln.expiryDate) || 'none')"
+          :title="expiryHint(ln.expiryDate)" @input="maskExpiry(ln)">
+        <button class="livre" :class="ln.delivered === false ? 'no' : 'yes'" :title="ln.delivered === false ? 'Facturé mais non livré : hors stock, avoir à réclamer' : 'Livré : entre en stock'" @click="ln.delivered = ln.delivered === false">{{ ln.delivered === false ? 'Non' : 'Oui' }}</button>
+        <span class="r tot">{{ m(lineHt(ln)) }}<small v-if="ln.delivered === false">avoir attendu</small></span>
+        <button class="rowBtn del" :disabled="form.lines.length === 1" title="Retirer la ligne" @click="form.lines.splice(i, 1)"><AppIcon name="trash" :size="14" /></button>
+      </div>
+      <div v-if="ln.productId && ln.delivered !== false && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint blHint">{{ expiryHint(ln.expiryDate) }} — la ligne sera enregistrée en attente de complétion, hors stock.</div>
+      <div v-if="ln.factor > 1" class="hint blHint">→ {{ fmtNum((num(ln.qty) + num(ln.freeQty)) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
+      <div v-if="ln.productId && canPrice && num(ln.salePrice) > 0 && ln.catalogSale && num(ln.salePrice) !== ln.catalogSale" class="hint blHint" style="color:var(--price)">Prix public : {{ m(ln.catalogSale) }} → {{ m(ln.salePrice) }} sur la fiche à l'entrée en stock.</div>
+      <div v-if="ln.created" class="hint blHint" style="color:var(--price)">Fiche créée pour ce BL.</div>
+    </template></div>
+    <div class="rowFlex" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
       <button class="btn secondary sm" @click="form.lines.push(blankLine())"><AppIcon name="plus" :size="13" />Ajouter une ligne</button>
       <button v-if="canCreateProduct" class="btn ghost sm" @click="askNewProduct(null, '')"><AppIcon name="box" :size="13" />Nouveau produit (absent du catalogue)</button>
       <span class="fHint">{{ canCreateProduct ? 'Produit introuvable dans la liste : tapez son nom puis « Créer la fiche », sans quitter le BL.' : 'Produit absent du catalogue : sa fiche est créée par un utilisateur qui a le droit « Créer et modifier les articles ».' }}</span>
     </div>
-    <div class="tRow grand" style="margin-top:12px"><span class="tl">Total de l'achat</span><span>{{ m(total) }}</span></div>
+    <div class="sumChips" style="margin-top:12px">
+      <div class="sumChip">Boîtes<b>{{ fmtNum(totals.boxes) }}</b></div>
+      <div class="sumChip">Total HT<b>{{ m(totals.ht) }}</b></div>
+      <div class="sumChip">TVA<b>{{ m(totals.vat) }}</b></div>
+      <div class="sumChip">Total TTC<b>{{ m(totals.ttc) }}</b></div>
+      <div v-if="totals.missing" class="sumChip warn">Non livré (avoir à réclamer)<b>{{ m(totals.missing) }}</b></div>
+    </div>
     <div class="field"><label>Notes</label><input v-model="form.notes" type="text"></div>
-    <template #footer><button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer l'achat</button></template>
+    <template #footer><button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer l'entrée en stock</button></template>
   </AppModal>
 
   <!-- fiche d'un produit absent du catalogue, créée par-dessus le BL en cours de saisie -->
@@ -269,7 +294,7 @@ function productCreated(r) {
   if (!p || !p.ProductID || !form.value) return;
   if (!pos.products.some((x) => x.ProductID === p.ProductID)) pos.products.push(p);
   let ln = target && form.value.lines.includes(target) ? target : form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
-  if (!ln) { ln = blankLine(); form.value.lines.push(ln); }
+  if (!ln) { form.value.lines.push(blankLine()); ln = form.value.lines[form.value.lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
   const rate = num(ln.rate);
   ln.name = p.ProductName;
   pickProduct(ln, p);
@@ -284,7 +309,8 @@ const invCols = [
 ];
 const cols = [
   { key: 'PurchaseID', label: 'Achat' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
-  { key: 'InvoiceNo', label: 'Facture' }, { key: 'Total', label: 'Total', num: true }, { key: 'PaidAmount', label: 'Payé', num: true },
+  { key: 'InvoiceNo', label: 'Facture' }, { key: 'Subtotal', label: 'Total HT', num: true, format: (v) => m(v) },
+  { key: 'TaxAmount', label: 'TVA', num: true, format: (v) => m(v) }, { key: 'Total', label: 'Total TTC', num: true }, { key: 'PaidAmount', label: 'Payé', num: true },
   { key: 'PaymentStatus', label: 'Statut' }, { key: 'Status', label: 'Réception' }, { key: 'CreatedBy', label: 'Par' }
 ];
 /** Explication de l'état d'une péremption saisie (MM/AAAA, JJ/MM/AAAA…). */
@@ -297,9 +323,59 @@ function expiryHint(v) {
 }
 const supplierOpts = computed(() => suppliers.value.filter((s) => s.Status === 'Active').map((s) => ({ label: s.SupplierName, row: s })));
 const productOpts = computed(() => pos.products.map((p) => ({ label: p.ProductName, row: p })));
-const blankLine = () => ({ productId: '', name: '', qty: '', rate: '', taxRate: 0, factor: 1, batchNo: '', expiryDate: '' });
-const lineTotal = (ln) => r2(num(ln.qty) * num(ln.rate) * (1 + num(ln.taxRate) / 100));
-const total = computed(() => (form.value ? r2(form.value.lines.reduce((a, ln) => a + lineTotal(ln), 0)) : 0));
+// Ligne du BL saisi à la main, terminologie d'IGS en ligne : prix cession (achat HT), gratuites (UG), TVA, prix public (vente)
+const blankLine = () => ({ productId: '', name: '', supplierCode: '', qty: '', freeQty: '', rate: '', taxRate: 0, salePrice: '', catalogSale: 0, factor: 1, batchNo: '', lastLot: '', expiryDate: '', delivered: true });
+/** Total HT d'une ligne : quantité facturée × prix cession (les gratuites ne sont pas facturées). */
+const lineHt = (ln) => r2(num(ln.qty) * num(ln.rate));
+const totals = computed(() => {
+  const t = { boxes: 0, ht: 0, vat: 0, ttc: 0, missing: 0 };
+  (form.value ? form.value.lines : []).forEach((ln) => {
+    const ht = lineHt(ln);
+    t.ht += ht;
+    t.vat += ht * num(ln.taxRate) / 100;
+    if (ln.delivered === false) t.missing += ht * (1 + num(ln.taxRate) / 100);
+    else t.boxes += num(ln.qty) + num(ln.freeQty);
+  });
+  t.ht = r2(t.ht); t.vat = Math.round(t.vat); t.ttc = r2(t.ht + t.vat); t.missing = Math.round(t.missing);
+  return t;
+});
+/** TVA au Sénégal : 0 % (médicaments) ou 18 % (parapharmacie) ; un autre taux déjà sur la fiche reste proposé. */
+const vatOptions = (ln) => [...new Set([0, 18, num(ln.taxRate)])].sort((a, b) => a - b);
+/** Droit « Modifier les prix » : le prix public saisi met à jour la fiche article. */
+const canPrice = computed(() => session.isAdmin || ((session.permissions && session.permissions.javaPermissions) || []).includes('price:write'));
+const supLabel = computed(() => (form.value && form.value.supplierName ? form.value.supplierName.split(/\s+/)[0] : 'fournisseur'));
+/** Péremption tapée en chiffres seuls : « 0628 » ou « 062028 » devient 06/28, 06/2028 (JJ/MM/AAAA reste accepté). */
+function maskExpiry(ln) {
+  const v = String(ln.expiryDate || '');
+  if (/^\d{3,6}$/.test(v)) ln.expiryDate = v.slice(0, 2) + '/' + v.slice(2);
+}
+const isoToMonth = (d) => (d && /^\d{4}-\d{2}/.test(d) ? d.slice(5, 7) + '/' + d.slice(0, 4) : '');
+const scan = ref('');
+/** Barre « Scanner ou taper » : code-barres, CIP, code interne ou nom ; même article déjà saisi : +1 en quantité. */
+function scanAdd() {
+  const t = String(scan.value || '').trim();
+  if (!t || !form.value) return;
+  const low = t.toLowerCase();
+  const byCode = pos.products.find((p) => [p.Barcode, p.ProductCode].some((c) => c && String(c).toLowerCase() === low));
+  const byName = byCode ? null : pos.products.filter((p) => String(p.ProductName || '').toLowerCase().includes(low));
+  const p = byCode || (byName && byName.length === 1 ? byName[0] : null);
+  if (!p) {
+    if (byName && byName.length > 1) { ui.toast(byName.length + ' articles correspondent : précisez, ou choisissez-le dans la liste d\'une ligne.', true); return; }
+    if (canCreateProduct.value) askNewProduct(null, t); else ui.toast('Article introuvable dans le catalogue : ' + t, true);
+    scan.value = '';
+    return;
+  }
+  const same = form.value.lines.find((l) => l.productId === p.ProductID && l.delivered !== false);
+  if (same) same.qty = num(same.qty) + 1;
+  else {
+    let ln = form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
+    if (!ln) { form.value.lines.push(blankLine()); ln = form.value.lines[form.value.lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
+    ln.name = p.ProductName;
+    pickProduct(ln, p);
+    ln.qty = 1;
+  }
+  scan.value = '';
+}
 
 async function load() { const r = await ui.run('Chargement...', () => api.get('/modules/purchases')); if (r) rows.value = r.rows; if (tab.value === 'inv') loadInv(); }
 async function loadInv() { const r = await api.get('/purchases/invoices?filter=' + invFilter.value).catch((e) => { ui.toast(e.message, true); return null; }); if (r) inv.value = r; }
@@ -355,7 +431,22 @@ function pickProduct(ln, p) {
   ln.created = false;
   ln.factor = num(p.ConversionFactor) || 1;
   ln.rate = r2(num(p.PurchasePrice) * ln.factor);
-  ln.taxRate = 0;
+  ln.taxRate = num(p.TaxRate);
+  ln.catalogSale = num(p.SellingPrice);
+  ln.salePrice = ln.catalogSale || '';
+  prefill(ln, p.ProductID);
+}
+/** Dernières valeurs de la fiche : prix public, TVA, dernière péremption, dernier lot, code chez ce fournisseur. */
+async function prefill(ln, productId) {
+  const sid = form.value && form.value.supplierId;
+  const e = await api.get('/purchases/last-entry/' + encodeURIComponent(productId) + (sid ? '?supplierId=' + encodeURIComponent(sid) : '')).catch(() => null);
+  if (!e || ln.productId !== productId) return;
+  ln.catalogSale = num(e.salePrice);
+  if (!num(ln.salePrice) || num(ln.salePrice) === num(e.salePrice)) ln.salePrice = num(e.salePrice) || '';
+  ln.taxRate = num(e.vatRate);
+  if (!String(ln.expiryDate || '').trim() && e.lastExpiry) ln.expiryDate = isoToMonth(e.lastExpiry);
+  ln.lastLot = e.lastLot || '';
+  if (!String(ln.supplierCode || '').trim() && e.supplierCode) ln.supplierCode = e.supplierCode;
 }
 async function save() {
   const f = form.value;
@@ -365,12 +456,18 @@ async function save() {
   if (unpicked) { ui.toast('Choisissez le produit dans la liste pour la ligne « ' + (unpicked.name || 'sans produit') + ' »' + (canCreateProduct.value ? ' ou créez sa fiche (option « Créer la fiche » de la liste).' : '.'), true); return; }
   const kept = f.lines.filter((l) => l.productId && num(l.qty) > 0);
   if (!kept.length) { ui.toast('Ajoutez au moins une ligne avec une quantité.', true); return; }
-  const items = kept.map((l) => ({ productId: l.productId, productName: l.name, qty: num(l.qty), rate: num(l.rate), taxRate: num(l.taxRate), conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(), expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null }));
-  const waiting = kept.filter((l) => expiryState(l.expiryDate) !== 'ok');
+  const items = kept.map((l) => ({
+    productId: l.productId, productName: l.name, supplierCode: (l.supplierCode || '').trim(), qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate),
+    salePrice: canPrice.value ? num(l.salePrice) : 0, delivered: l.delivered !== false, conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(),
+    expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null
+  }));
+  const waiting = kept.filter((l) => l.delivered !== false && expiryState(l.expiryDate) !== 'ok');
   if (waiting.length) {
     const go = await ui.confirm('Lignes sans péremption valide', waiting.length + ' ligne(s) sans date de péremption valide (' + waiting.map((l) => l.name).join(', ') + ') : elles seront enregistrées en attente de complétion et n\'entreront en stock qu\'une fois complétées (bouton Modifier du tableau). Les autres lignes entrent en stock tout de suite.', 'Enregistrer quand même');
     if (!go) return;
   }
+  const missing = kept.filter((l) => l.delivered === false);
+  if (missing.length && !(await ui.confirm('Lignes non livrées', missing.length + ' ligne(s) facturée(s) mais non livrée(s) (' + missing.map((l) => l.name).join(', ') + ') : comptées dans la facture, elles n\'entrent pas en stock. Montant à réclamer en avoir au fournisseur : ' + m(totals.value.missing) + '.', 'Enregistrer'))) return;
   const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), items }));
   if (r) {
     ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
@@ -443,7 +540,31 @@ async function confirmDelete() {
 // hub : onglet imposé par la page « Achat / Approvisionnement » (in = réceptions, inv = factures fournisseurs)
 const props = defineProps({ hub: { type: String, default: '' } });
 watch(() => props.hub, (k) => { if (k && k !== tab.value) { tab.value = k; if (k === 'inv') loadInv(); } });
-onMounted(() => { if (props.hub) tab.value = props.hub; load(); });
+/** Réception d'une commande Pharma ML : saisie manuelle du BL préremplie (fournisseur, référence, quantités servies, prix). */
+async function openPrefill() {
+  let p = null;
+  try { p = JSON.parse(sessionStorage.getItem('igs.blPrefill') || 'null'); sessionStorage.removeItem('igs.blPrefill'); } catch (e) { p = null; }
+  if (!p || !Array.isArray(p.lines)) return;
+  await openNew();
+  if (!form.value) return;
+  const f = form.value;
+  const sup = suppliers.value.find((s) => s.SupplierID === p.supplierId);
+  f.supplierId = sup ? sup.SupplierID : ''; f.supplierName = sup ? sup.SupplierName : '';
+  f.invoiceNo = p.invoiceNo || ''; f.notes = p.notes || '';
+  f.lines = [];
+  p.lines.forEach((x) => {
+    const prod = pos.products.find((y) => y.ProductID === x.productId);
+    if (!prod) return;
+    f.lines.push(blankLine());
+    const ln = f.lines[f.lines.length - 1];
+    ln.name = prod.ProductName;
+    pickProduct(ln, prod);
+    ln.qty = x.qty;
+    if (Number(x.rate) > 0) ln.rate = r2(Number(x.rate) * (ln.factor || 1));
+  });
+  if (!f.lines.length) f.lines.push(blankLine());
+}
+onMounted(() => { if (props.hub) tab.value = props.hub; load(); if (!props.hub || props.hub === 'in') openPrefill(); });
 </script>
 
 <style scoped>
@@ -457,4 +578,21 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .delAlert .ic { flex: none; margin-top: 2px; }
 .delAlert.block { background: var(--warn-bg); color: var(--warn-ink); }
 .expHint { color: var(--warn-ink, #b26a00); }
+/* saisie manuelle du BL (colonnes d'IGS en ligne) */
+.scanBar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); }
+.scanBar input { flex: 1; border: 0; background: transparent; outline: none; min-width: 0; padding: 4px 0; }
+.blWrap { padding-bottom: 4px; }
+.blGrid { display: grid; grid-template-columns: minmax(200px, 2.2fr) 92px 64px 64px 92px 72px 92px 92px 92px 52px 100px 34px; gap: 6px; align-items: center; min-width: 1100px; margin-bottom: 6px; }
+.blGrid > input, .blGrid > select { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); color: var(--ink); font: inherit; }
+.blGrid > input.r, .blGrid .r { text-align: right; }
+.blGrid > input[readonly] { background: var(--soft, rgba(0,0,0,.04)); }
+.blHead { font-size: 11.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .02em; margin-bottom: 4px; }
+.blGrid.off > *:not(.livre):not(.del) { opacity: .55; }
+.blGrid .tot { font-weight: 800; display: flex; flex-direction: column; line-height: 1.15; }
+.blGrid .tot small { font-weight: 600; font-size: 10.5px; color: var(--warn-ink, #b26a00); }
+.livre { border: 1px solid; border-radius: 8px; padding: 6px 0; font-weight: 800; cursor: pointer; }
+.livre.yes { background: var(--ok-bg, #e8f5e9); color: var(--ok-ink, #1a7f37); }
+.livre.no { background: var(--bad-bg, #fdecea); color: var(--bad-ink, #c62828); }
+.blHint { margin: -2px 0 6px; min-width: 1100px; }
+.sumChip.warn { color: var(--warn-ink, #b26a00); border-color: currentColor; }
 </style>

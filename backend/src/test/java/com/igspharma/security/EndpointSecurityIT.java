@@ -67,7 +67,9 @@ class EndpointSecurityIT extends IntegrationTest {
     /** Données communes à tout utilisateur connecté de la pharmacie (listes, identité visuelle, coupures). */
     static final Set<String> COMMON_READS = Set.of("GET /api/v1/catalog/reference-values", "GET /api/v1/settings/branding",
             "GET /api/v1/duties", "GET /api/v1/duties/upcoming",
-            "GET /api/v1/settings/cash-denominations", "GET /api/v1/settings/pharmacy");
+            "GET /api/v1/settings/cash-denominations", "GET /api/v1/settings/pharmacy",
+            // outils de l'officine : position et documents partagés (signature et Pharma ML contrôlés par le service)
+            "GET /api/v1/office/documents/{kind}", "GET /api/v1/geo/route", "GET /api/v1/geo/search", "GET /api/v1/geo/reverse");
 
     private static final Pattern AUTHORITY = Pattern.compile("'((?:PERM|PLATFORM)_[A-Za-z_:]+)'");
 

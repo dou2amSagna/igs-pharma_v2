@@ -104,7 +104,22 @@ public final class PurchasingDtos {
                                       @Min(0) int quantity, @Min(0) Integer freeQuantity,
                                       @Size(max = 60) String lotNumber, LocalDate expiryDate, @Min(0) Long unitPrice,
                                       @DecimalMin("0") @DecimalMax("100") BigDecimal vatRate, Boolean forRetail,
-                                      @Min(0) Long retailPrice, Boolean ignored) {
+                                      @Min(0) Long retailPrice, Boolean ignored,
+                                      @Schema(description = "Prix public : prix de vente de la fiche, mis à jour à l'entrée en stock")
+                                      @Min(0) Long salePrice,
+                                      @Schema(description = "Ligne facturée mais non livrée : hors stock, avoir à réclamer")
+                                      Boolean notDelivered) {
+        public DeliveryLineRequest(UUID productId, String rawCode, String rawLabel, int quantity, Integer freeQuantity,
+                                   String lotNumber, LocalDate expiryDate, Long unitPrice, BigDecimal vatRate, Boolean forRetail,
+                                   Long retailPrice, Boolean ignored) {
+            this(productId, rawCode, rawLabel, quantity, freeQuantity, lotNumber, expiryDate, unitPrice, vatRate, forRetail,
+                    retailPrice, ignored, null, null);
+        }
+    }
+
+    /** Dernières valeurs d'un article pour préremplir une ligne de BL (saisie manuelle). */
+    public record LastEntry(UUID productId, long purchasePrice, long salePrice, BigDecimal vatRate, LocalDate lastExpiry,
+                            String lastLot, String supplierCode, Long lastUnitPrice, LocalDate lastDeliveredOn) {
     }
 
     public record DeliveryRequest(@NotNull UUID supplierId, UUID orderId, @Size(max = 60) String supplierReference,
@@ -190,7 +205,7 @@ public final class PurchasingDtos {
                                        Integer orderedQty, boolean forRetail, Long retailPrice,
                                        Long suggestedRetailPrice, Long currentPurchasePrice, boolean priceChanged,
                                        boolean ignored, UUID batchId, boolean awaitingCompletion,
-                                       List<String> warnings) {
+                                       List<String> warnings, Long salePrice, boolean notDelivered) {
     }
 
     public record DeliveryResponse(UUID id, String number, UUID supplierId, String supplierName, UUID orderId,

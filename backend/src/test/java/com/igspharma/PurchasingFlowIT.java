@@ -461,4 +461,36 @@ class PurchasingFlowIT extends IntegrationTest {
             assertThat(t.productId()).isEqualTo(created.get(1).productId());
         });
     }
+
+    @Test
+    void manualEntryUpdatesSalePriceAndKeepsUndeliveredLinesOutOfStock() {
+        var sup = laborex();
+        String tag = Long.toString(System.nanoTime() % 1_000_000);
+        UUID a = product("ZQX PRIX PUBLIC " + tag, null, 0, 0);
+        UUID b = product("ZQX NON LIVRE " + tag, null, 0, 0);
+        LocalDate expiry = LocalDate.now().plusYears(2).withDayOfMonth(1);
+        var d = asDemo(() -> deliveries.create(new PurchasingDtos.DeliveryRequest(sup.id(), null, "BL-MAN-" + tag, null, null, List.of(
+                new PurchasingDtos.DeliveryLineRequest(a, null, null, 10, 2, "L" + tag, expiry, 1100L, new java.math.BigDecimal("18"),
+                        false, null, false, 1700L, false),
+                new PurchasingDtos.DeliveryLineRequest(b, null, null, 3, 0, null, null, 500L, null, false, null, false, null, true)))));
+        assertThat(d.lines().get(1).notDelivered()).isTrue();
+        assertThat(d.lines().get(1).warnings()).anySatisfy(w -> assertThat(w).contains("Non livrée"));
+        var v = asDemo(() -> deliveries.validate(d.id(), null));
+        // facture : les deux lignes (la non livrée est à réclamer en avoir) ; TVA 18 % sur la première
+        assertThat(v.totalHt()).isEqualTo(10 * 1100L + 3 * 500L);
+        assertThat(v.totalVat()).isEqualTo(Math.round(10 * 1100L * 0.18));
+        assertThat(asDemo(() -> catalog.get(a)).salePriceBox()).isEqualTo(1700);
+        assertThat(asDemo(() -> catalog.get(a)).purchasePriceBox()).isEqualTo(1100);
+        assertThat(asDemo(() -> jdbc.queryForObject("select coalesce(sum(sealed_boxes), 0) from batches where product_id = ?",
+                Integer.class, a))).isEqualTo(12);
+        assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from batches where product_id = ?", Integer.class, b))).isZero();
+
+        // préremplissage de la ligne suivante : prix public, péremption et lot du dernier arrivage
+        var last = asDemo(() -> deliveries.lastEntry(a, sup.id()));
+        assertThat(last.salePrice()).isEqualTo(1700);
+        assertThat(last.purchasePrice()).isEqualTo(1100);
+        assertThat(last.lastExpiry()).isEqualTo(expiry);
+        assertThat(last.lastLot()).isEqualTo("L" + tag);
+        assertThat(last.lastUnitPrice()).isEqualTo(1100);
+    }
 }

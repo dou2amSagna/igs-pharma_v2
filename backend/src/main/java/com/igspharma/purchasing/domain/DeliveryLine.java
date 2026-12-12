@@ -47,6 +47,11 @@ public class DeliveryLine extends TenantScoped {
     @Column(nullable = false)
     private boolean forRetail;
     private Long retailPrice;
+    /** Prix public saisi sur la ligne : prix de vente de la fiche, mis à jour à l'entrée en stock. */
+    private Long salePrice;
+    /** Ligne facturée mais non livrée : hors stock, comptée dans la facture (avoir à réclamer). */
+    @Column(nullable = false)
+    private boolean notDelivered;
     @Column(nullable = false)
     private boolean ignored;
     private UUID batchId;

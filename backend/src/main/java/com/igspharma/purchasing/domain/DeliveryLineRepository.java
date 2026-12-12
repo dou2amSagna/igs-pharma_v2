@@ -35,4 +35,14 @@ public interface DeliveryLineRepository extends JpaRepository<DeliveryLine, UUID
             group by d.supplier_id
             """, nativeQuery = true)
     List<Object[]> pricesByProduct(@Param("productId") UUID productId);
+
+    /** Dernière ligne livrée d'un article (BL validés) : unit_price, lot_number, expiry_date, delivered_on, vat_rate. */
+    @Query(value = """
+            select l.unit_price, l.lot_number, l.expiry_date, d.delivered_on, l.vat_rate
+            from delivery_lines l join deliveries d on d.id = l.delivery_id
+            where d.status = 'VALIDATED' and l.product_id = :productId and not l.ignored and not l.not_delivered
+            order by d.delivered_on desc, d.created_at desc, l.line_no desc
+            limit 1
+            """, nativeQuery = true)
+    List<Object[]> lastLine(@Param("productId") UUID productId);
 }

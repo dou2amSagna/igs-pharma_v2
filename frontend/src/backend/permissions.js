@@ -31,6 +31,10 @@ const READ = {
   messages: [],
   cards: [],
   documents: [],
+  // outils de l'officine : position et assistance administrative (lecture : toute l'équipe), Pharma ML (achats)
+  position: [],
+  admindocs: [],
+  pharmaml: ['purchase:manage'],
   mailreg: ['settings:write', 'hr:manage', 'finance:write'],
   requests: ['pos:sell', 'purchase:manage', 'stock:read'],
   hr: ['hr:manage'],
@@ -53,7 +57,7 @@ const WRITE = {
   products: ['catalog:write'], inventory: ['stock:adjust'], inventories: ['inventory:count'],
   purchases: ['purchase:manage'], suppliers: ['purchase:manage'], customers: ['pos:sell', 'credit:manage'],
   insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
-  shifts: ['cash:session'], me: [], messages: [], cards: [], documents: [], mailreg: ['settings:write', 'hr:manage', 'finance:write'], requests: ['purchase:manage', 'stock:adjust'], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
+  shifts: ['cash:session'], me: [], messages: [], cards: [], documents: [], position: ['settings:write', 'rx:validate'], admindocs: ['settings:write', 'rx:validate'], pharmaml: ['purchase:manage'], mailreg: ['settings:write', 'hr:manage', 'finance:write'], requests: ['purchase:manage', 'stock:adjust'], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
   importexport: ['import:run'], users: ['users:manage'], lists: ['settings:write'], settings: ['settings:write'],
   offline: ['device:manage'], supervision: ['supervision:access']
 };

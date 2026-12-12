@@ -86,6 +86,12 @@ public class PurchasingController {
         return suppliers.prices(productId);
     }
 
+    @Operation(summary = "Préremplissage d'une ligne de BL : prix cession, prix public, TVA, dernière péremption, lot, code fournisseur")
+    @GetMapping("/products/{productId}/last-entry")
+    public PurchasingDtos.LastEntry lastEntry(@PathVariable UUID productId, @RequestParam(required = false) UUID supplierId) {
+        return deliveries.lastEntry(productId, supplierId);
+    }
+
     // -------------------------------------------------------------- commandes
 
     @Operation(summary = "Articles à commander (seuils, ventes récentes, stock, quantités déjà en commande)")
@@ -194,7 +200,8 @@ public class PurchasingController {
     }
 
     @Operation(summary = "Créer en une fois les fiches des produits d'un BL absents du catalogue (référentiel repris par le code, pas de doublon)")
-    @PreAuthorize("hasAuthority('PERM_purchase:manage') and hasAuthority('PERM_catalog:write')")
+    // création de fiches : même droit que dans le catalogue (« Créer et modifier les articles »), suffisant seul
+    @PreAuthorize("hasAuthority('PERM_catalog:write')")
     @PostMapping("/deliveries/import/products")
     public List<com.igspharma.purchasing.DeliveryImportService.CreatedProduct> importProducts(
             @Valid @RequestBody com.igspharma.purchasing.DeliveryImportService.CreateProductsRequest req) {

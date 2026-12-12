@@ -44,3 +44,11 @@
 .vcImgOut{margin-top:12px}.vcImgOut img{width:100%;border-radius:10px;border:1px solid var(--line)}
 .vcExport{position:fixed;left:-9999px;top:0;display:flex;gap:24px;padding:16px;background:transparent}.vcExport .vcFace{position:relative;inset:auto;width:428px;height:270px;transform:none;backface-visibility:visible;animation:none}
 @media (prefers-reduced-motion:reduce){.vcCard,.vcSheen,.vcDot,.vcCross,.vcScan,.vcStage{animation:none}}
+
+/* planche A4 recto verso des cartes de visite */
+.vsRows{display:grid;gap:6px;max-height:260px;overflow:auto;padding-right:4px}.vsRow{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--line);border-radius:10px}.vsRow.on{border-color:var(--brand);background:var(--brand-soft,#e6f0ef)}.vsRow span{flex:1;min-width:0}.vsRow small{display:block;color:var(--muted);font-size:12px}.vsRow input{width:74px;text-align:center}
+.vsRow .vsFill{font-size:12px;padding:4px 8px}
+.vsOpts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:12px}
+.vsSum{margin:12px 0 0;padding:10px 12px;border-radius:10px;background:var(--brand-soft,#e6f0ef);font-weight:600;font-size:13.5px}
+.vsPages{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px}.vsPages figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:4px}.vsPages img{width:190px;border:1px solid var(--line);box-shadow:0 3px 10px rgba(0,0,0,.08);background:#fff}.vsPages figcaption{font-size:12px;color:var(--muted)}
+.waHelp{margin-top:10px;font-size:13px}.waHelp summary{cursor:pointer;color:var(--brand);font-weight:600}.waHelp ol{margin:8px 0 0;padding-left:20px;line-height:1.6}
