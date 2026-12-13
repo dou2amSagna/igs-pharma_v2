@@ -63,6 +63,8 @@ class PurchasingFlowIT extends IntegrationTest {
     @Autowired PayablesService payables;
     @Autowired DeliveryImportService deliveryImport;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired com.igspharma.purchasing.PurchaseDraftService drafts;
+    @Autowired com.fasterxml.jackson.databind.ObjectMapper mapper;
 
     private Tenant demo;
 
@@ -283,6 +285,108 @@ class PurchasingFlowIT extends IntegrationTest {
                 Long.class, d.id().toString()))).isEqualTo(2);
         assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from notifications where message_type = 'DELIVERY_CORRECTED'",
                 Long.class))).isGreaterThan(alertsBefore);
+    }
+
+    /** Correction étendue : prix de cession, prix public, lot, péremption ; le lot en stock et la facture suivent. */
+    @Test
+    void recordedDeliveryCorrectionMovesLotAndExpiryAndResyncsInvoice() {
+        var sup = laborex();
+        UUID pid = product("ACHAT Correction prix lot", null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+        LocalDate exp2 = LocalDate.now().plusYears(3).withDayOfMonth(1);
+        var d = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-CORR-PX", null,
+                List.of(entryLine(pid, exp)), null)));
+        UUID lineId = d.lines().getFirst().id();
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id())).orElseThrow().getTotalTtc()).isEqualTo(d.totalTtc());
+
+        var c = asDemo(() -> purchases.correctLine(d.id(), lineId, new PurchasingDtos.CorrectLineRequest(5, null, null, null,
+                null, "Facture relue", 1200L, null, 1800L, "LOT-CORR-9", exp2)));
+        var line = c.delivery().lines().getFirst();
+        assertThat(line.quantity()).isEqualTo(5);
+        assertThat(line.unitPrice()).isEqualTo(1200);
+        assertThat(line.lotNumber()).isEqualTo("LOT-CORR-9");
+        assertThat(line.expiryDate()).isEqualTo(exp2);
+        assertThat(c.delivery().totalHt()).isEqualTo(5 * 1200);
+
+        // Stock : 5 boîtes, toutes sur le lot corrigé (date et prix de cession corrigés)
+        var st = asDemo(() -> stock.productStock(pid));
+        assertThat(st.boxes()).isEqualTo(5);
+        assertThat(st.batches()).filteredOn(b -> b.sealedBoxes() > 0).singleElement().satisfies(b -> {
+            assertThat(b.lotNumber()).isEqualTo("LOT-CORR-9");
+            assertThat(b.expiryDate()).isEqualTo(exp2);
+            assertThat(b.purchasePriceBox()).isEqualTo(1200);
+        });
+        // Prix public de la fiche et facture fournisseur alignés
+        assertThat(asDemo(() -> catalog.get(pid)).salePriceBox()).isEqualTo(1800);
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id())).orElseThrow().getTotalTtc()).isEqualTo(c.delivery().totalTtc());
+        assertThat(c.invoiceNote()).isNotBlank();
+
+        // Péremption passée : refusée
+        assertThatThrownBy(() -> asDemo(() -> purchases.correctLine(d.id(), lineId, new PurchasingDtos.CorrectLineRequest(null,
+                null, null, null, null, "Date", null, null, null, null, LocalDate.now().minusDays(3)))))
+                .isInstanceOf(ApiException.class);
+    }
+
+    /** Achat supprimé : dans la corbeille, puis restauré (stock remis, facture rouverte). */
+    @Test
+    void deletedDeliveryGoesToTrashAndIsRestored() {
+        var sup = laborex();
+        UUID pid = product("ACHAT Corbeille", null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+        var d = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-TRASH-1", null,
+                List.of(entryLine(pid, exp)), null)));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(4);
+        withAuthority("PERM_purchase:delete", () -> asDemo(() -> purchases.delete(d.id(), "Mauvais fournisseur", null)));
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isZero();
+
+        var trashed = asDemo(() -> purchases.trash());
+        assertThat(trashed).filteredOn(t -> t.id().equals(d.id())).singleElement().satisfies(t -> {
+            assertThat(t.recorded()).isTrue();
+            assertThat(t.deleteReason()).isEqualTo("Mauvais fournisseur");
+            assertThat(t.deletedAt()).isNotNull();
+        });
+
+        // Sans le droit ni validation : refusé
+        assertThatThrownBy(() -> asDemo(() -> purchases.restore(d.id(), null))).isInstanceOf(ApiException.class);
+
+        var r = withAuthority("PERM_purchase:delete", () -> asDemo(() -> purchases.restore(d.id(), null)));
+        assertThat(r.status()).isEqualTo(DeliveryStatus.VALIDATED.name());
+        assertThat(r.invoiceNumber()).isNotBlank();
+        assertThat(asDemo(() -> stock.productStock(pid)).boxes()).isEqualTo(4);
+        assertThat(asDemo(() -> purchases.trash())).noneMatch(t -> t.id().equals(d.id()));
+        var inv = asDemo(() -> payables.invoiceOfDelivery(d.id())).orElseThrow();
+        assertThat(inv.getTotalTtc()).isEqualTo(d.totalTtc());
+
+        // Déjà restauré : refusé
+        assertThatThrownBy(() -> withAuthority("PERM_purchase:delete", () -> asDemo(() -> purchases.restore(d.id(), null))))
+                .isInstanceOf(ApiException.class);
+    }
+
+    /** Brouillon de BL : enregistré, repris, mis à jour (version), conflit d'un autre poste, supprimé. */
+    @Test
+    void purchaseDraftIsSavedResumedAndVersioned() {
+        var sup = laborex();
+        var payload = mapper.createObjectNode().put("SupplierID", sup.id().toString()).put("InvoiceNo", "BR-77");
+        payload.putArray("items").addObject().put("ProductName", "Doliprane").put("Qty", 3);
+        var s1 = asDemo(() -> drafts.save(null, new com.igspharma.purchasing.PurchaseDraftService.DraftRequest(sup.id(),
+                sup.name(), "BR-77", 1, 4500L, payload, null)));
+        assertThat(s1.version()).isZero();
+        assertThat(asDemo(() -> drafts.list())).anyMatch(x -> x.id().equals(s1.id()));
+        var got = asDemo(() -> drafts.get(s1.id()));
+        assertThat(got.payload().get("items").get(0).get("Qty").asInt()).isEqualTo(3);
+
+        var s2 = asDemo(() -> drafts.save(s1.id(), new com.igspharma.purchasing.PurchaseDraftService.DraftRequest(sup.id(),
+                sup.name(), "BR-77", 2, 9000L, payload, 0)));
+        assertThat(s2.version()).isEqualTo(1);
+        assertThat(s2.linesCount()).isEqualTo(2);
+        // Version périmée (autre poste) : conflit
+        assertThatThrownBy(() -> asDemo(() -> drafts.save(s1.id(), new com.igspharma.purchasing.PurchaseDraftService.DraftRequest(
+                sup.id(), sup.name(), "BR-77", 1, 0L, payload, 0)))).extracting("code").isEqualTo(ErrorCode.CONFLICT);
+        // Sans version : la dernière écriture l'emporte
+        assertThat(asDemo(() -> drafts.save(s1.id(), new com.igspharma.purchasing.PurchaseDraftService.DraftRequest(
+                sup.id(), sup.name(), "BR-77", 1, 0L, payload, null))).version()).isEqualTo(2);
+        asDemo(() -> { drafts.delete(s1.id()); return null; });
+        assertThat(asDemo(() -> drafts.list())).noneMatch(x -> x.id().equals(s1.id()));
     }
 
     private static PurchasingDtos.DeliveryLineRequest entryLine(UUID pid, LocalDate expiry) {

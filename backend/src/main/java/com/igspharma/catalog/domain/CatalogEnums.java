@@ -21,5 +21,7 @@ public final class CatalogEnums {
 
     public enum MovementType { OPENING, RECEIPT, ADJUSTMENT, DECONDITION, INVENTORY, SALE, RETURN, SUPPLIER_RETURN,
         /** Vente au-delà du stock soldée par une entrée : quantité passée du lot reçu au lot « à régulariser ». */
-        REGULARIZATION }
+        REGULARIZATION,
+        /** Stock envoyé à un dépôt (sortie de l'officine) ou revenu d'un dépôt (retour, transfert annulé). */
+        TRANSFER_OUT, TRANSFER_IN }
 }

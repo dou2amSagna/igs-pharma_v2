@@ -6,7 +6,9 @@ export const NAV = [
   { path: 'counters', module: 'tables', label: 'Comptoirs', icon: 'table', component: () => import('./views/CountersView.vue') },
   { path: 'dispensing', module: 'kot', label: 'File de dispensation', icon: 'kot', component: () => import('./views/DispensingView.vue') },
   { path: 'bills', module: 'bills', label: 'Factures et proformas', icon: 'bill', component: () => import('./views/BillsHubView.vue') },
+  { path: 'manual-invoices', module: 'bills', label: 'Factures manuelles', icon: 'edit', component: () => import('./views/ManualInvoicesView.vue') },
   { path: 'quotes', module: 'quotes', label: 'Proformas (devis)', icon: 'bill', hide: true, component: () => import('./views/QuotesView.vue') },
+  { path: 'depots', module: 'depots', label: 'Dépôts', icon: 'store', component: () => import('./views/DepotsView.vue') },
   { path: 'customer-orders', module: 'custorders', label: 'Commandes clients', icon: 'cart', component: () => import('./views/CustomerOrdersView.vue') },
   { path: 'duties', module: 'help', option: 'duties', label: 'Gardes de la pharmacie', icon: 'calendar', component: () => import('./views/DutiesView.vue') },
   { path: 'rx-register', module: 'rxregister', label: 'Ordonnancier', icon: 'rx', component: () => import('./views/RxRegisterView.vue') },
@@ -69,6 +71,8 @@ export function homeFor(session) {
   if (session.has('pos')) return '/pos';
   if (session.has('kot')) return '/dispensing';
   if (session.has('dashboard')) return '/dashboard';
+  // gérant de dépôt : sa caisse et son stock sont dans l'écran Dépôts
+  if (session.has('depots')) return '/depots';
   return '/me';
 }
 

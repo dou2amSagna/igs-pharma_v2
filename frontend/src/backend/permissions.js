@@ -48,6 +48,8 @@ const READ = {
   offline: ['device:manage', 'pos:sell'],
   audit: ['audit:read'],
   supervision: ['supervision:access'],
+  // dépôts : le titulaire les gère tous, le gérant de dépôt n'accède qu'au sien (contrôle fait par le serveur)
+  depots: ['depot:manage', 'depot:operate'],
   help: []
 };
 
@@ -59,7 +61,7 @@ const WRITE = {
   insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
   shifts: ['cash:session'], me: [], messages: [], cards: [], documents: [], position: ['settings:write', 'rx:validate'], admindocs: ['settings:write', 'rx:validate'], pharmaml: ['purchase:manage'], mailreg: ['settings:write', 'hr:manage', 'finance:write'], requests: ['purchase:manage', 'stock:adjust'], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
   importexport: ['import:run'], users: ['users:manage'], lists: ['settings:write'], settings: ['settings:write'],
-  offline: ['device:manage'], supervision: ['supervision:access']
+  offline: ['device:manage'], supervision: ['supervision:access'], depots: ['depot:manage', 'depot:operate']
 };
 
 // profil Java -> rôle et profil du front (libellés et comportements de l'ancien backend)
@@ -69,11 +71,12 @@ const ROLE = {
   CAISSIER: { role: 'Cashier', profile: 'cashier' },
   COMPTABLE: { role: 'Accountant', profile: 'accountant' },
   RH: { role: 'Manager', profile: 'manager' },
-  STAGIAIRE: { role: 'Pharmacist', profile: 'pharmacist' }
+  STAGIAIRE: { role: 'Pharmacist', profile: 'pharmacist' },
+  GERANT_DEPOT: { role: 'Depot', profile: 'depot' }
 };
 
 export function roleOf(roles = []) {
-  for (const code of ['TITULAIRE', 'ASSISTANT', 'RH', 'COMPTABLE', 'CAISSIER', 'STAGIAIRE']) {
+  for (const code of ['TITULAIRE', 'ASSISTANT', 'RH', 'COMPTABLE', 'CAISSIER', 'STAGIAIRE', 'GERANT_DEPOT']) {
     if (roles.includes(code)) return { code, ...ROLE[code] };
   }
   return { code: roles[0] || '', role: 'Viewer', profile: 'viewer' };

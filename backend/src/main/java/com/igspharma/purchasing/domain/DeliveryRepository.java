@@ -27,4 +27,6 @@ public interface DeliveryRepository extends JpaRepository<Delivery, UUID> {
 
     List<Delivery> findBySupplierIdAndSupplierReferenceIgnoreCaseAndStatusNot(UUID supplierId, String reference,
                                                                             PurchasingEnums.DeliveryStatus status);
+
+    List<Delivery> findByStatus(PurchasingEnums.DeliveryStatus status);
 }

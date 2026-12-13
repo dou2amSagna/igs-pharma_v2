@@ -68,6 +68,23 @@ public class WhatsAppService {
         m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");
         m.put("WATCHED_SALE", "Vente d'un produit surveillé");
         m.put("MONTHLY_STATEMENT", "Résumé financier du mois (le 1er)");
+        // équipe : utilisateurs et salariés dont le WhatsApp (sinon le téléphone) est renseigné
+        m.put("HR_MESSAGE", "Messages RH à l'équipe (planning, congés, avances, épargne)");
+        // clients enregistrés dont le WhatsApp (sinon le mobile) est renseigné
+        m.put("ORDER_READY", "Commande client disponible");
+        m.put("SALE_RECEIPT", "Reçu de vente au client enregistré");
+        return m;
+    }
+
+    /** Destinataires de chaque envoi automatique : OWNER (titulaires), STAFF (équipe), CUSTOMER (clients). */
+    public static final Map<String, String> AUDIENCE = audience();
+
+    private static Map<String, String> audience() {
+        Map<String, String> m = new LinkedHashMap<>();
+        ALERTS.keySet().forEach(k -> m.put(k, "OWNER"));
+        m.put("HR_MESSAGE", "STAFF");
+        m.put("ORDER_READY", "CUSTOMER");
+        m.put("SALE_RECEIPT", "CUSTOMER");
         return m;
     }
 
@@ -75,7 +92,7 @@ public class WhatsAppService {
                            boolean tokenSet, String tokenHint, String alertTemplate, String documentTemplate,
                            String templateLang, String extraNumbers, Map<String, Boolean> alerts,
                            Map<String, String> alertLabels, Map<String, Object> lastTest, boolean platformAvailable,
-                           Instant updatedAt, String updatedBy) {
+                           Instant updatedAt, String updatedBy, Map<String, String> alertAudience, String platformLabel) {
     }
 
     public record SettingsRequest(Boolean enabled, @Size(max = 30) String phoneNumberId, @Size(max = 10) String apiVersion,
@@ -109,6 +126,7 @@ public class WhatsAppService {
     private final AppProperties props;
     private final ObjectMapper mapper;
     private final AuditService audit;
+    private final PlatformWhatsAppConfig platform;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     // ------------------------------------------------------------------ numéros
@@ -146,29 +164,27 @@ public class WhatsAppService {
     }
 
     private boolean platformAvailable() {
-        AppProperties.WhatsApp w = props.whatsapp();
-        return w.token() != null && !w.token().isBlank() && w.phoneId() != null && !w.phoneId().isBlank();
+        return platform.current() != null;
     }
 
     Effective effective(Map<String, Object> r) {
-        AppProperties.WhatsApp w = props.whatsapp();
+        PlatformWhatsAppConfig.Conf w = platform.current();
         String ownToken = r == null ? null : SecretBox.open(props.jwt().secret(), PURPOSE, (String) r.get("access_token_enc"));
         String ownPhone = r == null ? null : (String) r.get("phone_number_id");
         boolean own = ownToken != null && !ownToken.isBlank() && ownPhone != null && !ownPhone.isBlank();
         // sans réglage enregistré, les alertes partent dès que le numéro de la plateforme est configuré
-        boolean enabled = r == null ? platformAvailable() : Boolean.TRUE.equals(r.get("enabled"));
-        String lang = r != null && r.get("template_lang") != null ? (String) r.get("template_lang")
-                : (w.templateLang() == null ? "fr" : w.templateLang());
+        boolean enabled = r == null ? w != null : Boolean.TRUE.equals(r.get("enabled"));
+        String lang = r != null && r.get("template_lang") != null && own ? (String) r.get("template_lang")
+                : w != null ? w.lang() : "fr";
         if (own) {
             return new Effective(ownToken, ownPhone, r.get("api_version") == null ? "v21.0" : (String) r.get("api_version"),
                     blankToNull((String) r.get("alert_template")), blankToNull((String) r.get("document_template")), lang,
                     enabled, "pharmacy");
         }
-        if (platformAvailable()) {
-            return new Effective(w.token(), w.phoneId(), w.apiVersion() == null ? "v21.0" : w.apiVersion(),
-                    r != null && r.get("alert_template") != null ? blankToNull((String) r.get("alert_template")) : blankToNull(w.alertTemplate()),
-                    r != null && r.get("document_template") != null ? blankToNull((String) r.get("document_template")) : blankToNull(w.template()),
-                    lang, enabled, "platform");
+        if (w != null) {
+            // compte IGS : ses modèles approuvés (ceux de la pharmacie appartiennent à son propre compte Meta)
+            return new Effective(w.token(), w.phoneId(), w.version(), w.alertTemplate(), w.documentTemplate(), lang, enabled,
+                    "platform");
         }
         return new Effective(null, null, "v21.0", null, null, lang, false, "");
     }
@@ -193,7 +209,7 @@ public class WhatsAppService {
                 r == null ? null : (String) r.get("alert_template"), r == null ? null : (String) r.get("document_template"),
                 e.lang(), r == null ? null : (String) r.get("extra_numbers"), alerts, ALERTS, lastTest, platformAvailable(),
                 r == null || r.get("updated_at") == null ? null : ((Timestamp) r.get("updated_at")).toInstant(),
-                r == null ? null : (String) r.get("updated_by"));
+                r == null ? null : (String) r.get("updated_by"), AUDIENCE, platform.describe(platform.current()));
     }
 
     Map<String, Boolean> alertFlags(Map<String, Object> r) {
@@ -370,12 +386,106 @@ public class WhatsAppService {
             return false;
         }
         jdbc.update("""
-                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id)
-                values (?, ?, ?, ?, ?, ?, ?, ?)
+                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id, account)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID(), TenantContext.requireTenantId(), alertType, to,
                 toName == null ? null : toName.substring(0, Math.min(160, toName.length())),
-                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId);
+                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId, e.source());
         return true;
+    }
+
+    /** L'envoi automatique de ce type est-il possible (WhatsApp prêt et type non coupé par la pharmacie) ? */
+    @Transactional(readOnly = true)
+    public boolean active(String alertType) {
+        Map<String, Object> r = row();
+        return effective(r).ready() && (alertType == null || alertFlags(r).getOrDefault(alertType, true));
+    }
+
+    // ------------------------------------------------------------------ console : compte IGS
+
+    public record PlatformMessage(UUID id, String tenantCode, String alertType, String to, String toName, String status,
+                                  String via, String account, int attempts, String lastError, Instant createdAt, Instant sentAt) {
+    }
+
+    public record PlatformOverview(PlatformWhatsAppConfig.View settings, Map<String, Long> counts, long tenantsOwnAccount,
+                                   long tenantsOnPlatform, long tenantsDisabled, List<PlatformMessage> messages,
+                                   Map<String, String> alertLabels) {
+    }
+
+    /** Console : réglages du compte IGS, état de la file de toutes les pharmacies et 100 derniers messages. */
+    public PlatformOverview platformOverview() {
+        PlatformWhatsAppConfig.View v = platform.view();
+        return TenantContext.asPlatform(() -> {
+            Map<String, Long> counts = new LinkedHashMap<>();
+            jdbc.query("select status, count(*) from whatsapp_outbox where created_at > now() - interval '30 days' group by status",
+                    rs -> {
+                        counts.put(rs.getString(1), rs.getLong(2));
+                    });
+            long own = 0;
+            long onPlatform = 0;
+            long disabled = 0;
+            for (Map<String, Object> r : jdbc.queryForList("select * from whatsapp_settings")) {
+                Effective e = effective(r);
+                if (!e.ready()) {
+                    disabled++;
+                } else if ("pharmacy".equals(e.source())) {
+                    own++;
+                } else {
+                    onPlatform++;
+                }
+            }
+            List<PlatformMessage> msgs = jdbc.query("""
+                    select o.id, t.code, o.alert_type, o.to_number, o.to_name, o.status, o.via, o.account, o.attempts,
+                           o.last_error, o.created_at, o.sent_at
+                    from whatsapp_outbox o left join tenants t on t.id = o.tenant_id order by o.created_at desc limit 100
+                    """, (rs, i) -> new PlatformMessage(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                    mask(rs.getString(4)), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getInt(9),
+                    rs.getString(10), rs.getTimestamp(11).toInstant(),
+                    rs.getTimestamp(12) == null ? null : rs.getTimestamp(12).toInstant()));
+            return new PlatformOverview(v, counts, own, onPlatform, disabled, msgs, ALERTS);
+        });
+    }
+
+    /** Console : essai du compte IGS (joignable, et message d'essai si un numéro est donné). */
+    public TestResult testPlatform(String rawTo) {
+        PlatformWhatsAppConfig.Conf c = platform.current();
+        if (c == null) {
+            return new TestResult(false, "Aucun compte IGS : saisissez l'identifiant du numéro et le jeton, ou réactivez le compte.", null, null, null, null);
+        }
+        Effective e = new Effective(c.token(), c.phoneId(), c.version(), c.alertTemplate(), c.documentTemplate(), c.lang(), true, "platform");
+        TestResult result;
+        try {
+            JsonNode info = graph(e, "?fields=display_phone_number,verified_name,quality_rating", "GET", null);
+            String to = normPhone(rawTo);
+            String messageId = null;
+            String msg = "Numéro WhatsApp Business d'IGS joignable : " + info.path("verified_name").asText("") + " "
+                    + info.path("display_phone_number").asText("") + " (qualité " + info.path("quality_rating").asText("?") + ")";
+            if (to != null) {
+                SendResult sr = deliver(e, to, "✅ Test IGS Pharma : le compte WhatsApp Business général d'IGS est bien configuré.");
+                if (!sr.ok()) {
+                    throw new IllegalStateException(sr.error());
+                }
+                messageId = sr.messageId();
+                msg += " · message d'essai envoyé au " + to + ("template".equals(sr.via()) ? " (modèle approuvé)" : "");
+            }
+            result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
+                    info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
+        } catch (Exception ex) {
+            result = new TestResult(false, "Échec du test : " + ex.getMessage(), null, null, null, null);
+        }
+        platform.recordTest(result.ok(), result.message());
+        return result;
+    }
+
+    /** Console : relance d'un message en échec, quelle que soit la pharmacie. */
+    public boolean retryAny(UUID id) {
+        return TenantContext.asPlatform(() -> jdbc.update(
+                "update whatsapp_outbox set status = 'PENDING', attempts = 0, last_error = null where id = ? and status = 'FAILED'", id) > 0);
+    }
+
+    /** 221771234567 -> 2217712•••67 (la console n'a pas besoin des numéros complets). */
+    static String mask(String n) {
+        return n == null || n.length() < 8 ? n : n.substring(0, n.length() - 5) + "•••" + n.substring(n.length() - 2);
     }
 
     /** Numéros supplémentaires prévenus (réglage de la pharmacie). */

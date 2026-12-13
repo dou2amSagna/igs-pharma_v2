@@ -632,6 +632,42 @@ public class StockService {
     }
 
     /**
+     * Lot ou péremption corrigés sur une ligne de BL enregistrée : les boîtes de la ligne encore présentes dans son lot
+     * passent dans le lot corrigé (créé ou complété). Les boîtes déjà vendues restent tracées sur l'ancien lot.
+     *
+     * @return lot corrigé (null si plus aucune boîte de la ligne n'était en stock) ; {@code moved[0]} : boîtes déplacées
+     */
+    public Batch moveReceipt(Product p, UUID batchId, int boxes, String lotNumber, LocalDate expiryDate, long costBox,
+                             String supplierName, String comment, String refType, String refId, int[] moved) {
+        List<Batch> locked = batches.lockByProductFefo(p.getId());
+        Batch own = batchId == null ? null : locked.stream()
+                .filter(b -> b.getId().equals(batchId) && !b.isDeficit()).findFirst().orElse(null);
+        int take = own == null ? 0 : Math.max(0, Math.min(boxes, own.getSealedBoxes()));
+        if (moved != null && moved.length > 0) {
+            moved[0] = take;
+        }
+        if (take == 0) {
+            return null;
+        }
+        own.setSealedBoxes(own.getSealedBoxes() - take);
+        batches.save(own);
+        record(p.getId(), own.getId(), MovementType.RECEIPT, -take, 0, null, comment, refType, refId);
+        return receiveInternal(p, lotNumber, expiryDate, take, 0, costBox, supplierName, MovementType.RECEIPT, comment,
+                refType, refId);
+    }
+
+    /** Coût d'achat d'une boîte d'un lot (prix cession corrigé sur le BL). */
+    public void setBatchCost(UUID batchId, long costBox) {
+        if (batchId == null) {
+            return;
+        }
+        batches.findById(batchId).filter(b -> !b.isDeficit()).ifPresent(b -> {
+            b.setPurchasePriceBox(costBox);
+            batches.save(b);
+        });
+    }
+
+    /**
      * Ventes faites au-delà du stock (« Vendre quand même » à la caisse) sur la période, avec le stock actuel de
      * l'article et ce qui reste à régulariser (0 quand la livraison a été saisie).
      */

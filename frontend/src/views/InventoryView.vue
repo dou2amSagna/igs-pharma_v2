@@ -61,7 +61,7 @@
         </aside>
       </div>
     </Teleport>
-    <DataTable :rows="stockRows" :columns="stockCols" export-name="Stock" empty-icon="box" row-key="ProductID">
+    <DataTable :rows="stockRows" :columns="stockCols" :export-columns="STOCK_EXPORT_COLUMNS" export-name="Stock" export-title="État du stock" empty-icon="box" row-key="ProductID">
       <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.DrugList" class="pill bad" style="margin-left:5px">Liste {{ row.DrugList }}</span></template>
       <template #cell-CurrentStock="{ row }"><span class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'" :title="qtyTxt(row, row.CurrentStock)">{{ qtyTxt(row, row.CurrentStock) }}</span><div v-if="packLevels(row).length" class="subTxt">boîte de {{ packLevels(row).map((l) => l.per + ' ' + l.name).join(' de ') }}</div></template>
       <template #cell-ShelfStock="{ row }"><b :style="{ color: restockOf(row) ? 'var(--warn-ink)' : num(row.ShelfStock) <= 0 ? 'var(--danger)' : '' }">{{ fmtNum(Math.round(num(row.ShelfStock) * 100) / 100) }}</b><small v-if="restockOf(row)" class="subTxt" style="color:var(--warn-ink)">à réassortir</small></template>
@@ -169,6 +169,7 @@ import { num, fmtNum, fmtDate, statusLabel, money, daysUntil, yes } from '../uti
 import { packLevels, describeStock } from '../utils/packaging.js';
 import { fold } from '../utils/search.js';
 import { useRoute } from 'vue-router';
+import { STOCK_EXPORT_COLUMNS } from '../utils/productExport.js';
 /** Quantité en boîtes, ou « 5 boîtes + 2 plaquettes » pour un produit vendu au détail. */
 const qtyTxt = (p, v) => (packLevels(p).length ? describeStock(p, v) : fmtNum(v));
 
@@ -261,7 +262,7 @@ const cols = [
 const oosCols = [{ key: 'DateTime', label: 'Date', format: fmtDate }, { key: 'BillNo', label: 'Vente' }, { key: 'ProductName', label: 'Produit' }, { key: 'Qty', label: 'Qté', num: true }, { key: 'CurrentStock', label: 'Stock actuel', num: true }, { key: 'ToSettle', label: 'Reste à régulariser', num: true }, { key: 'Cashier', label: 'Caisse' }];
 const stockCols = [
   { key: 'ProductCode', label: 'Code' }, { key: 'ProductName', label: 'Médicament' }, { key: 'Category', label: 'Catégorie' },
-  { key: 'PurchasePrice', label: 'Prix de cession', num: true }, { key: 'SellingPrice', label: 'Prix', num: true },
+  { key: 'PurchasePrice', label: 'Prix de cession', num: true }, { key: 'SellingPrice', label: 'Prix public', num: true },
   { key: 'CurrentStock', label: 'En stock', num: true }, { key: 'ShelfStock', label: 'Au rayon', num: true }, { key: 'Reserve', label: 'En réserve', num: true },
   { key: 'Lots', label: 'Lots FEFO (reste)', format: (v) => (v || []).map((l) => `${l.ExpiryDate || 'sans date'} : ${l.Qty}`).join(' | ') }, { key: 'ExpiryDate', label: 'Péremption' },
   { key: 'RackLocation', label: 'Rayon' }, { key: 'ReorderLevel', label: 'Min', num: true }, { key: 'MaxStock', label: 'Max', num: true }, { key: 'Status', label: 'Statut' }

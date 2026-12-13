@@ -99,6 +99,7 @@ public class SaleService {
     private final com.igspharma.notification.NotificationService notifications;
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
     private final com.igspharma.whatsapp.WatchedProductService watchedProducts;
+    private final com.igspharma.whatsapp.WhatsAppService whatsapp;
 
     // ================================================================ calcul
 
@@ -467,7 +468,40 @@ public class SaleService {
             notifyNoPrescriber(s, d, req.prescription(), seller);
         }
         notifyWatched(s, d, seller);
+        notifyCustomerReceipt(s, d, saved);
         return toResponse(s, d.lines(), saved);
+    }
+
+    /**
+     * Reçu au client enregistré dont le WhatsApp (sinon le mobile) est connu, par le WhatsApp Business de la pharmacie ou
+     * d'IGS. Le message ne cite pas les médicaments (secret médical) : n°, date, nombre d'articles, montants.
+     */
+    private void notifyCustomerReceipt(Sale s, Draft d, List<SalePayment> paid) {
+        Customer c = d.customer();
+        if (c == null) {
+            return;
+        }
+        String to = c.getWhatsapp() != null && !c.getWhatsapp().isBlank() ? c.getWhatsapp() : c.getPhone();
+        if (com.igspharma.whatsapp.WhatsAppService.normPhone(to) == null) {
+            return;
+        }
+        int items = d.lines().stream().mapToInt(SaleLine::getQuantity).sum();
+        long credit = paid.stream().filter(p -> p.getMethod() == PaymentMethod.CREDIT).mapToLong(SalePayment::getAmount).sum();
+        StringBuilder b = new StringBuilder("🧾 ").append(ownerAlerts.pharmacyName())
+                .append("\nBonjour ").append(c.getName()).append(", merci de votre visite.")
+                .append("\nReçu ").append(s.getNumber()).append(" du ").append(ownerAlerts.time(s.getCompletedAt() == null ? Instant.now() : s.getCompletedAt()))
+                .append("\n").append(items).append(" article(s) · Total ").append(money(s.getTotal()));
+        if (s.getPayerAmount() > 0) {
+            b.append("\nPart prise en charge : ").append(money(s.getPayerAmount())).append(" · votre part : ").append(money(s.getPatientAmount()));
+        }
+        if (credit > 0) {
+            b.append("\nÀ crédit sur votre compte : ").append(money(credit));
+        }
+        try {
+            whatsapp.queue("SALE_RECEIPT", to, c.getName(), b.toString(), "Sale", s.getId().toString());
+        } catch (RuntimeException e) {
+            // le reçu WhatsApp est un plus : la vente reste enregistrée
+        }
     }
 
     /**

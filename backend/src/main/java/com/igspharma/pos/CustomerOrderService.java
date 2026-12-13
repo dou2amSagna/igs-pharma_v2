@@ -80,6 +80,8 @@ public class CustomerOrderService {
     private final CashSessionRepository sessions;
     private final DocumentNumberService numbers;
     private final AuditService audit;
+    private final com.igspharma.whatsapp.WhatsAppService whatsapp;
+    private final com.igspharma.notification.OwnerAlertService ownerAlerts;
 
     /** Liste ; la disponibilité est relue : quand tout est en stock, la commande passe « disponible ». */
     @Transactional
@@ -139,6 +141,10 @@ public class CustomerOrderService {
     public OrderResponse notified(UUID id) {
         CustomerOrder o = load(id);
         requireOpen(o);
+        // message automatique au client (WhatsApp Business de la pharmacie ou d'IGS), sauf s'il est déjà prévenu
+        if (o.getStatus() != CustomerOrder.Status.NOTIFIED) {
+            queueReady(o);
+        }
         o.setStatus(CustomerOrder.Status.NOTIFIED);
         o.setNotifiedAt(Instant.now());
         o.setUpdatedAt(Instant.now());
@@ -211,12 +217,43 @@ public class CustomerOrderService {
         if (o.getStatus() == CustomerOrder.Status.PENDING && !lines.isEmpty() && lines.stream().allMatch(LineStatus::available)) {
             o.setStatus(CustomerOrder.Status.AVAILABLE);
             o.setUpdatedAt(Instant.now());
+            // tout est en stock : le client est prévenu automatiquement si WhatsApp est actif et son numéro connu
+            if (queueReady(o)) {
+                o.setStatus(CustomerOrder.Status.NOTIFIED);
+                o.setNotifiedAt(Instant.now());
+                audit.record("CUSTOMER_ORDER_NOTIFIED", "CustomerOrder", o.getId(), Map.of("number", o.getNumber(), "via", "whatsapp"));
+            }
             orders.save(o);
         }
         long avoir = Math.max(0, -accounts.balance(AccountType.CUSTOMER, o.getCustomerId()));
         return new OrderResponse(o.getId(), o.getNumber(), o.getCustomerId(), o.getCustomerName(), o.getPhone(), lines,
                 o.getTotal(), o.getDeposit(), o.getStatus(), o.getSaleId(), o.getNotifiedAt(), o.getNotes(),
                 o.getCancelReason(), o.getCreatedAt(), o.getCreatedBy(), avoir);
+    }
+
+    /** « Commande disponible » au client par WhatsApp ; false si rien n'est parti (pas de numéro, envoi coupé). */
+    private boolean queueReady(CustomerOrder o) {
+        String to = o.getPhone();
+        try {
+            if (o.getCustomerId() != null) {
+                Customer c = accounts.loadCustomer(o.getCustomerId());
+                if (c.getWhatsapp() != null && !c.getWhatsapp().isBlank()) {
+                    to = c.getWhatsapp();
+                } else if (to == null || to.isBlank()) {
+                    to = c.getPhone();
+                }
+            }
+            if (com.igspharma.whatsapp.WhatsAppService.normPhone(to) == null) {
+                return false;
+            }
+            long rest = Math.max(0, o.getTotal() - o.getDeposit());
+            String body = "📦 " + ownerAlerts.pharmacyName() + "\nBonjour " + o.getCustomerName() + ", votre commande " + o.getNumber()
+                    + " est disponible à la pharmacie." + (rest > 0 ? "\nReste à payer au retrait : " + com.igspharma.notification.OwnerAlertService.money(rest) : "")
+                    + "\nÀ bientôt !";
+            return whatsapp.queue("ORDER_READY", to, o.getCustomerName(), body, "CustomerOrder", o.getId().toString());
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private CustomerOrder load(UUID id) {

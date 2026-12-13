@@ -46,14 +46,16 @@ public class ProductMergeService {
     public static final List<String> REFERENCING_TABLES = List.of(
             "batches", "stock_movements", "product_barcodes", "price_history", "catalog_contributions",
             "sale_lines", "purchase_order_lines", "delivery_lines", "supplier_return_lines", "demand_items",
-            "inventory_counts", "inventory_results", "reserve_transfers", "stock_control_lines");
+            "inventory_counts", "inventory_results", "reserve_transfers", "stock_control_lines", "depot_transfer_lines",
+            "depot_sale_lines");
 
     /**
      * Tables à une ligne par article (product_id = clé primaire) : les lignes des doublons sont cumulées sur l'article
      * conservé (réserve : boîtes additionnées, emplacement et minimum au rayon gardés s'ils existent déjà), ou une ligne
-     * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte).
+     * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte), ou une ligne par dépôt
+     * et par lot (stock des dépôts : quantités additionnées sur le lot de même numéro et même date).
      */
-    public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes");
+    public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes", "depot_stock");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -158,6 +160,20 @@ public class ProductMergeService {
                 targetId, ids);
         if (supplierCodes > 0) {
             moved.put("product_supplier_codes", supplierCodes);
+        }
+        // stock des dépôts : les lots des doublons rejoignent ceux de l'article conservé (même dépôt, même lot et même
+        // date : quantités additionnées)
+        int depotStock = jdbc.update("""
+                insert into depot_stock (id, tenant_id, depot_id, product_id, lot_number, expiry_date, quantity, unit_cost, updated_at)
+                select gen_random_uuid(), tenant_id, depot_id, ?, lot_number, expiry_date, sum(quantity), max(unit_cost), now()
+                from depot_stock where product_id = any(?::uuid[])
+                group by tenant_id, depot_id, lot_number, expiry_date
+                on conflict (depot_id, product_id, coalesce(lot_number, ''), coalesce(expiry_date, DATE '1900-01-01'))
+                do update set quantity = depot_stock.quantity + excluded.quantity, updated_at = now()
+                """, targetId, ids);
+        jdbc.update("delete from depot_stock where product_id = any(?::uuid[])", ids);
+        if (depotStock > 0) {
+            moved.put("depot_stock", depotStock);
         }
         em.clear();
 

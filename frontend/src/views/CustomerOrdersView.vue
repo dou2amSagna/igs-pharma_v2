@@ -11,7 +11,8 @@
     <template #actions="{ row }">
       <template v-if="!['Collected', 'Cancelled'].includes(row.Status)">
         <button v-if="session.canWrite('customers')" class="rowBtn" title="Verser un acompte" @click="deposit(row)"><AppIcon name="wallet" :size="14" /></button>
-        <a v-if="row.Mobile" class="rowBtn" target="_blank" rel="noopener" title="Prévenir par WhatsApp" :href="wa(row)" @click="notify(row)"><AppIcon name="whatsapp" :size="14" /></a>
+        <button v-if="row.Mobile && waAuto && row.Status !== 'Notified'" class="rowBtn" title="Prévenir par WhatsApp (envoi automatique)" @click="notify(row, true)"><AppIcon name="whatsapp" :size="14" /></button>
+        <a v-else-if="row.Mobile" class="rowBtn" target="_blank" rel="noopener" title="Prévenir par WhatsApp" :href="wa(row)" @click="notify(row)"><AppIcon name="whatsapp" :size="14" /></a>
         <button v-if="row.Status === 'Available'" class="rowBtn" title="Marquer « Prévenu »" @click="notify(row)"><AppIcon name="check" :size="14" /></button>
         <button v-if="session.has('pos')" class="rowBtn" title="Préparer le panier" @click="prepare(row)"><AppIcon name="cart" :size="14" /></button>
         <button class="rowBtn del" title="Annuler" @click="cancel(row)"><AppIcon name="x" :size="14" /></button>
@@ -41,7 +42,7 @@ import DataTable from '../components/DataTable.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
-import { api } from '../api.js';
+import { api, java } from '../api.js';
 import { money, num, fmtNum, fmtDate, CASH_MODE } from '../utils/format.js';
 import { printDepositReceipt } from '../utils/print.js';
 
@@ -87,7 +88,14 @@ async function deposit(o) {
   const r = await ui.run('Encaissement...', () => api.post('/customers/' + encodeURIComponent(o.CustomerID) + '/deposit', { amount: num(f.amount), mode: f.mode, custOrderId: o.CustOrderID }));
   if (r) { printDepositReceipt(r.receipt, session.settings); load(); }
 }
-async function notify(o) { await api.post('/customer-orders/' + encodeURIComponent(o.CustOrderID) + '/status', { status: 'Notified' }).catch(() => {}); load(); }
+async function notify(o, auto) {
+  await api.post('/customer-orders/' + encodeURIComponent(o.CustOrderID) + '/status', { status: 'Notified' }).catch(() => {});
+  if (auto) ui.toast('Message WhatsApp envoyé à ' + o.CustomerName + ' (en arrière-plan).');
+  load();
+}
+// envoi automatique « commande disponible » (WhatsApp Business de la pharmacie ou d'IGS) : sinon lien wa.me
+const waAuto = ref(false);
+java.get('/whatsapp/status').then((st) => { waAuto.value = !!(st && st.automatic && (st.alerts || {}).ORDER_READY !== false); }).catch(() => {});
 async function prepare(o) {
   if (pos.cart.length && !(await ui.confirm('Panier en cours', 'Remplacer le panier actuel par cette commande ?', 'Remplacer'))) return;
   await pos.load();

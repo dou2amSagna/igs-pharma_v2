@@ -54,6 +54,7 @@ public class PurchasingController {
     private final com.igspharma.purchasing.PurchaseEntryService purchases;
     private final SupplierReturnService returns;
     private final PurchasingDocumentService documents;
+    private final com.igspharma.purchasing.PurchaseDraftService drafts;
     private final com.igspharma.platform.ThresholdService thresholds;
 
     // ---------------------------------------------------------- fournisseurs
@@ -234,11 +235,12 @@ public class PurchasingController {
         return deliveries.updateLine(id, lineId, req);
     }
 
-    @Operation(summary = "Corriger une ligne d'un BL déjà enregistré (quantité, article, code) : stock ajusté, titulaire prévenu")
+    @Operation(summary = "Corriger une ligne d'un BL déjà enregistré (article, code, quantités, prix cession, TVA, prix public, "
+            + "lot, péremption) : stock ajusté, facture non réglée alignée, titulaire prévenu")
     @PostMapping("/deliveries/{id}/lines/{lineId}/correct")
-    public PurchasingDtos.DeliveryResponse correctLine(@PathVariable UUID id, @PathVariable UUID lineId,
-                                                       @Valid @RequestBody PurchasingDtos.CorrectLineRequest req) {
-        return deliveries.correctLine(id, lineId, req);
+    public PurchasingDtos.CorrectedLine correctLine(@PathVariable UUID id, @PathVariable UUID lineId,
+                                                    @Valid @RequestBody PurchasingDtos.CorrectLineRequest req) {
+        return purchases.correctLine(id, lineId, req);
     }
 
     @DeleteMapping("/deliveries/{id}/lines/{lineId}")
@@ -302,6 +304,50 @@ public class PurchasingController {
     public PurchasingDtos.PurchaseDeletionPreview deletePurchase(@PathVariable UUID id,
                                                                  @Valid @RequestBody PurchasingDtos.PurchaseDeleteRequest req) {
         return purchases.delete(id, req.reason(), req.approvalToken());
+    }
+
+    @Operation(summary = "Brouillons de BL saisi à la main (saisie mise de côté, reprise plus tard)")
+    @GetMapping("/purchase-drafts")
+    public List<com.igspharma.purchasing.PurchaseDraftService.DraftSummary> drafts() {
+        return drafts.list();
+    }
+
+    @GetMapping("/purchase-drafts/{id}")
+    public com.igspharma.purchasing.PurchaseDraftService.Draft draft(@PathVariable UUID id) {
+        return drafts.get(id);
+    }
+
+    @PostMapping("/purchase-drafts")
+    @ResponseStatus(HttpStatus.CREATED)
+    public com.igspharma.purchasing.PurchaseDraftService.DraftSummary createDraft(
+            @Valid @RequestBody com.igspharma.purchasing.PurchaseDraftService.DraftRequest req) {
+        return drafts.save(null, req);
+    }
+
+    @PutMapping("/purchase-drafts/{id}")
+    public com.igspharma.purchasing.PurchaseDraftService.DraftSummary saveDraft(@PathVariable UUID id,
+            @Valid @RequestBody com.igspharma.purchasing.PurchaseDraftService.DraftRequest req) {
+        return drafts.save(id, req);
+    }
+
+    @DeleteMapping("/purchase-drafts/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteDraft(@PathVariable UUID id) {
+        drafts.delete(id);
+    }
+
+    @Operation(summary = "Corbeille des achats : achats supprimés et brouillons de BL annulés")
+    @GetMapping("/purchases/trash")
+    public List<PurchasingDtos.TrashedDelivery> purchaseTrash() {
+        return purchases.trash();
+    }
+
+    @Operation(summary = "Restaurer un achat de la corbeille (droit purchase:delete ou validation par PIN) : stock remis, "
+            + "facture rouverte ; un brouillon annulé redevient brouillon")
+    @PostMapping("/purchases/{id}/restore")
+    public PurchasingDtos.RestoreResult restorePurchase(@PathVariable UUID id,
+                                                        @RequestBody(required = false) PurchasingDtos.RestoreRequest req) {
+        return purchases.restore(id, req == null ? null : req.approvalToken());
     }
 
     // ------------------------------------------------------ retours fournisseurs

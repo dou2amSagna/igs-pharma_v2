@@ -118,13 +118,47 @@ route('GET', '/purchases/:id', async ({ params }) => {
   };
 });
 
-/** BL enregistré : correction d'une ligne (quantité, article, code) ; stock ajusté, titulaire prévenu. */
+/**
+ * BL enregistré : correction d'une ligne (article, code, quantités, prix cession, TVA, prix public, lot, péremption) ;
+ * stock ajusté, facture non réglée alignée, titulaire prévenu. Champ absent (undefined) : inchangé.
+ */
 route('POST', '/purchases/:id/lines/:lineId/correct', async ({ params, body }) => {
-  const d = await java.post('/purchasing/deliveries/' + params.id + '/lines/' + params.lineId + '/correct', {
-    quantity: body.quantity, freeQuantity: body.freeQuantity, productId: body.productId || null, code: body.code ?? null, label: body.label || null, reason: body.reason
+  const opt = (v, f) => (v === undefined || v === null || v === '' ? null : f(v));
+  const r = await java.post('/purchasing/deliveries/' + params.id + '/lines/' + params.lineId + '/correct', {
+    quantity: body.quantity, freeQuantity: body.freeQuantity, productId: body.productId || null, code: body.code ?? null, label: body.label || null, reason: body.reason,
+    unitPrice: opt(body.rate, (v) => Math.round(Number(v))), vatRate: opt(body.taxRate, Number), salePrice: opt(body.salePrice, (v) => Math.round(Number(v))),
+    lotNumber: body.batchNo === undefined ? null : String(body.batchNo || ''), expiryDate: body.expiryDate || null
   });
-  return { ok: true, totalTtc: d.totalTtc };
+  const d = r.delivery || r;
+  return { ok: true, totalTtc: d.totalTtc, invoiceNote: r.invoiceNote || '' };
 });
+
+/* ------------------------------------------------------------------ corbeille (achats supprimés, brouillons annulés) */
+route('GET', '/purchases/trash', async () => ({
+  rows: (await java.get('/purchasing/purchases/trash')).map((t) => ({
+    PurchaseID: alias(t.number, t.id), PurchaseUUID: t.id, PurchaseNo: t.number, SupplierName: t.supplierName || '', InvoiceNo: t.supplierReference || '',
+    Date: day(t.deliveredOn), Total: t.totalTtc, Lines: t.lines, Recorded: !!t.recorded, Kind: t.recorded ? 'Achat supprimé' : 'Brouillon annulé',
+    DeletedAt: dt(t.deletedAt), DeletedBy: t.deletedBy || '', Reason: t.deleteReason || '', CreatedBy: t.validatedBy || ''
+  }))
+}));
+route('POST', '/purchases/:id/restore', async ({ params, body }) => {
+  const r = await java.post('/purchasing/purchases/' + params.id + '/restore', { approvalToken: (body && body.approvalToken) || null });
+  return { purchaseId: r.number, status: r.status, stockBack: r.stockBack || [], invoiceNumber: r.invoiceNumber || '', invoiceNote: r.invoiceNote || '' };
+});
+
+/* ------------------------------------------------------------------ brouillons de BL saisi à la main */
+const draftRow = (x) => ({ id: x.id, supplierId: x.supplierId || '', supplierName: x.supplierName || '', reference: x.reference || '', lines: x.linesCount, total: x.totalTtc, version: x.version, createdBy: x.createdBy || '', updatedBy: x.updatedBy || '', updatedAt: dt(x.updatedAt) });
+route('GET', '/purchase-drafts', async () => ({ rows: (await java.get('/purchasing/purchase-drafts')).map(draftRow) }));
+route('GET', '/purchase-drafts/:id', async ({ params }) => {
+  const d = await java.get('/purchasing/purchase-drafts/' + params.id);
+  return { draft: draftRow(d.summary), form: d.payload };
+});
+route('POST', '/purchase-drafts', async ({ body }) => {
+  const b = { supplierId: body.supplierId || null, supplierName: body.supplierName || null, reference: body.reference || null, linesCount: body.lines || 0, totalTtc: Math.round(Number(body.total) || 0), payload: body.form, version: body.version ?? null };
+  const r = body.id ? await java.put('/purchasing/purchase-drafts/' + body.id, b) : await java.post('/purchasing/purchase-drafts', b);
+  return { draft: draftRow(r) };
+});
+route('DELETE', '/purchase-drafts/:id', async ({ params }) => { await java.del('/purchasing/purchase-drafts/' + params.id); return {}; });
 
 /** Modifier un achat enregistré : n° de facture, notes, et complétion des lignes en attente (elles entrent alors en stock). */
 route('POST', '/purchases/:id/update', async ({ params, body }) => {

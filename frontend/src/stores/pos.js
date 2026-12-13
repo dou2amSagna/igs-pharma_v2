@@ -66,10 +66,12 @@ export const usePos = defineStore('pos', {
     /** Catalogue pour les pages stock/achats, y compris pour les rôles sans accès caisse. */
     async ensureCatalog(force = false) {
       if (useSession().has('pos')) return this.load(force);
-      if (this.products.length && !force) return;
+      // invalidate() (BL, inventaire validés…) : rechargé au prochain appel, sinon le stock affiché resterait l'ancien
+      if (this.products.length && this.loaded && !force) return;
       const [p, c] = await Promise.all([api.get('/modules/products'), api.get('/modules/categories')]);
       this.products = p.rows.filter((x) => x.Status === 'Active');
       this.categories = c.rows.filter((x) => x.Status === 'Active');
+      this.loaded = true;
     },
     /** Accès direct par identifiant (le catalogue compte des milliers d'articles : pas de parcours de la liste). */
     product(id) { return this.productMap.get(String(id)); },

@@ -245,3 +245,140 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}) {
   bandsBottom();
   return doc;
 }
+
+/* ---------- facture manuelle A4 (facture, proforma, devis, BL, avoir) : même modèle, lignes de titre, remise par ligne ---------- */
+export async function makeManualPdf(d, s) {
+  const { jsPDF } = await import('jspdf');
+  const { fiType, calcDoc, wordsSentence, fileName } = await import('./manualInvoice.js');
+  const imgs = { logo: await imgData(s.LogoImageURL), stamp: d.stamp ? await imgData(s.StampImageURL) : null };
+  const T = fiType(d.type);
+  const C = calcDoc(d);
+  const m = (v) => t(money(v, s));
+  const nq = (v) => t((Math.round(num(v) * 1000) / 1000).toLocaleString('fr-FR'));
+  const C1 = hex(s.DocumentColor, '14B8A6'); const C2 = hex('#1B3A5C', '1B3A5C');
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, L = 14, R = 196;
+  const bandsTop = () => {
+    doc.setFillColor(...C2).rect(0, 0, W, 5, 'F');
+    doc.setFillColor(...C1); poly(doc, [[W * 0.54 + 9, 0], [W, 0], [W, 10], [W * 0.54, 10]]); poly(doc, [[0, 0], [W * 0.3, 0], [W * 0.3 - 7, 8], [0, 8]]);
+  };
+  const bandsBottom = () => {
+    doc.setFillColor(...C2).rect(0, 293, W, 4, 'F');
+    doc.setFillColor(...C1); poly(doc, [[0, 289], [W * 0.42 - 7, 289], [W * 0.42, 297], [0, 297]]);
+  };
+  bandsTop();
+  let y = 18;
+  let bx = L;
+  if (imgs.logo) { const [w, h] = fit(imgs.logo, 30, 16); doc.addImage(imgs.logo.data, imgs.logo.fmt, L, y - 2, w, h); bx = L + w + 4; }
+  else { doc.setFillColor(...C1).roundedRect(L, y - 2, 14, 14, 3, 3, 'F'); doc.setFillColor(255, 255, 255).rect(L + 5.6, y + 1, 2.8, 8, 'F').rect(L + 3, y + 3.6, 8, 2.8, 'F'); bx = L + 18; }
+  doc.setFont('helvetica', 'bold').setFontSize(15).setTextColor(...C1).text(t(s.BusinessName), bx, y + 4);
+  doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(107, 119, 133).text(t(s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ')), bx, y + 9);
+  doc.setFont('helvetica', 'bold').setFontSize(T.t.length > 16 ? 14 : 17).setTextColor(...C2).text(t(T.t), R, y + 6, { align: 'right' });
+  y += 20;
+  const meta = [[T.noL, d.no], ['Date', fmtDate(d.date)], d.due ? [T.due, fmtDate(d.due)] : null, d.ref ? ['Référence', d.ref] : null].filter(Boolean);
+  doc.setFontSize(9.5);
+  meta.forEach(([k, v], i) => { doc.setFont('helvetica', 'normal').setTextColor(107, 119, 133).text(t(k), L, y + i * 5.2); doc.setFont('helvetica', 'bold').setTextColor(29, 39, 51).text(doc.splitTextToSize(t(v), 58)[0], L + 30, y + i * 5.2); });
+  const cli = d.client || {};
+  const cx = 110;
+  doc.setFont('helvetica', 'normal').setFontSize(9);
+  const cliLines = [cli.addr, cli.phone ? 'Tél. ' + cli.phone : '', cli.ids].filter(Boolean).flatMap((l) => doc.splitTextToSize(t(l), R - cx - 8));
+  const ch = 11 + cliLines.length * 4.5;
+  doc.setFillColor(246, 249, 250).rect(cx, y - 4.5, R - cx, ch, 'F'); doc.setFillColor(...C1).rect(cx, y - 4.5, 1, ch, 'F');
+  doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(107, 119, 133).text(t(T.cli.toUpperCase()), cx + 4, y - 0.5);
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(29, 39, 51).text(doc.splitTextToSize(t(cli.name || '—'), R - cx - 8)[0], cx + 4, y + 4.5);
+  doc.setFont('helvetica', 'normal').setFontSize(9); cliLines.forEach((l, i) => doc.text(l, cx + 4, y + 9 + i * 4.5));
+  y += Math.max(meta.length * 5.2, ch - 4) + 5;
+  // tableau : N°, désignation, qté, PU, (remise), montant
+  const hasR = d.lines.some((l) => !l.title && num(l.r));
+  const cols = hasR
+    ? [{ x: L + 2, l: 'N°' }, { x: L + 12, l: 'Désignation' }, { x: 128, l: 'Qté', a: 'right' }, { x: 152, l: 'Prix unitaire', a: 'right' }, { x: 167, l: 'Remise', a: 'right' }, { x: R - 2, l: 'Montant', a: 'right' }]
+    : [{ x: L + 2, l: 'N°' }, { x: L + 12, l: 'Désignation' }, { x: 138, l: 'Qté', a: 'right' }, { x: 164, l: 'Prix unitaire', a: 'right' }, { x: R - 2, l: 'Montant', a: 'right' }];
+  const nameW = (hasR ? 128 - 12 : 138 - 12) - L - 12;
+  const header = () => {
+    doc.setFillColor(...C1).rect(L, y - 4.8, R - L, 7.5, 'F');
+    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(255, 255, 255);
+    cols.forEach((c) => doc.text(t(c.l), c.x, y, { align: c.a || 'left' }));
+    y += 7;
+  };
+  const newPage = () => { bandsBottom(); doc.addPage(); bandsTop(); y = 20; header(); };
+  header();
+  let n = 0;
+  d.lines.forEach((l) => {
+    if (l.title) {
+      doc.setFont('helvetica', 'bold').setFontSize(9.5);
+      const tl = doc.splitTextToSize(t(l.d), R - L - 6);
+      const h = tl.length * 4.4 + 2.6;
+      if (y + h > 250) newPage();
+      doc.setFillColor(233, 238, 242).rect(L, y - 4.2, R - L, h, 'F');
+      doc.setTextColor(...C2).text(tl, L + 3, y);
+      y += h;
+      return;
+    }
+    n++;
+    doc.setFont('helvetica', 'normal').setFontSize(9);
+    const name = String(l.d || '').split('\n').flatMap((x) => doc.splitTextToSize(t(x), nameW));
+    const h = Math.max(1, name.length) * 4.2 + 2.6;
+    if (y + h > 250) { newPage(); doc.setFont('helvetica', 'normal').setFontSize(9); }
+    if (n % 2 === 0) doc.setFillColor(246, 249, 250).rect(L, y - 4.2, R - L, h, 'F');
+    doc.setTextColor(29, 39, 51);
+    doc.text(String(n).padStart(2, '0'), cols[0].x, y); doc.text(name.length ? name : [''], cols[1].x, y);
+    const v = hasR ? [nq(l.q), n0(l.pu), num(l.r) ? nq(l.r) + ' %' : '', n0(C.lineAmt(l))] : [nq(l.q), n0(l.pu), n0(C.lineAmt(l))];
+    v.forEach((x, i) => doc.text(x, cols[i + 2].x, y, { align: 'right' }));
+    y += h;
+    doc.setDrawColor(237, 240, 242).setLineWidth(0.2).line(L, y - 4.2, R, y - 4.2);
+  });
+  for (let k = d.lines.length; k < 5; k++) { y += 6; doc.setDrawColor(237, 240, 242).line(L, y - 4.2, R, y - 4.2); }
+  if (y > 200) { bandsBottom(); doc.addPage(); bandsTop(); y = 22; }
+  y += 4;
+  const top = y;
+  // gauche : notes et coordonnées
+  let ly = y;
+  if (d.notes) {
+    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(29, 39, 51).text('Conditions et notes', L, ly);
+    doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108);
+    const nl = String(d.notes).split('\n').flatMap((x) => doc.splitTextToSize(t(x), 96)).slice(0, 12);
+    doc.text(nl, L, ly + 4.5);
+    ly += 7 + nl.length * 3.5;
+  }
+  qrPdf(doc, [s.BusinessName, s.Phone ? 'Tél : ' + s.Phone : '', T.l + ' ' + d.no + ' du ' + fmtDate(d.date), 'Total : ' + money(C.total, s)].filter(Boolean).join('\n'), L, ly, 22);
+  const ids = [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCCM ' + s.RCCM : ''].filter(Boolean).join(' · ');
+  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + 26, ly + 3);
+  doc.setFont('helvetica', 'normal').setTextColor(85, 96, 108);
+  [s.Address, s.Phone ? 'Tél. ' + s.Phone : '', s.Email, ids].filter(Boolean).forEach((l, i) => doc.text(doc.splitTextToSize(t(l), 66)[0], L + 26, ly + 7 + i * 3.8));
+  ly += 27;
+  // droite : totaux, signature et cachet
+  const X = 118; let ry = top;
+  const tr = (k, v, o = {}) => {
+    doc.setFont('helvetica', o.bold ? 'bold' : 'normal').setFontSize(9.5).setTextColor(29, 39, 51);
+    doc.text(t(k), X + 1, ry); doc.text(t(v), R - 1, ry, { align: 'right' }); ry += 5.4;
+  };
+  tr('Sous-total', n0(C.sub));
+  if (C.disc) tr('Remise', '-' + n0(C.disc));
+  if (num(d.tva)) tr((s.TaxName || 'TVA') + ' ' + nq(d.tva) + ' %', n0(C.tvaAmt));
+  doc.setFillColor(...C1).rect(X, ry - 4.4, R - X, 7.6, 'F');
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(255, 255, 255).text(d.type === 'AV' ? 'Total de l\'avoir' : num(d.tva) ? 'Total TTC' : 'Total', X + 2, ry + 0.6); doc.text(m(C.total), R - 2, ry + 0.6, { align: 'right' }); ry += 8.5;
+  if (C.paid) { tr('Acompte reçu', '-' + n0(C.paid)); tr('Reste à payer', m(C.rest), { bold: true }); }
+  ry += 3;
+  doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
+  doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
+  if (imgs.stamp) { const [w, h] = fit(imgs.stamp, 34, 24); doc.addImage(imgs.stamp.data, imgs.stamp.fmt, (X + R) / 2 - w / 2, ry + 3, w, h, undefined, undefined, 8); ry += h + 5; } else ry += 18;
+  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
+  y = Math.max(ry + 6, ly + 2);
+  if (d.words) {
+    if (y > 268) { bandsBottom(); doc.addPage(); bandsTop(); y = 22; }
+    const wl = doc.splitTextToSize(t(wordsSentence(d, s)), R - L - 6);
+    doc.setDrawColor(201, 210, 216).setLineWidth(0.3).setLineDashPattern([1.2, 1], 0).rect(L, y - 4, R - L, wl.length * 4 + 3.5);
+    doc.setLineDashPattern([], 0).setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(29, 39, 51).text(wl, L + 3, y + 0.2);
+  }
+  if (d.status === 'Annulée') stampPdf(doc, { cls: 'void', text: 'ANNULÉ' }, 150, Math.min(top + 6, 250));
+  else if (d.status === 'Payée' && d.type !== 'DV' && d.type !== 'PF') stampPdf(doc, { cls: 'paid', text: 'PAYÉ' }, 150, Math.min(top + 6, 250));
+  const foot = [s.ReceiptFooterText, s.Website].filter(Boolean).join(' · ');
+  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108);
+  if (foot) doc.text(t(foot), W / 2, 282, { align: 'center' });
+  if (s.LegalMentions) doc.text(doc.splitTextToSize(t(s.LegalMentions), 170)[0], W / 2, 286, { align: 'center' });
+  bandsBottom();
+  const pages = doc.getNumberOfPages();
+  if (pages > 1) for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(130); doc.text(t(d.no + ' · page ' + i + ' / ' + pages), R, 287, { align: 'right' }); }
+  doc.setProperties({ title: T.l + ' ' + d.no, creator: 'IGS Pharma' });
+  return { blob: doc.output('blob'), name: fileName(d) };
+}

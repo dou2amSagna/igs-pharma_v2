@@ -127,7 +127,7 @@ route('POST', '/hr/planning/month/fill', async ({ body }) => {
 });
 
 // publication : mail automatique à chaque salarié concerné, liens WhatsApp prêts à envoyer
-const deliveryFromJava = (d) => ({ EmployeeID: d.employeeId, Name: d.name, EmailQueued: d.emailQueued, InApp: d.inApp, Phone: d.phone || '', WhatsAppURL: d.whatsappUrl || '' });
+const deliveryFromJava = (d) => ({ EmployeeID: d.employeeId, Name: d.name, EmailQueued: d.emailQueued, InApp: d.inApp, Phone: d.phone || '', WhatsAppURL: d.whatsappUrl || '', WhatsAppSent: !!d.whatsappSent });
 route('POST', '/hr/planning/publish', async ({ body }) => {
   const r = await java.post('/hr/planning/publish', { from: body.from, to: body.to, message: body.message || null, notifyEveryone: !!body.notifyEveryone });
   return { version: r.version, employees: r.employees, changed: r.changed, emailsQueued: r.emailsQueued, deliveries: r.deliveries.map(deliveryFromJava) };

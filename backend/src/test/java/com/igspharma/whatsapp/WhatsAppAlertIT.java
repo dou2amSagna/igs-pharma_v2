@@ -71,6 +71,10 @@ class WhatsAppAlertIT extends IntegrationTest {
     @Autowired WhatsAppService whatsapp;
     @Autowired OwnerAlertService ownerAlerts;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformWhatsAppConfig platform;
+
+    private static final String PLATFORM_PHONE = "998877665544";
+    private static final String PLATFORM_TOKEN = "EAAG-igs-platform-token-9876543210";
 
     private Tenant demo;
 
@@ -110,6 +114,61 @@ class WhatsAppAlertIT extends IntegrationTest {
         SellerContext owner = seller("titulaire");
         as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(false, "", null, null, true, "", "", null, "",
                 Map.of())));
+        jdbc.update("delete from platform_whatsapp");
+    }
+
+    /** Compte IGS réglé dans la console : il sert aux pharmacies sans compte Meta ; coupé, plus rien ne part. */
+    @Test
+    void platformAccountFromTheConsoleServesPharmaciesWithoutTheirOwnAccount() {
+        SellerContext owner = seller("titulaire");
+        // pharmacie : envois activés, sans compte Meta propre
+        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(true, "", null, null, true, "", "", "fr", "", Map.of())));
+        assertThat(as(owner, () -> whatsapp.settings()).configured()).isFalse();
+
+        var view = as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(true, PLATFORM_PHONE, "v21.0",
+                PLATFORM_TOKEN, null, "", "", "fr"), "console-test"));
+        assertThat(view.configured()).isTrue();
+        assertThat(view.source()).isEqualTo("console");
+        assertThat(view.tokenHint()).isEqualTo("…" + PLATFORM_TOKEN.substring(PLATFORM_TOKEN.length() - 4));
+        assertThat(as(null, () -> jdbc.queryForObject("select access_token_enc from platform_whatsapp", String.class)))
+                .as("jeton chiffré en base").doesNotContain(PLATFORM_TOKEN);
+
+        var st = as(owner, () -> whatsapp.settings());
+        assertThat(st.configured()).isTrue();
+        assertThat(st.source()).isEqualTo("platform");
+        assertThat(st.platformLabel()).contains("console");
+        assertThat(st.alertAudience()).containsEntry("HR_MESSAGE", "STAFF").containsEntry("SALE_RECEIPT", "CUSTOMER")
+                .containsEntry("ORDER_READY", "CUSTOMER").containsEntry("CASH_GAP", "OWNER");
+
+        // alerte au titulaire : envoyée par le numéro d'IGS
+        SellerContext assistant = seller("assistant");
+        var opened = openFresh(assistant);
+        whatsapp.sendPending();
+        assertThat(outbox(opened.id())).filteredOn(r -> OWNER_NUMBER.equals(r.get("to_number")))
+                .allSatisfy(r -> assertThat(r.get("status")).as("erreur : %s", r.get("last_error")).isEqualTo("SENT"));
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.path()).isEqualTo("/v21.0/" + PLATFORM_PHONE + "/messages");
+            assertThat(c.authorization()).isEqualTo("Bearer " + PLATFORM_TOKEN);
+        });
+        close(assistant, opened.id());
+
+        // console : la pharmacie est comptée sur le compte IGS, numéros masqués dans la file
+        var ov = as(null, () -> whatsapp.platformOverview());
+        assertThat(ov.tenantsOnPlatform()).isPositive();
+        assertThat(ov.messages()).isNotEmpty().allSatisfy(m -> assertThat(m.to()).doesNotContain(OWNER_NUMBER));
+
+        // essai depuis la console (faux serveur Graph)
+        var t = as(null, () -> whatsapp.testPlatform("77 000 00 09"));
+        assertThat(t.ok()).as(t.message()).isTrue();
+
+        // type coupé par la pharmacie : rien en file ; compte IGS coupé dans la console : plus rien ne part
+        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, null, null, null, null,
+                Map.of("SALE_RECEIPT", false))));
+        assertThat(as(null, () -> whatsapp.active("SALE_RECEIPT"))).isFalse();
+        assertThat(as(null, () -> whatsapp.active("ORDER_READY"))).isTrue();
+        as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(false, null, null, null, null, null, null, null), "console-test"));
+        assertThat(as(owner, () -> whatsapp.settings()).configured()).isFalse();
+        assertThat(as(null, () -> whatsapp.queue("ORDER_READY", OWNER_NUMBER, null, "Test", "Test", "z"))).isFalse();
     }
 
     private <T> T as(SellerContext seller, Supplier<T> action) {
@@ -198,7 +257,7 @@ class WhatsAppAlertIT extends IntegrationTest {
         whatsapp.sendPending();
         assertThat(outbox(opened.id())).filteredOn(r -> "CASH_SESSION_CLOSED".equals(r.get("alert_type"))
                 && OWNER_NUMBER.equals(r.get("to_number"))).singleElement().satisfies(r -> {
-            assertThat((String) r.get("body")).contains("clôturée par").contains("Espèces attendues");
+            assertThat((String) r.get("body")).contains("clôturée par").contains("Recette nette espèces");
             assertThat(r.get("status")).isEqualTo("SENT");
         });
         assertThat(CALLS).anySatisfy(c -> assertThat(c.body().path("text").path("body").asText()).contains("clôturée par"));

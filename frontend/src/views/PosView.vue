@@ -12,7 +12,7 @@
       <PosDayBar ref="dayBar" @open-shift="shiftOpen = { resumePay: false }" @close-shift="shiftClose = pos.openShift" />
       <div class="posSearch bigSearch">
         <span class="lead"><AppIcon name="search" :size="18" /></span>
-        <input ref="searchEl" v-model="pos.search" type="text" placeholder="Nom, DCI, code ou code-barres (+ ou F2)" title="Touche +, F2 ou / : aller à la recherche produits" aria-label="Rechercher un produit" @keydown.enter.prevent="barcodeHit">
+        <input ref="searchEl" v-model="pos.search" type="text" placeholder="Nom, DCI, code ou code-barres (+ ou F2)" title="Touche +, F2 ou / : aller à la recherche · flèches : parcourir les produits · Entrée : ajouter au panier" aria-label="Rechercher un produit" @keydown="onSearchKey">
         <button type="button" class="sIcon cam" :class="{ solo: !voiceOk }" title="Recherche par image : code-barres de la boîte devant la caméra" aria-label="Recherche par image" @click="camModal = true"><AppIcon name="camera" :size="18" /></button>
         <button v-if="voiceOk" type="button" class="sIcon" :class="{ rec: listening }" :title="listening ? 'J\'écoute… (cliquer pour arrêter)' : 'Recherche vocale : dites le nom du médicament'" :aria-label="listening ? 'Arrêter la recherche vocale' : 'Recherche vocale'" @click="voice"><AppIcon name="mic" :size="18" /></button>
         <button type="button" class="goBtn" aria-label="Rechercher" @click="barcodeHit"><AppIcon name="search" :size="18" /></button>
@@ -22,7 +22,19 @@
         <button type="button" class="heldChip" :class="{ on: scanner.phoneConnected }" title="Scanner les boîtes avec un téléphone : il se connecte par QR code et lit les codes-barres" @click="phoneModal = true">
           <AppIcon name="mobilescan" :size="15" />{{ scanner.phoneConnected ? (scanner.phones.length > 1 ? scanner.phones.length + ' téléphones' : 'Téléphone connecté') + (scanner.count ? ' · ' + scanner.count : '') : 'Scanner avec un téléphone' }}
         </button>
+        <button type="button" class="heldChip kbChip" :class="{ on: kbHelp }" title="Raccourcis clavier de la caisse" :aria-expanded="kbHelp" @click="kbHelp = !kbHelp"><AppIcon name="keyboard" :size="14" />Raccourcis</button>
         <span v-if="listening" class="voiceHint" role="status">🎤 J'écoute… dites le nom du médicament</span>
+      </div>
+      <div v-if="kbHelp" class="kbHelp" role="note">
+        <span><kbd>+</kbd> <kbd>F2</kbd> recherche</span>
+        <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> parcourir les produits</span>
+        <span><kbd>Entrée</kbd> ajouter au panier</span>
+        <span><kbd>Échap</kbd> effacer la recherche</span>
+        <span><kbd>Page↑</kbd><kbd>Page↓</kbd> choisir une ligne du panier</span>
+        <span><kbd>Suppr</kbd> <kbd>F8</kbd> retirer la ligne (la dernière par défaut)</span>
+        <span><kbd>Ctrl</kbd> <kbd>F4</kbd> encaisser</span>
+        <span><kbd>Alt</kbd> annuler</span>
+        <span><kbd>Alt Gr</kbd> mettre en attente</span>
       </div>
       <div v-for="code in scanner.unknown" :key="code" class="unknownBar">
         <AppIcon name="alert" :size="15" /><span>Code scanné inconnu : <b>{{ code }}</b></span>
@@ -31,8 +43,8 @@
       </div>
 
       <div class="prodScroll">
-        <div class="prodGrid">
-          <button v-for="p in shownProducts" :key="p.ProductID" class="prodCard" :style="isOut(p) ? 'opacity:.55' : ''" @click="cardClick(p)">
+        <div ref="gridEl" class="prodGrid">
+          <button v-for="(p, i) in shownProducts" :key="p.ProductID" class="prodCard" :class="{ kbHi: hi === i }" :data-i="i" :style="isOut(p) ? 'opacity:.55' : ''" @click="cardClick(p)">
             <span v-if="pos.qtyInCart[p.ProductID]" class="qtyTag" :title="'Dans le panier : ' + describeStock(p, pos.qtyInCart[p.ProductID])">{{ fmtNum(Math.round(pos.qtyInCart[p.ProductID] * 100) / 100) }}</span>
             <span v-else-if="yes(p.PrescriptionRequired)" class="rxTag">Rx</span>
             <span v-if="yes(p.StockTracking)" class="prodStock" :class="{ low: num(p.CurrentStock) <= num(p.ReorderLevel) }" :title="describeStock(p, p.CurrentStock)">{{ stockShort(p) }}</span>
@@ -108,7 +120,7 @@
       <div class="cartCols"><span class="ccArt">Article<button type="button" class="detBtn" title="Afficher le détail en grand" :disabled="!pos.cart.length" @click="detailModal = true"><AppIcon name="expand" :size="12" />Détail</button></span><span style="text-align:center">Qté</span><span style="text-align:right">Montant</span></div>
       <div class="cartItems">
         <div v-if="!pos.cart.length" class="empty"><div class="eIc"><AppIcon name="cart" :size="32" /></div>Panier vide.<br><small>Touchez un produit pour l'ajouter.</small><small v-if="pos.canEditPrice" class="eTip"><AppIcon name="edit" :size="11" /> Le prix d'une ligne se modifie avec son bouton crayon.</small></div>
-        <div v-for="c in pos.cart" :key="c.key" class="cartRow">
+        <div v-for="c in pos.cart" :key="c.key" class="cartRow" :class="{ kbSel: cartSel === c.key }">
           <button class="del" title="Retirer" @click="pos.removeLine(c.key)"><AppIcon name="trash" :size="15" /></button>
           <div class="cn" :title="c.name">{{ c.name }}<select v-if="(PK[c.productId] || []).length" class="unitSel" :value="c.unit || 'box'" title="Vendre à la boîte, à la plaquette, au sachet…" @click.stop @change="pos.setUnit(c.key, $event.target.value)"><option value="box">boîte · {{ m(boxPrice(c.productId)) }}</option><option v-for="u in PK[c.productId]" :key="u.key" :value="u.key">{{ u.name }} · {{ m(u.price) }}</option></select><span v-else-if="c.unit && c.unit !== 'box'" class="pill lime" style="margin-left:4px">{{ c.unitName }}</span><span v-if="yes(c.prescriptionRequired)" class="tag-rx">Rx</span><span v-if="c.drugList" class="tag-rx" style="background:var(--danger)">Liste {{ c.drugList }}</span>
             <span class="pRow">
@@ -248,6 +260,10 @@ const s = computed(() => session.settings || {});
 const m = (v) => money(v, s.value);
 const t = computed(() => pos.totals);
 const searchEl = ref(null);
+const gridEl = ref(null);
+const hi = ref(-1); // article surligné au clavier dans la grille (-1 : aucun)
+const cartSel = ref(''); // ligne du panier choisie avec Page↑ / Page↓ (Suppr la retire)
+const kbHelp = ref(false);
 const limit = ref(60);
 const productModal = ref(false);
 const heldModal = ref(false);
@@ -415,6 +431,60 @@ function expiry(p) {
   if (d < 0) return { cls: 'exp', txt: 'PÉRIMÉ' };
   if (d <= num(s.value.NearExpiryDays || 90)) return { cls: 'near', txt: 'Exp. ' + d + ' j' };
   return null;
+}
+
+/* ----- clavier dans la recherche : flèches pour parcourir la grille, Entrée pour ajouter l'article surligné ----- */
+watch([query, () => pos.category], () => { hi.value = -1; });
+function gridCols() {
+  const cards = gridEl.value ? gridEl.value.querySelectorAll('.prodCard') : [];
+  if (cards.length < 2) return 1;
+  const top = cards[0].offsetTop;
+  let n = 0;
+  for (const c of cards) { if (c.offsetTop !== top) break; n++; }
+  return Math.max(1, n);
+}
+function setHi(i) {
+  hi.value = i;
+  if (i < 0) return;
+  // fin de la page affichée : on charge la suite
+  if (i >= shownProducts.value.length - 1 && visible.value.length > limit.value) limit.value += 60;
+  requestAnimationFrame(() => { const el = gridEl.value && gridEl.value.querySelector('[data-i="' + i + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); });
+}
+function onSearchKey(e) {
+  const n = shownProducts.value.length;
+  const k = e.key;
+  if (k === 'Enter') {
+    e.preventDefault();
+    if (hi.value >= 0 && hi.value < n) { const p = shownProducts.value[hi.value]; cardClick(p); pos.search = ''; hi.value = -1; return; }
+    barcodeHit(); return;
+  }
+  if (k === 'Escape') { if (hi.value >= 0) hi.value = -1; else if (pos.search) pos.search = ''; else return; e.preventDefault(); return; }
+  if (!n || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const cols = gridCols();
+  if (k === 'ArrowDown') { e.preventDefault(); setHi(hi.value < 0 ? 0 : Math.min(n - 1, hi.value + cols)); }
+  else if (k === 'ArrowUp') { if (hi.value < 0) return; e.preventDefault(); setHi(hi.value - cols < 0 ? -1 : hi.value - cols); }
+  else if (k === 'ArrowRight' && hi.value >= 0) { e.preventDefault(); setHi(Math.min(n - 1, hi.value + 1)); }
+  else if (k === 'ArrowLeft' && hi.value >= 0) { e.preventDefault(); setHi(hi.value - 1); }
+}
+/** Suppr / F8 : retire la ligne choisie (Page↑ / Page↓), sinon la dernière ligne du panier. */
+function removeSelLine() {
+  const cart = pos.cart;
+  if (!cart.length) return;
+  const i = Math.max(0, cart.findIndex((c) => c.key === cartSel.value));
+  const line = cart.findIndex((c) => c.key === cartSel.value) >= 0 ? cart[i] : cart[cart.length - 1];
+  const at = cart.indexOf(line);
+  pos.removeLine(line.key);
+  const rest = pos.cart;
+  cartSel.value = cartSel.value && rest.length ? rest[Math.min(at, rest.length - 1)].key : '';
+  ui.toast('« ' + line.name + ' » retiré du panier.');
+}
+function moveCartSel(d) {
+  const cart = pos.cart;
+  if (!cart.length) return;
+  const cur = cart.findIndex((c) => c.key === cartSel.value);
+  const i = cur < 0 ? (d > 0 ? 0 : cart.length - 1) : Math.min(cart.length - 1, Math.max(0, cur + d));
+  cartSel.value = cart[i].key;
+  requestAnimationFrame(() => { const el = document.querySelector('.cartRow.kbSel'); if (el) el.scrollIntoView({ block: 'nearest' }); });
 }
 
 function barcodeHit() {
@@ -636,6 +706,14 @@ const onKey = (e) => {
   const tag = (e.target && e.target.tagName) || '';
   const typing = /INPUT|TEXTAREA|SELECT/.test(tag) || (e.target && e.target.isContentEditable);
   if (e.key === 'F4' && pos.cart.length && !modalsOpen()) { e.preventDefault(); openPay(); return; }
+  // Suppr (champ de recherche vide ou hors d'un champ) ou F8 : retirer une ligne du panier
+  if ((e.key === 'Delete' || e.key === 'F8') && pos.cart.length && !modalsOpen() && !e.ctrlKey && !e.altKey) {
+    const inSearch = e.target === searchEl.value;
+    if (e.key === 'F8' || !typing || (inSearch && !String(pos.search || '').length)) { e.preventDefault(); if (mod) mod.clean = false; removeSelLine(); return; }
+  }
+  if ((e.key === 'PageUp' || e.key === 'PageDown') && pos.cart.length && !modalsOpen() && (!typing || e.target === searchEl.value)) {
+    e.preventDefault(); if (mod) mod.clean = false; moveCartSel(e.key === 'PageDown' ? 1 : -1); return;
+  }
   if (e.key === 'F2' || ((e.key === '/' || e.key === '+') && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) {
     if (modalsOpen()) return;
     e.preventDefault(); toSearch(); return;
@@ -713,6 +791,12 @@ const onBlur = () => { mod = null; };
 .posTools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 10px; }
 .posTools .heldChip { padding: 7px 13px; font-size: 12.5px; cursor: pointer; }
 .posTools .heldChip.on { background: var(--brand); color: var(--brand-ink); }
+.prodCard.kbHi { border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 30%, transparent); transform: translateY(-2px); }
+.cartRow.kbSel { background: var(--softer); box-shadow: inset 3px 0 0 var(--brand); }
+.kbChip { background: var(--softer) !important; color: var(--ink) !important; }
+.kbChip.on { background: var(--brand) !important; color: var(--brand-ink) !important; }
+.kbHelp { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: -4px 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 12px; color: var(--muted); }
+.kbHelp kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 5px; background: var(--softer); color: var(--ink); font: 700 11px/1.4 inherit; text-align: center; }
 .voiceHint { font-size: 12.5px; font-weight: 700; color: var(--danger); }
 /* panier : détail, proforma à côté du total, boutons sur une ligne */
 .rxWarn { display: flex; gap: 8px; align-items: flex-start; margin: 8px 12px 0; padding: 8px 10px; border-radius: 10px; background: var(--warn-bg); border: 1px solid var(--warn-ink); color: var(--ink); font-size: 11.5px; line-height: 1.35; }
