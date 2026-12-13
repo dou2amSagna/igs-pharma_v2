@@ -7,7 +7,7 @@ import { dt, day } from '../mappers.js';
 import { employeeFromJava, employeeToJava } from './hr.js';
 
 /* ------------------------------------------------------------------ envois (mail, WhatsApp) */
-const delivery = (d) => ({ EmployeeID: d.employeeId, Name: d.name, EmailQueued: d.emailQueued, InApp: d.inApp, Phone: d.phone || '', WhatsAppURL: d.whatsappUrl || '' });
+const delivery = (d) => ({ EmployeeID: d.employeeId, Name: d.name, EmailQueued: d.emailQueued, InApp: d.inApp, Phone: d.phone || '', WhatsAppURL: d.whatsappUrl || '', WhatsAppSent: !!d.whatsappSent });
 /** Ouvre la fenêtre « Personnel prévenu » (composant HrNotified, monté dans la mise en page). */
 export function announce(title, list) {
   const rows = (list || []).filter(Boolean).map(delivery);

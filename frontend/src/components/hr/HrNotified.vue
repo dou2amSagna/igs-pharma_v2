@@ -9,8 +9,9 @@
     <div v-for="d in cur.rows" :key="d.EmployeeID" class="delivery">
       <div style="flex:1"><b>{{ d.Name }}</b><br>
         <small :style="{ color: d.EmailQueued ? 'var(--price)' : 'var(--muted)' }">{{ d.EmailQueued ? '✓ mail envoyé' : 'pas de mail (adresse absente ou refusée)' }}</small>
-        <small v-if="d.InApp" style="color:var(--price)"> · ✓ notification</small></div>
-      <a v-if="d.WhatsAppURL" :href="d.WhatsAppURL" target="_blank" rel="noopener" class="btn sm wa" @click="sent[d.EmployeeID] = true"><AppIcon name="whatsapp" :size="14" />{{ sent[d.EmployeeID] ? 'Renvoyer' : 'Informer via WhatsApp' }}</a>
+        <small v-if="d.InApp" style="color:var(--price)"> · ✓ notification</small>
+        <small v-if="d.WhatsAppSent" style="color:var(--price)"> · ✓ WhatsApp envoyé automatiquement</small></div>
+      <a v-if="d.WhatsAppURL" :href="d.WhatsAppURL" target="_blank" rel="noopener" class="btn sm wa" @click="sent[d.EmployeeID] = true"><AppIcon name="whatsapp" :size="14" />{{ sent[d.EmployeeID] || d.WhatsAppSent ? 'Renvoyer' : 'Informer via WhatsApp' }}</a>
       <small v-else class="fHint" style="margin:0">pas de numéro WhatsApp</small>
     </div>
     <template #footer><button class="btn primary" @click="next">{{ queue.length ? 'Suivant' : 'Terminé' }}</button></template>

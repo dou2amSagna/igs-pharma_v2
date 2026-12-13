@@ -213,6 +213,73 @@ public class PayablesService {
         return plan;
     }
 
+    /**
+     * Achat restauré depuis la corbeille : la facture annulée à sa suppression est rouverte (à payer, montant du BL) si
+     * son n° est toujours libre. Les paiements retirés à la suppression ne sont pas recréés : ils sont à ressaisir.
+     *
+     * @return n° de la facture rouverte, ou null (pas de facture, ou n° repris entre-temps)
+     */
+    @Transactional
+    public String reopenForRestoredDelivery(UUID deliveryId, String deliveryNumber, long totalHt, long totalVat) {
+        SupplierInvoice i = invoices.findByStatusIn(List.of(SupplierInvoiceStatus.CANCELLED)).stream()
+                .filter(x -> x.getDeliveryIds() != null && x.getDeliveryIds().contains(deliveryId))
+                .max(java.util.Comparator.comparing(SupplierInvoice::getInvoiceDate, java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())))
+                .orElse(null);
+        if (i == null) {
+            return null;
+        }
+        try {
+            checkNumberFree(supplierService.load(i.getSupplierId()), i.getSupplierInvoiceNumber(), i.getId());
+        } catch (ApiException e) {
+            return null;
+        }
+        i.setTotalHt(totalHt);
+        i.setTotalVat(totalVat);
+        i.setTotalTtc(totalHt + totalVat);
+        i.setDeliveriesTotal(totalHt + totalVat);
+        i.setPaidAmount(0);
+        i.setStatus(SupplierInvoiceStatus.UNPAID);
+        String notes = (i.getNotes() == null ? "" : i.getNotes() + " — ") + "Rouverte : achat " + deliveryNumber + " restauré";
+        i.setNotes(notes.length() > 1000 ? notes.substring(0, 1000) : notes);
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_REOPENED", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber(),
+                "supplierInvoiceNumber", i.getSupplierInvoiceNumber(), "delivery", deliveryNumber));
+        return i.getSupplierInvoiceNumber();
+    }
+
+    /**
+     * BL corrigé (prix, quantité, TVA) : la facture qui ne porte que ce BL et dont le montant était celui du BL suit les
+     * nouveaux totaux, tant que ses paiements ne dépassent pas le nouveau montant.
+     *
+     * @return null si rien à faire ; sinon un message pour l'écran (facture mise à jour, ou à vérifier)
+     */
+    @Transactional
+    public String syncDeliveryTotals(UUID deliveryId, long oldTtc, long totalHt, long totalVat) {
+        SupplierInvoice i = invoiceOfDelivery(deliveryId).orElse(null);
+        long ttc = totalHt + totalVat;
+        if (i == null || i.isOpeningBalance() || oldTtc == ttc) {
+            return null;
+        }
+        if (i.getDeliveryIds().size() != 1 || i.getTotalTtc() != oldTtc) {
+            return "Facture " + i.getSupplierInvoiceNumber() + " inchangée (montant saisi à part) : vérifiez-la";
+        }
+        if (i.getPaidAmount() > ttc) {
+            return "Facture " + i.getSupplierInvoiceNumber() + " déjà payée " + i.getPaidAmount() + " F, plus que le nouveau total "
+                    + ttc + " F : régularisez avec le fournisseur (avoir)";
+        }
+        long before = i.getTotalTtc();
+        i.setTotalHt(totalHt);
+        i.setTotalVat(totalVat);
+        i.setTotalTtc(ttc);
+        i.setDeliveriesTotal(ttc);
+        i.setStatus(i.getPaidAmount() == 0 ? SupplierInvoiceStatus.UNPAID
+                : i.getPaidAmount() >= ttc ? SupplierInvoiceStatus.PAID : SupplierInvoiceStatus.PARTIAL);
+        invoices.save(i);
+        audit.record("SUPPLIER_INVOICE_RESYNCED", "SupplierInvoice", i.getId(), Map.of("number", i.getNumber(),
+                "before", before, "after", ttc));
+        return "Facture " + i.getSupplierInvoiceNumber() + " mise à jour : " + ttc + " F";
+    }
+
     /** Corrige le n° de facture du fournisseur (saisi après coup ou mal saisi). */
     @Transactional
     public SupplierInvoiceResponse renumber(UUID invoiceId, String number) {

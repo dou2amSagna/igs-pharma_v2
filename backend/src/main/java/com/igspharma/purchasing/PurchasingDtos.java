@@ -133,12 +133,39 @@ public final class PurchasingDtos {
      * complétion, hors stock ; les autres entrent en stock.
      */
     /**
-     * Correction d'une ligne d'un BL déjà enregistré (erreur de quantité, d'article ou de code) : champs absents
-     * inchangés ; le motif est obligatoire (journal et alerte au titulaire).
+     * Correction d'une ligne d'un BL déjà enregistré : article, code, quantités (facturée, gratuites), prix cession,
+     * TVA, prix public, lot et péremption. Champs absents (null) inchangés ; lot vide : lot retiré. Le motif est
+     * obligatoire (journal et alerte au titulaire).
      */
     public record CorrectLineRequest(@Min(0) Integer quantity, @Min(0) Integer freeQuantity, UUID productId,
                                      @Size(max = 60) String code, @Size(max = 250) String label,
-                                     @NotBlank @Size(max = 300) String reason) {
+                                     @NotBlank @Size(max = 300) String reason,
+                                     @Schema(description = "Prix cession HT d'une boîte") @Min(0) Long unitPrice,
+                                     @DecimalMin("0") @DecimalMax("100") BigDecimal vatRate,
+                                     @Schema(description = "Prix public (prix de vente de la fiche, droit « Modifier les prix ») ; 0 : retiré de la ligne") @Min(0) Long salePrice,
+                                     @Size(max = 60) String lotNumber, LocalDate expiryDate) {
+        public CorrectLineRequest(Integer quantity, Integer freeQuantity, UUID productId, String code, String label, String reason) {
+            this(quantity, freeQuantity, productId, code, label, reason, null, null, null, null, null);
+        }
+    }
+
+    @Schema(description = "Achat (BL) dans la corbeille : supprimé après enregistrement, ou brouillon annulé")
+    public record TrashedDelivery(UUID id, String number, UUID supplierId, String supplierName, String supplierReference,
+                                  LocalDate deliveredOn, long totalTtc, int lines,
+                                  @Schema(description = "true : l'achat était enregistré (son stock sera remis à la restauration)") boolean recorded,
+                                  Instant deletedAt, String deletedBy, String deleteReason, String validatedBy) {
+    }
+
+    @Schema(description = "Ligne corrigée : BL à jour et effet sur la facture du fournisseur (mise à jour, ou à vérifier)")
+    public record CorrectedLine(DeliveryResponse delivery, String invoiceNote) {
+    }
+
+    public record RestoreRequest(@Schema(description = "Sans le droit purchase:delete : jeton de validation (identifiant + PIN)") String approvalToken) {
+    }
+
+    @Schema(description = "Achat restauré : stock remis, facture rouverte (ses anciens paiements sont à ressaisir)")
+    public record RestoreResult(UUID id, String number, String status, List<java.util.Map<String, Object>> stockBack,
+                                String invoiceNumber, String invoiceNote) {
     }
 
     /**

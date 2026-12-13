@@ -42,7 +42,9 @@ public class HrNotifier {
     }
 
     /** Résultat par salarié : mail mis en file, lien WhatsApp à ouvrir (null si pas de téléphone ou refus). */
-    public record Delivery(UUID employeeId, String name, boolean emailQueued, boolean inApp, String phone, String whatsappUrl) {
+    /** @param whatsappSent message mis en file d'envoi automatique (WhatsApp Business de la pharmacie ou d'IGS) */
+    public record Delivery(UUID employeeId, String name, boolean emailQueued, boolean inApp, String phone, String whatsappUrl,
+                           boolean whatsappSent) {
     }
 
     private final NotificationService notifications;
@@ -50,6 +52,7 @@ public class HrNotifier {
     private final HrSettingsService settings;
     private final AppProperties props;
     private final JdbcTemplate jdbc;
+    private final com.igspharma.whatsapp.WhatsAppService whatsapp;
 
     public Delivery notify(Employee e, Message m) {
         HrSettings s = settings.current();
@@ -66,20 +69,41 @@ public class HrNotifier {
             inApp = true;
         }
         String url = null;
-        String phone = whatsappNumber(e.getPhone());
+        String phone = staffWhatsapp(e);
+        boolean waSent = false;
         if (s.isNotifyWhatsapp() && e.isNotifyWhatsapp() && phone != null) {
             url = waUrl(phone, e.getFirstName(), m.text(), pharmacy);
+            // envoi automatique (WhatsApp Business de la pharmacie, sinon d'IGS) ; le lien wa.me reste pour renvoyer à la main
+            try {
+                waSent = whatsapp.queue("HR_MESSAGE", phone, e.fullName(), "Bonjour " + e.getFirstName() + ",\n" + m.text()
+                        + (m.link() == null || props.publicUrl() == null ? "" : "\n" + props.publicUrl().replaceAll("/$", "") + m.link()) + "\n— " + pharmacy, "Employee", e.getId().toString());
+            } catch (RuntimeException ex) {
+                waSent = false;
+            }
         }
-        return new Delivery(e.getId(), e.fullName(), mail, inApp, phone, url);
+        return new Delivery(e.getId(), e.fullName(), mail, inApp, phone, url, waSent);
     }
 
     /** Lien WhatsApp seul (rien n'est envoyé) : bouton « Informer via WhatsApp » sur une décision déjà notifiée. */
     public Delivery preview(Employee e, Message m) {
         HrSettings s = settings.current();
         String pharmacy = tenants.findById(TenantContext.requireTenantId()).map(Tenant::getName).orElse("La pharmacie");
-        String phone = whatsappNumber(e.getPhone());
+        String phone = staffWhatsapp(e);
         String url = s.isNotifyWhatsapp() && e.isNotifyWhatsapp() && phone != null ? waUrl(phone, e.getFirstName(), m.text(), pharmacy) : null;
-        return new Delivery(e.getId(), e.fullName(), false, false, phone, url);
+        return new Delivery(e.getId(), e.fullName(), false, false, phone, url, false);
+    }
+
+    /** WhatsApp du compte utilisateur lié au salarié s'il est renseigné, sinon le téléphone de sa fiche. */
+    private String staffWhatsapp(Employee e) {
+        if (e.getUserId() != null) {
+            List<String> w = jdbc.queryForList("select coalesce(nullif(trim(whatsapp), ''), nullif(trim(phone), '')) from users where id = ?",
+                    String.class, e.getUserId());
+            String n = w.isEmpty() ? null : whatsappNumber(w.get(0));
+            if (n != null) {
+                return n;
+            }
+        }
+        return whatsappNumber(e.getPhone());
     }
 
     /** Notification dans l'application aux responsables RH (demande de congé, d'avance…). */

@@ -171,7 +171,7 @@ const COLS = {
   Counter: 'Comptoir', KOTNo: 'Ticket', OrderID: 'Commande', BillID: 'Facture', CreatedBy: 'Créé par', UpdatedAt: 'Mis à jour', ShiftID: 'Session',
   Username: 'Utilisateur', OpeningTime: 'Ouverture', ClosingTime: 'Clôture', OpeningCash: 'Fond', TotalSales: 'Ventes', CashSales: 'Espèces',
   ExpectedCash: 'Attendu', ActualCash: 'Compté', Difference: 'Écart', ProductCode: 'Code', ProductName: 'Produit', BatchNo: 'Lot', ExpiryDate: 'Péremption',
-  CurrentStock: 'Stock', Unit: 'Unité', ReorderLevel: 'Seuil', PurchasePrice: 'Prix achat', StockValue: 'Valeur stock', RackLocation: 'Rayon', ProductID: 'ID',
+  CurrentStock: 'Stock', Unit: 'Unité', ReorderLevel: 'Seuil', PurchasePrice: 'Prix de cession', SellingPrice: 'Prix public', StockValue: 'Valeur (prix de cession)', SaleValue: 'Valeur (prix public)', RackLocation: 'Rayon', ProductID: 'ID',
   ToOrder: 'À commander', DaysLeft: 'Jours restants', State: 'État', PurchaseID: 'Achat', SupplierName: 'Fournisseur', InvoiceNo: 'N° facture',
   PaidAmount: 'Payé', Balance: 'Solde', PaymentStatus: 'Statut paiement', Purchases: 'Achats', Paid: 'Payé', ExpenseID: 'Dépense', PaidTo: 'Payé à',
   Notes: 'Notes', Customer: 'Client', Mobile: 'Téléphone', Spend: 'Dépensé', AuditID: 'N°', Timestamp: 'Horodatage', Role: 'Rôle', Action: 'Action',
@@ -183,7 +183,7 @@ const COLS = {
   ToSettle: 'Reste à régulariser', Lines: 'Lignes', LotNo: 'Lot', TxnType: 'Type', QtyIn: 'Entrée', QtyOut: 'Sortie', Reference: 'Réf.', Blocked: 'Bloqué', PreparedBy: 'Préparé par', DiscountReason: 'Motif', Info: 'Information'
 };
 const colLabel = (c) => (r.value && r.value.meta && r.value.meta.labels[c]) || COLS[c] || c;
-const MONEY = ['Subtotal', 'Discount', 'Tax', 'Total', 'Refunds', 'NetSales', 'DiscountAmount', 'TaxAmount', 'GrandTotal', 'Sales', 'Margin', 'AvgBill', 'Discounts', 'Amount', 'Taxable', 'CartDiscount', 'ItemDiscounts', 'RefundAmount', 'OpeningCash', 'TotalSales', 'CashSales', 'ExpectedCash', 'ActualCash', 'Difference', 'PurchasePrice', 'StockValue', 'PaidAmount', 'Balance', 'Paid', 'Spend', 'PatientPart', 'InsurerPart', 'ListPrice', 'Price', 'Cost', 'ValueCurrentPrice', 'ValueLotCost', 'Value', 'ExcessValue'];
+const MONEY = ['Subtotal', 'Discount', 'Tax', 'Total', 'Refunds', 'NetSales', 'DiscountAmount', 'TaxAmount', 'GrandTotal', 'Sales', 'Margin', 'AvgBill', 'Discounts', 'Amount', 'Taxable', 'CartDiscount', 'ItemDiscounts', 'RefundAmount', 'OpeningCash', 'TotalSales', 'CashSales', 'ExpectedCash', 'ActualCash', 'Difference', 'PurchasePrice', 'SellingPrice', 'StockValue', 'SaleValue', 'PaidAmount', 'Balance', 'Paid', 'Spend', 'PatientPart', 'InsurerPart', 'ListPrice', 'Price', 'Cost', 'ValueCurrentPrice', 'ValueLotCost', 'Value', 'ExcessValue'];
 const m = (v) => (v === null || v === '' || v === undefined ? '' : money(v, session.settings));
 const fmtDay = (s) => (s ? fmtDate(String(s).slice(0, 10)) : '');
 const fmtDateTime = (s) => { if (!s) return ''; const d = new Date(s); return isNaN(d) ? fmtDate(s) : d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };

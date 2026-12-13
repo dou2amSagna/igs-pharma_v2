@@ -1,11 +1,14 @@
 <template>
   <div class="card waCard"><div class="cardHead"><h3><AppIcon name="whatsapp" :size="16" /> WhatsApp Business : envois automatiques</h3>
-    <span v-if="w" class="pill" :class="w.configured ? 'ok' : 'warn'">{{ w.configured ? (w.source === 'PLATFORM' ? 'Actif (numéro IGS Pharma)' : 'Actif') : 'Non configuré' }}</span></div>
+    <span v-if="w" class="pill" :class="w.configured ? 'ok' : 'warn'">{{ w.configured ? (w.source === 'platform' ? 'Actif (compte IGS Pharma)' : 'Actif (compte de la pharmacie)') : 'Non configuré' }}</span></div>
     <div class="cardBody">
       <div v-if="!w" class="skel" style="height:120px"></div>
       <template v-else>
-        <p class="fHint" style="margin-top:0">Le serveur envoie lui-même les alertes au titulaire (ouverture et clôture de caisse, écarts, annulations...) et les PDF aux clients, sans ouvrir WhatsApp sur le poste.
-          Sans configuration, les écrans gardent le bouton « WhatsApp » qui prépare le message dans l'application.</p>
+        <p class="fHint" style="margin-top:0">Le serveur envoie lui-même les messages, sans ouvrir WhatsApp sur le poste : alertes au titulaire, messages RH à l'équipe,
+          reçus et commandes aux clients enregistrés dont le numéro WhatsApp (sinon le mobile) est renseigné, PDF des factures.
+          Par défaut, le compte WhatsApp Business général d'IGS Pharma est utilisé ; vous pouvez le remplacer par le compte Meta de la pharmacie (plus bas).
+          Sans aucun compte, les écrans gardent le bouton « WhatsApp » qui prépare le message dans l'application.</p>
+        <p v-if="w.source === 'platform' && w.platformLabel" class="fHint">Compte utilisé : <b>{{ w.platformLabel }}</b>.</p>
 
         <Toggle :model-value="w.enabled ? 'YES' : 'NO'" label="Envois automatiques activés" @update:model-value="(v) => (w.enabled = v === 'YES')" />
 
@@ -15,18 +18,20 @@
         <div class="field"><label>Numéros supplémentaires (séparés par des virgules)</label><input v-model="w.extraNumbers" type="text" placeholder="221770000000, 221780000000">
           <div v-if="suggest" class="fHint">Le numéro « propriétaire » des réglages de caisse ({{ suggest }}) n'y figure pas. <a href="#" @click.prevent="addSuggest">L'ajouter</a></div></div>
 
-        <b class="secT">Alertes au propriétaire</b>
-        <div class="fHint">Le propriétaire reçoit une notification dans l'application et un message WhatsApp quand un membre de l'équipe fait une de ces opérations. Rien n'est envoyé quand c'est le propriétaire lui-même qui agit.</div>
-        <div class="tScroll"><table class="dt alTable">
-          <thead><tr><th>Opération</th><th style="width:170px;text-align:center">Prévenir sur WhatsApp</th></tr></thead>
-          <tbody><tr v-for="(l, k) in w.alertLabels" :key="k">
-            <td><b>{{ l }}</b><small v-if="ALERT_HELP[k]">{{ ALERT_HELP[k] }}</small></td>
-            <td style="text-align:center"><label class="switch" style="margin:0;justify-content:center"><input v-model="w.alerts[k]" type="checkbox" :aria-label="'Prévenir : ' + l"><span class="tr"></span></label></td>
-          </tr></tbody>
-        </table></div>
+        <template v-for="g in GROUPS" :key="g.k">
+          <b class="secT">{{ g.title }}</b>
+          <div class="fHint">{{ g.help }}</div>
+          <div class="tScroll"><table class="dt alTable">
+            <thead><tr><th>Message</th><th style="width:170px;text-align:center">Envoyer sur WhatsApp</th></tr></thead>
+            <tbody><tr v-for="k in keysOf(g.k)" :key="k">
+              <td><b>{{ w.alertLabels[k] }}</b><small v-if="ALERT_HELP[k]">{{ ALERT_HELP[k] }}</small></td>
+              <td style="text-align:center"><label class="switch" style="margin:0;justify-content:center"><input v-model="w.alerts[k]" type="checkbox" :aria-label="'Envoyer : ' + w.alertLabels[k]"><span class="tr"></span></label></td>
+            </tr></tbody>
+          </table></div>
+        </template>
 
-        <details :open="!w.configured || w.source !== 'PLATFORM'">
-          <summary><b>Compte Meta WhatsApp Business de la pharmacie</b> <small style="color:var(--muted)">(facultatif si le numéro IGS Pharma est proposé)</small></summary>
+        <details :open="!w.configured || w.source !== 'platform'">
+          <summary><b>Compte Meta WhatsApp Business de la pharmacie</b> <small style="color:var(--muted)">(facultatif : sans lui, le compte général d'IGS Pharma est utilisé)</small></summary>
           <div class="fGrid" style="margin-top:8px">
             <div class="field"><label>Identifiant du numéro (Phone number ID)</label><input v-model="w.phoneNumberId" type="text" inputmode="numeric" placeholder="ex. 1234567890123"></div>
             <div class="field"><label>Version de l'API</label><input v-model="w.apiVersion" type="text" placeholder="v21.0"></div>
@@ -94,8 +99,17 @@ const ALERT_HELP = {
   DRAWER_OPENED: 'Tiroir ouvert sans dispensation, avec le motif.',
   DELIVERY_CORRECTED: "Quantité, article ou code d'un BL corrigé après son enregistrement.",
   WATCHED_SALE: 'Produits de la liste « Produits surveillés à la vente » ci-dessous.',
-  MONTHLY_STATEMENT: 'Le 1er du mois : CA, marge, dispensations et trésorerie du mois écoulé (PDF dans Finances › Résumé financier).'
+  MONTHLY_STATEMENT: 'Le 1er du mois : CA, marge, dispensations et trésorerie du mois écoulé (PDF dans Finances › Résumé financier).',
+  HR_MESSAGE: 'Congés et avances accordés ou refusés, planning publié, épargne… au salarié qui a accepté WhatsApp sur sa fiche RH.',
+  ORDER_READY: 'Quand tous les produits d\'une commande client sont en stock, ou au clic sur « Prévenu ».',
+  SALE_RECEIPT: 'Après chaque vente à un client enregistré : n° du reçu, date, nombre d\'articles et montants (sans le nom des médicaments).'
 };
+const GROUPS = [
+  { k: 'OWNER', title: 'Au titulaire', help: 'Le titulaire reçoit une notification dans l\'application et un message WhatsApp quand un membre de l\'équipe fait une de ces opérations. Rien n\'est envoyé quand c\'est le titulaire lui-même qui agit.' },
+  { k: 'STAFF', title: 'À l\'équipe', help: 'Utilisateurs et salariés : WhatsApp de leur compte utilisateur, sinon téléphone de la fiche RH (Espace RH › Réglages : notifications WhatsApp).' },
+  { k: 'CUSTOMER', title: 'Aux clients enregistrés', help: 'Clients dont le numéro WhatsApp (sinon le mobile) est renseigné dans Clients.' }
+];
+const keysOf = (g) => Object.keys((w.value && w.value.alertLabels) || {}).filter((k) => ((w.value.alertAudience || {})[k] || 'OWNER') === g);
 const digits = (v) => { const x = String(v || '').replace(/\D/g, ''); return x.length === 9 ? '221' + x : x; };
 const suggest = computed(() => {
   const p = digits(session.settings && session.settings.CloseNotifyPhone);

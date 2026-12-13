@@ -89,6 +89,69 @@ public class PurchaseEntryService {
         return d;
     }
 
+    /** Correction d'une ligne d'un BL enregistré, puis facture du fournisseur alignée sur les nouveaux totaux. */
+    @Transactional
+    public PurchasingDtos.CorrectedLine correctLine(UUID deliveryId, UUID lineId, PurchasingDtos.CorrectLineRequest req) {
+        long before = deliveries.get(deliveryId).totalTtc();
+        DeliveryResponse d = deliveries.correctLine(deliveryId, lineId, req);
+        String note = payables.syncDeliveryTotals(deliveryId, before, d.totalHt(), d.totalVat());
+        return new PurchasingDtos.CorrectedLine(d, note);
+    }
+
+    // ------------------------------------------------------------------ corbeille
+
+    @Transactional(readOnly = true)
+    public List<PurchasingDtos.TrashedDelivery> trash() {
+        return deliveries.trash();
+    }
+
+    /**
+     * Restaure un achat de la corbeille (même droit que la suppression : « Supprimer un achat », ou validation par PIN
+     * d'un utilisateur qui l'a) : stock remis, commande remise à jour, facture rouverte si son n° est libre. Les
+     * paiements retirés à la suppression sont à ressaisir. Le titulaire est prévenu.
+     */
+    @Transactional
+    public PurchasingDtos.RestoreResult restore(UUID deliveryId, String approvalToken) {
+        String approverId = hasAuthority("PERM_purchase:delete") ? null
+                : approvals.require(approvalToken, "purchase:delete").approverId();
+        String approverName = approverId == null ? null
+                : users.findById(UUID.fromString(approverId)).map(User::fullName).orElse(approverId);
+        List<java.util.Map<String, Object>> back = deliveries.restoreRecorded(deliveryId);
+        DeliveryResponse d = deliveries.get(deliveryId);
+        String invoice = null;
+        String note = null;
+        if (d.status() == com.igspharma.purchasing.domain.PurchasingEnums.DeliveryStatus.VALIDATED) {
+            invoice = payables.reopenForRestoredDelivery(deliveryId, d.number(), d.totalHt(), d.totalVat());
+            note = invoice == null ? null : "Facture " + invoice + " rouverte (à payer) : ressaisissez les paiements éventuels";
+        }
+        java.util.Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("number", d.number());
+        details.put("supplier", d.supplierName());
+        details.put("status", d.status().name());
+        details.put("stockBack", back);
+        if (invoice != null) {
+            details.put("invoice", invoice);
+        }
+        if (approverName != null) {
+            details.put("approvedBy", approverName);
+        }
+        audit.record("PURCHASE_RESTORED", "Delivery", deliveryId, details);
+        java.util.UUID actor = com.igspharma.common.tenant.TenantContext.actorId();
+        String body = com.igspharma.common.tenant.TenantContext.actorName() + " · " + d.supplierName()
+                + (d.supplierReference() == null ? "" : " n° " + d.supplierReference()) + " · " + d.totalTtc() + " F"
+                + (approverName == null ? "" : " · validé par " + approverName)
+                + (back.isEmpty() ? "" : " · stock remis : " + back.stream().map(m -> m.get("product") + " +" + m.get("boxes"))
+                .collect(java.util.stream.Collectors.joining(", ")));
+        for (User u : users.findAll()) {
+            if (u.getStatus() == User.Status.ACTIVE && !u.getId().equals(actor)
+                    && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
+                notifications.notifyUser(u.getId(), "PURCHASE_DELETED", "Achat restauré · " + d.number(),
+                        body.length() > 1000 ? body.substring(0, 997) + "..." : body, "/purchasing?tab=purchases");
+            }
+        }
+        return new PurchasingDtos.RestoreResult(d.id(), d.number(), d.status().name(), back, invoice, note);
+    }
+
     // ------------------------------------------------------------------ suppression
 
     /** Récapitulatif d'un achat avant suppression : lignes et stock avant / après, facture, paiements, blocages. */

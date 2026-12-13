@@ -11,6 +11,7 @@
       <slot name="tools" />
       <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en Excel" @click="exportXlsx"><AppIcon name="download" :size="14" />Excel</button>
       <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en CSV (séparateur ;)" @click="exportCsvFile"><AppIcon name="download" :size="14" />CSV</button>
+      <button v-if="exportName" class="btn secondary sm" title="Lignes affichées en PDF : imprimer, ou « Enregistrer au format PDF » dans la fenêtre d'impression" @click="exportPdf"><AppIcon name="print" :size="14" />PDF</button>
     </div>
     <!-- filtres multicritères : chaque critère rempli s'ajoute aux autres (et à la recherche) -->
     <div v-if="filterable && fOpen" class="fPanel">
@@ -78,6 +79,8 @@ import { ref, reactive, computed, watch, toRaw, onBeforeUnmount } from 'vue';
 import { fold, searchWords, matchesAll, collator } from '../utils/search.js';
 import AppIcon from './AppIcon.vue';
 import { exportRows, exportCsv } from '../utils/excel.js';
+import { printList } from '../utils/print.js';
+import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 
 // columns : [{ key, label, num?, format?(valeur, ligne) }] ; cellules personnalisables via le slot #cell-<clé>
@@ -86,6 +89,9 @@ const props = defineProps({
   columns: { type: Array, required: true },
   searchPlaceholder: { type: String, default: 'Rechercher...' },
   exportName: { type: String, default: '' },
+  // colonnes des exports (Excel, CSV, PDF) quand elles diffèrent de l'écran : { key, label, num?, format?, value?(ligne) }
+  exportColumns: { type: Array, default: null },
+  exportTitle: { type: String, default: '' },
   per: { type: Number, default: 12 },
   sort: { type: String, default: '' },
   initialDir: { type: Number, default: -1 },
@@ -253,9 +259,31 @@ function toggleSort(k) {
   else { sortKey.value = k; dir.value = 1; }
 }
 
+/* ---------- exports : colonnes d'export (sinon celles de l'écran, sans les photos) ---------- */
+const expCols = computed(() => (props.exportColumns || props.columns).filter((c) => !c.noExport && c.key !== 'ImageURL'));
+const rawOf = (c, r) => (c.value ? c.value(r) : r[c.key]);
+/** Valeur exportée : nombre brut (Excel, CSV) ou texte formaté comme à l'écran ; listes et objets en texte. */
+function cellOut(c, r, text) {
+  const v = rawOf(c, r);
+  if (typeof v === 'number' && !text) return v;
+  if (c.format) return c.format(v, r);
+  if (v === null || v === undefined) return '';
+  if (Array.isArray(v)) return v.map((x) => (x && typeof x === 'object' ? Object.values(x).join(' ') : x)).join(' | ');
+  if (typeof v === 'object') return '';
+  return typeof v === 'number' ? fmtExportNum(v) : v;
+}
+const fmtExportNum = (v) => (Number.isInteger(v) ? v.toLocaleString('fr-FR') : (Math.round(v * 100) / 100).toLocaleString('fr-FR')).replace(/\u202f|\u00a0/g, ' ');
+function exportPdf() {
+  const cols = expCols.value;
+  const name = props.exportTitle || props.exportName.replace(/_/g, ' ');
+  printList(name, filtered.value.length + ' ligne(s)' + (q.value ? ' · recherche « ' + q.value + ' »' : '') + (activeFilters.value.length ? ' · ' + activeFilters.value.length + ' filtre(s)' : ''),
+    cols.map((c) => c.label), filtered.value.map((r) => cols.map((c) => cellOut(c, r, true))), useSession().settings || {},
+    { landscape: cols.length > 7, num: cols.map((c, i) => (c.num ? i : -1)).filter((i) => i >= 0) });
+}
+
 async function exportXlsx() {
   try {
-    await exportRows(props.exportName, props.columns.map((c) => c.label), filtered.value.map((r) => props.columns.map((c) => r[c.key] ?? '')));
+    await exportRows(props.exportName, expCols.value.map((c) => c.label), filtered.value.map((r) => expCols.value.map((c) => cellOut(c, r, false))));
     useUi().toast('Fichier Excel téléchargé.');
   } catch (e) { useUi().error(e); }
 }
@@ -263,8 +291,7 @@ async function exportXlsx() {
 /** CSV des lignes affichées (recherche et tri appliqués), valeurs formatées comme à l'écran sauf les nombres. */
 function exportCsvFile() {
   try {
-    exportCsv(props.exportName, props.columns.map((c) => c.label),
-      filtered.value.map((r) => props.columns.map((c) => (typeof r[c.key] === 'number' || !c.format ? r[c.key] ?? '' : c.format(r[c.key], r)))));
+    exportCsv(props.exportName, expCols.value.map((c) => c.label), filtered.value.map((r) => expCols.value.map((c) => cellOut(c, r, false))));
     useUi().toast('Fichier CSV téléchargé.');
   } catch (e) { useUi().error(e); }
 }

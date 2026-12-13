@@ -4,9 +4,23 @@
     <button v-if="session.canWrite('purchases') && tab === 'inv'" class="btn primary" @click="newInvoice"><AppIcon name="plus" :size="15" />Facture hors commande</button>
     <button class="btn secondary" @click="load"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
-  <div v-if="!hub" class="seg mb14"><button :class="{ on: tab === 'in' }" @click="tab = 'in'">Réceptions</button><button :class="{ on: tab === 'inv' }" @click="tab = 'inv'; loadInv()">Factures fournisseurs</button></div>
+  <div v-if="!hub" class="seg mb14"><button :class="{ on: tab === 'in' }" @click="tab = 'in'">Réceptions</button><button :class="{ on: tab === 'inv' }" @click="tab = 'inv'; loadInv()">Factures fournisseurs</button><button :class="{ on: tab === 'trash' }" @click="tab = 'trash'; loadTrash()">Corbeille</button></div>
 
-  <template v-if="tab === 'inv'">
+  <!-- corbeille : achats supprimés et brouillons de BL annulés, restaurables -->
+  <template v-if="tab === 'trash'">
+    <p class="fHint mb14">Achats supprimés (BL saisi deux fois, erreur…) et brouillons de BL annulés. « Restaurer » remet l'achat dans la liste : ses boîtes rentrent en stock (même lot, même péremption) et sa facture est rouverte ; les paiements retirés à la suppression sont à ressaisir.</p>
+    <div v-if="!trash" class="skel" style="height:300px"></div>
+    <DataTable v-else :rows="trash" :columns="trashCols" export-name="Corbeille_achats" empty-icon="trash">
+      <template #cell-PurchaseID="{ row }"><b>{{ row.PurchaseID }}</b></template>
+      <template #cell-Kind="{ row }"><span class="pill" :class="row.Recorded ? 'warn' : ''">{{ row.Kind }}</span></template>
+      <template #actions="{ row }">
+        <button class="rowBtn" title="Détail" @click="view(row.PurchaseUUID)"><AppIcon name="eye" :size="14" /></button>
+        <button v-if="session.canWrite('purchases')" class="rowBtn" :title="row.Recorded ? 'Restaurer l\'achat (stock remis)' : 'Restaurer le brouillon'" :aria-label="'Restaurer ' + row.PurchaseID" @click="restore(row)"><AppIcon name="trashrestore" :size="14" /></button>
+      </template>
+    </DataTable>
+  </template>
+
+  <template v-else-if="tab === 'inv'">
     <div v-if="inv" class="sumChips mb14">
       <div class="sumChip">Dû aux fournisseurs<b>{{ m(inv.totals.due) }}</b></div>
       <div class="sumChip">En retard<b style="color:var(--danger)">{{ m(inv.totals.late) }}</b></div>
@@ -25,7 +39,18 @@
     </DataTable>
   </template>
 
-  <div v-else-if="!rows" class="skel" style="height:380px"></div>
+  <div v-if="tab === 'in' && drafts.length" class="draftBox mb14">
+    <div class="draftHead"><AppIcon name="doc" :size="16" /><b>Brouillons de BL ({{ drafts.length }})</b><span class="fHint">Saisies mises de côté : reprenez-les là où vous vous êtes arrêté. Rien n'est en stock tant que le BL n'est pas enregistré.</span></div>
+    <div v-for="d in drafts" :key="d.id" class="draftRow">
+      <span class="dMain"><b>{{ d.supplierName || 'Fournisseur à choisir' }}</b><template v-if="d.reference"> · n° {{ d.reference }}</template><small>{{ d.lines }} ligne(s) · {{ m(d.total) }} · {{ d.updatedBy || d.createdBy }} · {{ fmtDateTime(d.updatedAt) }}</small></span>
+      <span class="dBtns">
+        <button v-if="session.canWrite('purchases')" class="btn primary sm" @click="resumeDraft(d)"><AppIcon name="play" :size="13" />Reprendre</button>
+        <button v-if="session.canWrite('purchases')" class="btn ghost sm" @click="dropDraft(d)"><AppIcon name="trash" :size="13" />Supprimer</button>
+      </span>
+    </div>
+  </div>
+  <template v-if="tab === 'in'">
+  <div v-if="!rows" class="skel" style="height:380px"></div>
   <DataTable v-else :rows="rows" :columns="cols" export-name="Achats" empty-icon="cart">
     <template #cell-PurchaseID="{ value }"><b>{{ value }}</b></template>
     <template #cell-Total="{ value }"><b>{{ m(value) }}</b></template>
@@ -37,9 +62,10 @@
       <button class="rowBtn" title="Détail" @click="view(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
       <button v-if="session.canWrite('purchases')" class="rowBtn" :title="row.PendingLines ? 'Modifier / compléter les lignes en attente' : 'Modifier (n° de facture, notes)'" @click="edit(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="row.PaymentStatus !== 'Paid' && session.canWrite('purchases')" class="rowBtn" title="Enregistrer un paiement" @click="pay(row)"><AppIcon name="wallet" :size="14" /></button>
-      <button v-if="session.canWrite('purchases')" class="rowBtn del" :title="canDelete ? 'Supprimer cet achat' : 'Supprimer cet achat (validation du titulaire)'" :aria-label="'Supprimer l\'achat ' + row.PurchaseID" @click="askDelete(row)"><AppIcon name="trash" :size="14" /></button>
+      <button v-if="session.canWrite('purchases')" class="rowBtn del" :title="canDelete ? 'Mettre cet achat à la corbeille' : 'Mettre cet achat à la corbeille (validation du titulaire)'" :aria-label="'Supprimer l\'achat ' + row.PurchaseID" @click="askDelete(row)"><AppIcon name="trash" :size="14" /></button>
     </template>
   </DataTable>
+  </template>
 
   <AppModal v-if="removing" :title="'Supprimer l\'achat ' + removing.p.PurchaseID" icon="trash" size="lg" @close="removing = null">
     <div class="sumChips">
@@ -54,7 +80,7 @@
       <div><b>Attention : la suppression impacte le stock.</b> Les produits entrés par cet achat sont soustraits du stock (colonne « Stock après »).
         S'ils ont déjà été vendus, le stock de l'article passe en négatif et se régularise à la prochaine saisie de BL.
         <template v-if="removing.p.invoiceNumber"> La facture {{ removing.p.invoiceNumber }} est annulée<template v-if="removing.p.payments.length"> et ses paiements retirés</template>.</template>
-        L'opération est tracée dans le journal et le titulaire est prévenu.</div>
+        L'opération est tracée dans le journal et le titulaire est prévenu. L'achat va dans la <b>corbeille</b> : il peut être restauré (stock remis, facture rouverte).</div>
     </div>
     <div class="tScroll"><table class="dt">
       <caption class="srOnly">Lignes de l'achat et effet sur le stock</caption>
@@ -80,7 +106,7 @@
     <p v-if="!removing.p.blockers.length && !canDelete" class="fHint">Vous n'avez pas le droit « Supprimer un achat » : le titulaire (ou un utilisateur qui a ce droit) validera avec son identifiant et son PIN.</p>
     <template #footer>
       <button class="btn secondary" @click="removing = null">Annuler</button>
-      <button class="btn danger" :disabled="!!removing.p.blockers.length || !String(removing.reason || '').trim()" @click="confirmDelete"><AppIcon name="trash" :size="15" />Supprimer l'achat</button>
+      <button class="btn danger" :disabled="!!removing.p.blockers.length || !String(removing.reason || '').trim()" @click="confirmDelete"><AppIcon name="trash" :size="15" />Mettre à la corbeille</button>
     </template>
   </AppModal>
 
@@ -107,7 +133,8 @@
       <div class="sumChip">N° facture<b>{{ detail.purchase.InvoiceNo || '—' }}</b></div>
     </div>
     <p v-if="detail.purchase.PendingLines" class="fHint" style="margin:8px 0">{{ detail.purchase.PendingLines }} ligne(s) en attente de complétion : elles n'entreront en stock qu'une fois la péremption renseignée (bouton Modifier).</p>
-    <p v-if="session.canWrite('purchases')" class="fHint" style="margin:8px 0">Erreur de quantité, d'article ou de code sur une ligne ? Bouton « Corriger » : le stock est ajusté et le titulaire est prévenu.</p>
+    <p v-if="session.canWrite('purchases') && detail.purchase.Validated" class="fHint" style="margin:8px 0">Erreur sur une ligne (article, code, quantité, gratuites, prix cession, TVA, prix public, lot, péremption) ? Bouton « Corriger » : le stock est ajusté, la facture non réglée suit, le titulaire est prévenu.</p>
+    <p v-else-if="detail.purchase.Status === 'Cancelled'" class="fHint" style="margin:8px 0">Achat dans la corbeille : restaurez-le pour le corriger.</p>
     <div class="tScroll"><table class="dt">
       <thead><tr><th>Médicament</th><th>Code</th><th class="num">Qté</th><th class="num">Gratuites</th><th class="num">Qté stock</th><th class="num">Prix cession</th><th class="num">TVA %</th><th class="num">Prix public</th><th>Lot</th><th>Péremption</th><th>Livré</th><th class="num">Total HT</th><th></th></tr></thead>
       <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span><span v-if="it.NotDelivered" class="pill warn">avoir à réclamer</span></td><td>{{ it.RawCode || '—' }}</td><td class="num">{{ it.Qty }}</td><td class="num">{{ it.FreeQty || '' }}</td><td class="num">{{ it.NotDelivered ? 0 : it.StockQty }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num">{{ it.TaxRate }}</td><td class="num">{{ it.SalePrice ? m(it.SalePrice) : '—' }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td>{{ it.NotDelivered ? 'Non' : 'Oui' }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
@@ -115,23 +142,33 @@
     </table></div>
   </AppModal>
 
-  <!-- correction d'une ligne d'un BL enregistré : quantité, article, code fournisseur -->
-  <AppModal v-if="fix" :title="'Corriger la ligne : ' + fix.item.ProductName" icon="edit" @close="fix = null">
+  <!-- correction d'une ligne d'un BL enregistré : article, code, quantités, prix, TVA, prix public, lot, péremption -->
+  <AppModal v-if="fix" :title="'Corriger la ligne : ' + fix.item.ProductName" icon="edit" size="lg" @close="fix = null">
     <div class="field"><label>Article</label><ComboBox v-model="fix.label" :options="prodOpts" :free="false" placeholder="Nom, DCI ou code..." @pick="(o) => { fix.productId = o.row.ProductID; }" /></div>
     <div class="fGrid">
-      <div class="field"><label>Quantité facturée</label><input v-model.number="fix.qty" type="number" min="0" step="1"></div>
-      <div class="field"><label>Gratuites</label><input v-model.number="fix.free" type="number" min="0" step="1"></div>
       <div class="field"><label>Code du fournisseur</label><input v-model="fix.code" type="text" maxlength="60" placeholder="code sur le BL"></div>
+      <div class="field"><label>Quantité facturée</label><input v-model.number="fix.qty" type="number" min="0" step="1"></div>
+      <div class="field"><label>Gratuites (UG)</label><input v-model.number="fix.free" type="number" min="0" step="1"></div>
+      <div class="field"><label>Prix cession HT</label><input v-model.number="fix.rate" type="number" min="0" step="any"></div>
+      <div class="field"><label>TVA</label><select v-model.number="fix.taxRate"><option v-for="t in [...new Set([0, 18, num(fix.taxRate)])].sort((a, b) => a - b)" :key="t" :value="t">{{ t }} %</option></select></div>
+      <div class="field"><label>Prix public</label><input v-model.number="fix.salePrice" type="number" min="0" step="any" :readonly="!canPrice" :title="canPrice ? 'Nouveau prix de vente de la fiche article' : 'Droit « Modifier les prix » nécessaire'"></div>
+      <div class="field"><label>N° de lot</label><input v-model="fix.batchNo" type="text" maxlength="60"></div>
+      <div class="field"><label>Péremption</label><input v-model="fix.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" :class="'exp-' + (expiryState(fix.expiryDate) || 'none')" :title="expiryHint(fix.expiryDate)" @input="maskExpiry(fix)"></div>
+    </div>
+    <div v-if="fix.expiryDate && fix.expiryDate !== fix.orig.expiryDate && expiryState(fix.expiryDate) !== 'ok'" class="hint expHint" style="margin:-4px 0 8px">{{ expiryHint(fix.expiryDate) }}</div>
+    <div class="sumChips" style="margin:4px 0 10px">
+      <div class="sumChip">Total HT de la ligne<b>{{ m(r2(num(fix.qty) * num(fix.rate))) }}</b></div>
+      <div class="sumChip">Avant<b>{{ m(r2(num(fix.orig.qty) * num(fix.orig.rate))) }}</b></div>
     </div>
     <div class="field"><label>Motif de la correction *</label><ComboBox v-model="fix.reason" :options="FIX_REASONS" placeholder="ex. Quantité mal saisie" /></div>
-    <p class="fHint">{{ fix.item.Pending ? 'Ligne en attente : rien n\'est encore en stock.' : 'Le stock suit la correction (même lot, même péremption). La facture fournisseur rattachée garde son montant : vérifiez-la.' }} Le titulaire est prévenu (notification et WhatsApp).</p>
+    <p class="fHint">{{ fix.item.Pending ? 'Ligne en attente : rien n\'est encore en stock ; avec une péremption valide, elle entre en stock.' : 'Le stock suit la correction ; un lot ou une péremption corrigés déplacent les boîtes encore en stock vers le bon lot. La facture du fournisseur non réglée suit le nouveau total.' }} Le titulaire est prévenu (notification et WhatsApp).</p>
     <template #footer>
       <button class="btn ghost" @click="fix = null">Annuler</button>
       <button class="btn primary" :disabled="!String(fix.reason || '').trim()" @click="saveFix"><AppIcon name="check" :size="15" />Enregistrer la correction</button>
     </template>
   </AppModal>
 
-  <AppModal v-if="form" title="Nouvel achat" icon="cart" size="xl" @close="form = null">
+  <AppModal v-if="form" :title="form.draftId ? 'Achat (brouillon repris)' : 'Nouvel achat'" icon="cart" size="xl" sticky @close="closeForm">
     <div class="fGrid">
       <div class="field"><label>Fournisseur *</label><ComboBox v-model="form.supplierName" :options="supplierOpts" :free="false" @pick="(o) => form.supplierId = o.row.SupplierID" /></div>
       <div class="field"><label>Date</label><input v-model="form.date" type="date"></div>
@@ -147,8 +184,19 @@
     <h4 style="margin:14px 0 8px">Saisie manuelle du bon de livraison</h4>
     <div class="scanBar">
       <AppIcon name="search" :size="15" />
-      <input v-model="scan" type="text" :placeholder="'Scanner ou taper le code ' + supLabel + ' / CIP / code-barres, ou le nom'" @keydown.enter.prevent="scanAdd">
+      <input ref="scanEl" v-model="scan" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" :aria-expanded="sugOpen" aria-controls="blSug"
+        :placeholder="'Rechercher : nom, DCI, code ' + supLabel + ', CIP ou code-barres (↑ ↓ puis Entrée)'" @keydown="onScanKey" @focus="sugOpen = true" @blur="sugOpen = false" @input="sugOpen = true; sugHi = 0">
       <button class="btn secondary sm" :disabled="!String(scan).trim()" @click="scanAdd"><AppIcon name="plus" :size="13" />Ajouter</button>
+      <div v-if="sugOpen && String(scan).trim()" id="blSug" class="sugList" role="listbox">
+        <div v-for="(p, i) in suggestions" :key="p.ProductID" class="sugOpt" :class="{ hl: i === sugHi }" role="option" :aria-selected="i === sugHi" @mousedown.prevent="addProduct(p)" @mouseenter="sugHi = i">
+          <span class="sName">{{ p.ProductName }}<small v-if="p.DCI"> · {{ p.DCI }}</small></span>
+          <span class="sMeta">{{ [p.ProductCode, p.Barcode].filter(Boolean).join(' · ') }} · stock {{ fmtNum(num(p.CurrentStock)) }} · cession {{ m(p.PurchasePrice) }} · public {{ m(p.SellingPrice) }}</span>
+        </div>
+        <div v-if="!suggestions.length" class="sugEmpty">Aucun produit ne correspond à « {{ String(scan).trim() }} ».</div>
+        <div v-if="canCreateProduct" class="sugOpt create" :class="{ hl: sugHi === suggestions.length }" role="option" :aria-selected="sugHi === suggestions.length" @mousedown.prevent="createFromScan" @mouseenter="sugHi = suggestions.length">
+          <span class="sName"><AppIcon name="plus" :size="13" /> Ajouter « {{ String(scan).trim() }} » comme nouveau produit</span><span class="sMeta">fiche créée par-dessus le BL, la saisie continue ensuite</span>
+        </div>
+      </div>
     </div>
     <div class="tScroll blWrap"><div class="blGrid blHead">
       <span>Médicament</span><span>Code {{ supLabel }}</span><span class="r">Qté</span><span class="r">Gratuites</span><span class="r">Prix cession</span><span>TVA %</span>
@@ -159,7 +207,7 @@
         <ComboBox v-model="ln.name" :options="productOpts" :free="false" :create="canCreateProduct ? 'Créer la fiche' : ''" placeholder="Nom, DCI, CIP..."
           @update:model-value="(v) => { if (ln.productId && v !== ln.pickedName) ln.productId = ''; }" @pick="(o) => pickProduct(ln, o.row)" @create="(t) => askNewProduct(ln, t)" />
         <input v-model="ln.supplierCode" type="text" maxlength="60" :placeholder="'code ' + supLabel" title="Code de l'article chez le fournisseur (retenu pour les prochains BL)">
-        <input v-model.number="ln.qty" class="r" type="number" step="any" min="0" title="Quantité facturée">
+        <input v-model.number="ln.qty" class="r" type="number" step="any" min="0" title="Quantité facturée (Entrée : retour à la recherche)" :data-bl-qty="i" @keydown.enter.prevent="backToScan">
         <input v-model.number="ln.freeQty" class="r" type="number" step="1" min="0" title="Boîtes gratuites données en plus par le fournisseur (UG) : elles entrent en stock sans être facturées">
         <input v-model.number="ln.rate" class="r" type="number" step="any" min="0" title="Prix cession HT (prix d'achat d'une boîte)">
         <select v-model.number="ln.taxRate" title="TVA de la ligne"><option v-for="t in vatOptions(ln)" :key="t" :value="t">{{ t }} %</option></select>
@@ -190,7 +238,11 @@
       <div v-if="totals.missing" class="sumChip warn">Non livré (avoir à réclamer)<b>{{ m(totals.missing) }}</b></div>
     </div>
     <div class="field"><label>Notes</label><input v-model="form.notes" type="text"></div>
-    <template #footer><button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer l'entrée en stock</button></template>
+    <template #footer>
+      <span v-if="form.draftSavedAt" class="fHint draftNote">Brouillon enregistré à {{ form.draftSavedAt }}</span>
+      <button class="btn secondary" :disabled="draftBusy" title="Mettre la saisie de côté (caisse, autre tâche) et la reprendre plus tard" @click="toDraft"><AppIcon name="doc" :size="15" />Mettre en brouillon</button>
+      <button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer l'entrée en stock</button>
+    </template>
   </AppModal>
 
   <!-- fiche d'un produit absent du catalogue, créée par-dessus le BL en cours de saisie -->
@@ -223,7 +275,7 @@
 <script setup>
 import StoreModeSelect from '../components/StoreModeSelect.vue';
 import { lastStoreMode } from '../utils/storeMode.js';
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick, toRaw } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
@@ -236,6 +288,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { money, num, r2, fmtNum, fmtDate, statusLabel, todayStr, parseExpiry, expiryState } from '../utils/format.js';
+import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { askApproval, approvalNeeded } from '../utils/approval.js';
 
 const PAY_MODES = ['Virement', 'Chèque', 'Wave', 'Orange Money', 'Espèces (coffre)', 'Espèces (tiroir de caisse)'];
@@ -261,14 +314,23 @@ const FIX_REASONS = ['Quantité mal saisie', 'Mauvais article choisi', 'Code fou
 const prodOpts = computed(() => pos.products.map((p) => ({ label: p.ProductName + (p.ProductCode ? ' · ' + p.ProductCode : ''), row: p })));
 function startFix(it) {
   if (!pos.products.length) pos.ensureCatalog().catch(() => {});
-  fix.value = { item: it, label: it.ProductName, productId: it.ProductID, qty: it.Qty, free: it.FreeQty || 0, code: it.RawCode || '', reason: '' };
+  const orig = { qty: it.Qty, free: it.FreeQty || 0, code: it.RawCode || '', rate: num(it.Rate), taxRate: num(it.TaxRate), salePrice: it.SalePrice ? num(it.SalePrice) : '', batchNo: it.BatchNo || '', expiryDate: isoToMonth(it.ExpiryDate) };
+  fix.value = { item: it, label: it.ProductName, productId: it.ProductID, ...orig, orig, reason: '' };
 }
 async function saveFix() {
   const x = fix.value;
+  const o = x.orig;
+  const changed = (k) => String(x[k] ?? '') !== String(o[k] ?? '');
+  if (changed('expiryDate') && String(x.expiryDate || '').trim() && expiryState(x.expiryDate) === 'bad') { ui.toast(expiryHint(x.expiryDate), true); return; }
   const body = { quantity: num(x.qty), freeQuantity: num(x.free), productId: x.productId, code: String(x.code || '').trim(), reason: String(x.reason).trim() };
+  if (changed('rate')) body.rate = num(x.rate);
+  if (changed('taxRate')) body.taxRate = num(x.taxRate);
+  if (changed('salePrice') && canPrice.value) body.salePrice = num(x.salePrice);
+  if (changed('batchNo')) body.batchNo = String(x.batchNo || '').trim();
+  if (changed('expiryDate') && expiryState(x.expiryDate) !== 'bad' && String(x.expiryDate || '').trim()) body.expiryDate = parseExpiry(x.expiryDate);
   const r = await ui.run('Correction du BL...', () => api.post('/purchases/' + encodeURIComponent(detail.value.purchase.PurchaseUUID) + '/lines/' + encodeURIComponent(x.item.PurchaseItemID) + '/correct', body));
   if (!r) return;
-  ui.toast('Ligne corrigée : stock ajusté, titulaire prévenu.');
+  ui.toast('Ligne corrigée : stock ajusté, titulaire prévenu.' + (r.invoiceNote ? ' ' + r.invoiceNote + '.' : ''));
   fix.value = null;
   pos.invalidate();
   view(detail.value.purchase.PurchaseUUID);
@@ -300,6 +362,8 @@ function productCreated(r) {
   pickProduct(ln, p);
   if (rate > 0) ln.rate = rate;
   ln.created = true;
+  if (!num(ln.qty)) ln.qty = 1;
+  focusQty(form.value.lines.indexOf(ln));
 }
 const invCols = [
   { key: 'InvoiceNo', label: 'Facture' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
@@ -351,33 +415,203 @@ function maskExpiry(ln) {
 }
 const isoToMonth = (d) => (d && /^\d{4}-\d{2}/.test(d) ? d.slice(5, 7) + '/' + d.slice(0, 4) : '');
 const scan = ref('');
-/** Barre « Scanner ou taper » : code-barres, CIP, code interne ou nom ; même article déjà saisi : +1 en quantité. */
-function scanAdd() {
+const scanEl = ref(null);
+const sugOpen = ref(false);
+const sugHi = ref(0);
+/* recherche dans le catalogue : texte replié calculé une fois par article (nom, DCI, codes, marque, dosage) */
+const SEARCH_FIELDS = ['ProductName', 'DCI', 'ProductCode', 'Barcode', 'Brand', 'SizeVolume'];
+const searchIndex = computed(() => pos.products.map((p) => { const r = toRaw(p); return { p, hay: fold(SEARCH_FIELDS.map((k) => r[k] || '').join(' ')), codes: [r.Barcode, r.ProductCode].filter(Boolean).map((c) => String(c).toLowerCase()) }; }));
+const suggestions = computed(() => {
   const t = String(scan.value || '').trim();
-  if (!t || !form.value) return;
+  const words = searchWords(t);
+  if (!words.length) return [];
   const low = t.toLowerCase();
-  const byCode = pos.products.find((p) => [p.Barcode, p.ProductCode].some((c) => c && String(c).toLowerCase() === low));
-  const byName = byCode ? null : pos.products.filter((p) => String(p.ProductName || '').toLowerCase().includes(low));
-  const p = byCode || (byName && byName.length === 1 ? byName[0] : null);
-  if (!p) {
-    if (byName && byName.length > 1) { ui.toast(byName.length + ' articles correspondent : précisez, ou choisissez-le dans la liste d\'une ligne.', true); return; }
-    if (canCreateProduct.value) askNewProduct(null, t); else ui.toast('Article introuvable dans le catalogue : ' + t, true);
-    scan.value = '';
-    return;
+  const exact = [];
+  const out = [];
+  for (const x of searchIndex.value) {
+    if (x.codes.includes(low)) exact.push(x.p);
+    else if (out.length < 40 && matchesAll(x.hay, words)) out.push(x.p);
   }
-  const same = form.value.lines.find((l) => l.productId === p.ProductID && l.delivered !== false);
-  if (same) same.qty = num(same.qty) + 1;
+  // noms qui commencent par la saisie, puis articles en stock, d'abord
+  const first = words[0];
+  const rank = (p) => (fold(p.ProductName).startsWith(first) ? 0 : 2) + (num(p.CurrentStock) > 0 ? 0 : 1);
+  return [...exact, ...out.sort((a, b) => rank(a) - rank(b))].slice(0, 30);
+});
+watch(scan, () => { sugHi.value = 0; });
+function onScanKey(e) {
+  const n = suggestions.value.length + (canCreateProduct.value ? 1 : 0);
+  if (e.key === 'ArrowDown') { e.preventDefault(); sugOpen.value = true; if (n) sugHi.value = (sugHi.value + 1) % n; scrollSug(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); sugOpen.value = true; if (n) sugHi.value = (sugHi.value - 1 + n) % n; scrollSug(); }
+  else if (e.key === 'Escape') { if (sugOpen.value && String(scan.value).trim()) { e.preventDefault(); e.stopPropagation(); sugOpen.value = false; } }
+  else if (e.key === 'Enter') { e.preventDefault(); scanAdd(); }
+}
+function scrollSug() { nextTick(() => { const el = document.querySelector('#blSug .sugOpt.hl'); if (el) el.scrollIntoView({ block: 'nearest' }); }); }
+function createFromScan() {
+  const t = String(scan.value || '').trim();
+  if (!t) return;
+  if (!canCreateProduct.value) { ui.toast('Article introuvable dans le catalogue : ' + t + '. Sa fiche est créée par un utilisateur qui a le droit « Créer et modifier les articles ».', true); return; }
+  askNewProduct(null, t);
+  scan.value = ''; sugOpen.value = false;
+}
+/** Article choisi (liste, code scanné) : nouvelle ligne, ou +1 sur la ligne du même article ; le curseur va sur sa quantité. */
+function addProduct(p) {
+  if (!form.value || !p) return;
+  let ln = form.value.lines.find((l) => l.productId === p.ProductID && l.delivered !== false);
+  if (ln) ln.qty = num(ln.qty) + 1;
   else {
-    let ln = form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
+    ln = form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
     if (!ln) { form.value.lines.push(blankLine()); ln = form.value.lines[form.value.lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
     ln.name = p.ProductName;
     pickProduct(ln, p);
     ln.qty = 1;
   }
-  scan.value = '';
+  scan.value = ''; sugOpen.value = false;
+  focusQty(form.value.lines.indexOf(ln));
+}
+function focusQty(i) {
+  nextTick(() => { const el = document.querySelector('[data-bl-qty="' + i + '"]'); if (el) { el.focus(); el.select(); el.scrollIntoView({ block: 'nearest' }); } });
+}
+function backToScan() { if (scanEl.value) { scanEl.value.focus(); scanEl.value.select(); } }
+/**
+ * Entrée dans la recherche : code-barres / CIP / code exact (lecteur) ajouté tout de suite ; sinon l'article surligné
+ * de la liste ; rien ne correspond : « Ajouter comme nouveau produit » (fiche par-dessus le BL).
+ */
+function scanAdd() {
+  const t = String(scan.value || '').trim();
+  if (!t || !form.value) return;
+  const low = t.toLowerCase();
+  const byCode = pos.products.find((p) => [p.Barcode, p.ProductCode].some((c) => c && String(c).toLowerCase() === low));
+  if (byCode) { addProduct(byCode); return; }
+  const list = suggestions.value;
+  if (sugHi.value < list.length && list[sugHi.value]) { addProduct(list[sugHi.value]); return; }
+  createFromScan();
 }
 
-async function load() { const r = await ui.run('Chargement...', () => api.get('/modules/purchases')); if (r) rows.value = r.rows; if (tab.value === 'inv') loadInv(); }
+async function load() { const r = await ui.run('Chargement...', () => api.get('/modules/purchases')); if (r) rows.value = r.rows; if (tab.value === 'inv') loadInv(); if (tab.value === 'trash') loadTrash(); loadDrafts(); }
+
+/* ----- brouillons de BL : la saisie en cours est mise de côté (caisse, autre tâche) puis reprise ----- */
+const drafts = ref([]);
+const draftBusy = ref(false);
+const fmtDateTime = (v) => (v ? fmtDate(String(v).slice(0, 10)) + ' ' + String(v).slice(11, 16) : '');
+async function loadDrafts() { const r = await api.get('/purchase-drafts').catch(() => null); if (r) drafts.value = r.rows; }
+/** Formulaire avec du contenu (fournisseur ou ligne) : vaut la peine d'être gardé. */
+const hasContent = (f) => !!(f && (f.supplierId || String(f.invoiceNo || '').trim() || f.lines.some((l) => l.productId || String(l.name || '').trim() || num(l.qty) > 0)));
+function draftPayload(f) {
+  const { draftId, draftVersion, draftSavedAt, ...rest } = JSON.parse(JSON.stringify(f)); // eslint-disable-line no-unused-vars
+  return rest;
+}
+let lastSaved = '';
+let autoTimer = null;
+/** Enregistre le brouillon (création ou mise à jour) ; silent : sans message (enregistrement automatique). */
+async function saveDraft(f, silent) {
+  if (!f || !hasContent(f)) return false;
+  draftBusy.value = true;
+  try {
+    const payload = draftPayload(f);
+    const t = { ttc: 0 };
+    f.lines.forEach((ln) => { const ht = lineHt(ln); t.ttc += ht + ht * num(ln.taxRate) / 100; });
+    const r = await api.post('/purchase-drafts', { id: f.draftId || null, version: f.draftVersion ?? null, supplierId: f.supplierId, supplierName: f.supplierName, reference: f.invoiceNo,
+      lines: f.lines.filter((l) => l.productId).length, total: Math.round(t.ttc), form: payload });
+    f.draftId = r.draft.id; f.draftVersion = r.draft.version;
+    f.draftSavedAt = new Date().toTimeString().slice(0, 5);
+    lastSaved = JSON.stringify(payload);
+    return true;
+  } catch (e) {
+    if (!silent) ui.error(e);
+    return false;
+  } finally { draftBusy.value = false; }
+}
+// enregistrement automatique 15 s après la dernière modification : rien n'est perdu si l'écran est quitté
+watch(() => (form.value ? JSON.stringify(draftPayload(form.value)) : ''), (v) => {
+  clearTimeout(autoTimer);
+  if (!v || v === lastSaved || !hasContent(form.value)) return;
+  autoTimer = setTimeout(() => { if (form.value) saveDraft(form.value, true); }, 15000);
+});
+async function toDraft() {
+  if (!hasContent(form.value)) { ui.toast('Rien à garder : choisissez un fournisseur ou saisissez une ligne.', true); return; }
+  clearTimeout(autoTimer);
+  if (await saveDraft(form.value, false)) {
+    ui.toast('BL mis en brouillon : reprenez-le ici (Achat - BL › Brouillons de BL) quand vous voulez.');
+    form.value = null; loadDrafts();
+  }
+}
+/** Fermeture de la saisie : brouillon, abandon ou retour à la saisie. */
+async function closeForm() {
+  const f = form.value;
+  if (!hasContent(f)) { clearTimeout(autoTimer); if (f && f.draftId) await api.del('/purchase-drafts/' + encodeURIComponent(f.draftId)).catch(() => {}); form.value = null; loadDrafts(); return; }
+  const ch = await ui.ask({ title: 'Fermer la saisie du BL', icon: 'doc', message: 'Le BL n\'est pas enregistré. Le mettre en brouillon pour le reprendre plus tard ?',
+    buttons: [{ label: 'Continuer la saisie', value: null, cls: 'secondary' }, { label: 'Abandonner', value: 'drop', cls: 'danger' }, { label: 'Mettre en brouillon', value: 'draft', cls: 'primary' }] });
+  if (ch === 'draft') { await toDraft(); return; }
+  if (ch === 'drop') {
+    clearTimeout(autoTimer);
+    if (f.draftId) await api.del('/purchase-drafts/' + encodeURIComponent(f.draftId)).catch(() => {});
+    form.value = null; loadDrafts();
+  }
+}
+async function resumeDraft(d) {
+  if (form.value) { ui.toast('Une saisie de BL est déjà ouverte.', true); return; }
+  const r = await ui.run('Ouverture du brouillon...', async () => {
+    const x = await api.get('/purchase-drafts/' + encodeURIComponent(d.id));
+    await pos.ensureCatalog();
+    suppliers.value = (await api.get('/modules/suppliers')).rows;
+    if (owner.value) await loadAccounts();
+    return x;
+  });
+  if (!r) return;
+  const f = { ...r.form, lines: (r.form.lines || []).map((l) => ({ ...blankLine(), ...l })) };
+  if (!f.lines.length) f.lines.push(blankLine());
+  f.draftId = r.draft.id; f.draftVersion = r.draft.version; f.draftSavedAt = '';
+  lastSaved = JSON.stringify(draftPayload(f));
+  form.value = f;
+  nextTick(backToScan);
+}
+async function dropDraft(d) {
+  if (!(await ui.confirm('Supprimer le brouillon', 'Supprimer le brouillon de BL ' + (d.supplierName || '') + (d.reference ? ' n° ' + d.reference : '') + ' (' + d.lines + ' ligne(s)) ? La saisie sera perdue.', 'Supprimer'))) return;
+  // déjà retiré sur un autre poste : la liste est rafraîchie quand même
+  await ui.run('Suppression...', async () => { await api.del('/purchase-drafts/' + encodeURIComponent(d.id)); return true; });
+  loadDrafts();
+}
+// écran quitté (caisse, autre menu) pendant la saisie : elle est mise en brouillon automatiquement
+onBeforeUnmount(() => {
+  clearTimeout(autoTimer);
+  const f = form.value;
+  if (f && hasContent(f) && JSON.stringify(draftPayload(f)) !== lastSaved) {
+    saveDraft(f, true).then((ok) => { if (ok) ui.toast('Saisie du BL mise en brouillon : reprenez-la dans Achat - BL.'); });
+  }
+});
+
+/* ----- corbeille : achats supprimés et brouillons annulés ----- */
+const trash = ref(null);
+const trashCols = [
+  { key: 'PurchaseID', label: 'Achat' }, { key: 'Kind', label: 'Type' }, { key: 'SupplierName', label: 'Fournisseur' }, { key: 'InvoiceNo', label: 'N° BL / facture' },
+  { key: 'Date', label: 'Livré le', format: fmtDate }, { key: 'Total', label: 'Total TTC', num: true, format: (v) => m(v) }, { key: 'Lines', label: 'Lignes', num: true },
+  { key: 'DeletedAt', label: 'Supprimé le', format: (v) => fmtDateTime(v) }, { key: 'DeletedBy', label: 'Par' }, { key: 'Reason', label: 'Motif' }
+];
+async function loadTrash() { const r = await api.get('/purchases/trash').catch((e) => { ui.toast(e.message, true); return null; }); if (r) trash.value = r.rows; }
+async function restore(row) {
+  const msg = row.Recorded
+    ? 'L\'achat ' + row.PurchaseID + ' (' + row.SupplierName + (row.InvoiceNo ? ', n° ' + row.InvoiceNo : '') + ', ' + m(row.Total) + ') revient dans la liste des achats : ses boîtes rentrent en stock (même lot, même péremption) et sa facture est rouverte. Les paiements retirés à la suppression sont à ressaisir.'
+    : 'Le brouillon ' + row.PurchaseID + ' (' + row.SupplierName + ') redevient un BL importé à contrôler (Chargement BL).';
+  if (!(await ui.confirm('Restaurer ' + row.PurchaseID, msg, 'Restaurer'))) return;
+  let approvalToken = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    ui.loading(true, 'Restauration...');
+    try {
+      const r = await api.post('/purchases/' + encodeURIComponent(row.PurchaseUUID) + '/restore', { approvalToken });
+      ui.loading(false);
+      ui.toast('Achat ' + r.purchaseId + ' restauré' + (r.stockBack.length ? ' : ' + r.stockBack.length + ' ligne(s) remise(s) en stock' : '') + '.' + (r.invoiceNote ? ' ' + r.invoiceNote + '.' : ''));
+      pos.invalidate(); pos.products = []; loadTrash(); load();
+      return;
+    } catch (e) {
+      ui.loading(false);
+      const perm = approvalNeeded(e);
+      if (!perm) { ui.error(e); return; }
+      const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : 'Restauration de l\'achat ' + row.PurchaseID + '.');
+      if (!a) return;
+      approvalToken = a.token;
+    }
+  }
+}
 async function loadInv() { const r = await api.get('/purchases/invoices?filter=' + invFilter.value).catch((e) => { ui.toast(e.message, true); return null; }); if (r) inv.value = r; }
 async function loadAccounts() { if (!accounts.value.length) accounts.value = ((await api.get('/finance/accounts').catch(() => ({ rows: [] }))).rows || []).filter((a) => a.Status === 'Active'); }
 async function openInvoice(id) { const r = await ui.run('Chargement...', () => api.get('/purchases/' + encodeURIComponent(id) + '/detail')); if (r) invDetail.value = r; }
@@ -417,13 +651,14 @@ async function cancelPay(x) {
 }
 async function view(id) { const r = await ui.run('Chargement...', () => api.get('/purchases/' + encodeURIComponent(id))); if (r) detail.value = r; }
 async function openNew() {
+  if (form.value) return;
   const ok = await ui.run('Préparation...', async () => {
     await pos.ensureCatalog();
     suppliers.value = (await api.get('/modules/suppliers')).rows;
     if (owner.value) await loadAccounts();
     return true;
   });
-  if (ok) form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', storeMode: lastStoreMode(), lines: [blankLine()] };
+  if (ok) { form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', storeMode: lastStoreMode(), lines: [blankLine()], draftId: '', draftVersion: null, draftSavedAt: '' }; lastSaved = ''; nextTick(backToScan); }
 }
 function pickProduct(ln, p) {
   ln.productId = p.ProductID;
@@ -471,6 +706,9 @@ async function save() {
   const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), items }));
   if (r) {
     ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
+    clearTimeout(autoTimer);
+    if (f.draftId) await api.del('/purchase-drafts/' + encodeURIComponent(f.draftId)).catch(() => {});
+    lastSaved = '';
     form.value = null; pos.invalidate(); pos.products = []; load();
   }
 }
@@ -539,7 +777,7 @@ async function confirmDelete() {
 }
 // hub : onglet imposé par la page « Achat / Approvisionnement » (in = réceptions, inv = factures fournisseurs)
 const props = defineProps({ hub: { type: String, default: '' } });
-watch(() => props.hub, (k) => { if (k && k !== tab.value) { tab.value = k; if (k === 'inv') loadInv(); } });
+watch(() => props.hub, (k) => { if (k && k !== tab.value) { tab.value = k; if (k === 'inv') loadInv(); if (k === 'trash') loadTrash(); } });
 /** Réception d'une commande Pharma ML : saisie manuelle du BL préremplie (fournisseur, référence, quantités servies, prix). */
 async function openPrefill() {
   let p = null;
@@ -579,7 +817,23 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .delAlert.block { background: var(--warn-bg); color: var(--warn-ink); }
 .expHint { color: var(--warn-ink, #b26a00); }
 /* saisie manuelle du BL (colonnes d'IGS en ligne) */
-.scanBar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); }
+.scanBar { position: relative; display: flex; gap: 8px; align-items: center; margin-bottom: 10px; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); }
+.scanBar:focus-within { border-color: var(--brand); }
+.sugList { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; max-height: 340px; overflow: auto; background: var(--card); border: 1px solid var(--line2); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; }
+.sugOpt { display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+.sugOpt.hl { background: var(--softer); box-shadow: inset 3px 0 0 var(--brand); }
+.sugOpt .sName { font-weight: 700; display: flex; align-items: center; gap: 4px; }
+.sugOpt .sName small { font-weight: 500; color: var(--muted); }
+.sugOpt .sMeta { font-size: 11.5px; color: var(--muted); }
+.sugOpt.create { border-top: 1px dashed var(--line2); margin-top: 4px; color: var(--brand); }
+.sugEmpty { padding: 8px 10px; color: var(--muted); font-size: 12.5px; }
+.draftBox { border: 1px solid var(--warn-ink, #b26a00); background: var(--warn-bg); border-radius: 12px; padding: 10px 12px; }
+.draftHead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.draftRow { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 7px 0; border-top: 1px solid rgba(0,0,0,.06); }
+.draftRow .dMain { display: flex; flex-direction: column; }
+.draftRow .dMain small { color: var(--muted); }
+.draftRow .dBtns { display: flex; gap: 6px; }
+.draftNote { margin-right: auto; }
 .scanBar input { flex: 1; border: 0; background: transparent; outline: none; min-width: 0; padding: 4px 0; }
 .blWrap { padding-bottom: 4px; }
 .blGrid { display: grid; grid-template-columns: minmax(200px, 2.2fr) 92px 64px 64px 92px 72px 92px 92px 92px 52px 100px 34px; gap: 6px; align-items: center; min-width: 1100px; margin-bottom: 6px; }

@@ -83,8 +83,8 @@ const REPORTS = {
     return table(rows, from, to, [['Sessions', rows.length], ['Écart total', sum(rows, 'Difference')]]);
   },
   async stock_report(from, to) {
-    const rows = (await loadCatalog()).filter((p) => p.StockTracking === 'YES' && p.Status === 'Active').map((p) => ({ ProductCode: p.ProductCode, ProductName: p.ProductName, Category: p.Category, RackLocation: p.RackLocation, CurrentStock: p.CurrentStock, PurchasePrice: p.PurchasePrice, StockValue: Math.round(p.CurrentStock * p.PurchasePrice), ExpiryDate: p.ExpiryDate }));
-    return table(rows, from, to, [['Produits', rows.length], ['Valeur du stock', sum(rows, 'StockValue')]]);
+    const rows = (await loadCatalog()).filter((p) => p.StockTracking === 'YES' && p.Status === 'Active').map((p) => ({ ProductCode: p.ProductCode, ProductName: p.ProductName, Category: p.Category, RackLocation: p.RackLocation, CurrentStock: p.CurrentStock, PurchasePrice: p.PurchasePrice, SellingPrice: p.SellingPrice, StockValue: Math.round(p.CurrentStock * p.PurchasePrice), SaleValue: Math.round(p.CurrentStock * p.SellingPrice), BatchNo: p.BatchNo, ExpiryDate: p.ExpiryDate }));
+    return table(rows, from, to, [['Produits', rows.length], ['Valeur du stock (prix de cession)', sum(rows, 'StockValue')], ['Valeur du stock (prix public)', sum(rows, 'SaleValue')]]);
   },
   async low_stock(from, to) {
     const rows = (await loadCatalog()).filter((p) => p.StockTracking === 'YES' && p.Status === 'Active' && p.ReorderLevel > 0 && p.CurrentStock <= p.ReorderLevel)

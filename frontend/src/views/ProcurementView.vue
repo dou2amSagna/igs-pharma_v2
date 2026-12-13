@@ -9,9 +9,9 @@
       </div>
     </div>
   </nav>
-  <p v-if="tab === 'purchases'" class="fHint mb14">Erreur sur un BL enregistré (quantité, article ou code) : ouvrez l'achat (œil) puis « Corriger » sur la ligne ; le stock suit et le titulaire est prévenu. BL saisi deux fois : corbeille.</p>
+  <p v-if="tab === 'purchases'" class="fHint mb14">Erreur sur un BL enregistré (article, code, quantité, gratuites, prix, lot, péremption) : ouvrez l'achat (œil) puis « Corriger » sur la ligne ; le stock suit et le titulaire est prévenu. BL saisi deux fois : bouton corbeille (restaurable depuis l'onglet Corbeille). Saisie interrompue : « Mettre en brouillon ».</p>
   <SupplyView v-if="SUPPLY_TABS[tab]" :hub="SUPPLY_TABS[tab]" />
-  <PurchasesView v-else-if="tab === 'purchases' || tab === 'invoices'" :hub="tab === 'invoices' ? 'inv' : 'in'" />
+  <PurchasesView v-else-if="tab === 'purchases' || tab === 'invoices' || tab === 'trash'" :hub="tab === 'invoices' ? 'inv' : tab === 'trash' ? 'trash' : 'in'" />
   <SupplierReturns v-else-if="tab === 'returns'" @cancel-bl="cancelBl" />
 </template>
 
@@ -32,7 +32,7 @@ import { useUi } from '../stores/ui.js';
 
 const props = defineProps({ part: { type: String, default: 'purchases' } });
 const SUPPLY_TABS = { prep: 'prep', orders: 'orders', import: 'import', ai: 'ai' };
-const PART_OF = { prep: 'supply', orders: 'supply', ai: 'supply', purchases: 'purchases', import: 'purchases', invoices: 'purchases', returns: 'purchases' };
+const PART_OF = { prep: 'supply', orders: 'supply', ai: 'supply', purchases: 'purchases', import: 'purchases', invoices: 'purchases', returns: 'purchases', trash: 'purchases' };
 const session = useSession();
 const ui = useUi();
 const route = useRoute();
@@ -49,7 +49,8 @@ const groups = computed(() => (props.part === 'supply'
   : [
     { label: 'Réceptionner', tabs: [
       { k: 'purchases', label: 'Achats · saisie du BL', icon: 'cart' },
-      supply.value && { k: 'import', label: 'Chargement BL (CSV, Excel, PDF)', icon: 'upload' }
+      supply.value && { k: 'import', label: 'Chargement BL (CSV, Excel, PDF)', icon: 'upload' },
+      { k: 'trash', label: 'Corbeille', icon: 'trash' }
     ].filter(Boolean) },
     { label: 'Fournisseurs', tabs: [
       { k: 'invoices', label: 'Factures fournisseurs', icon: 'bill' },
@@ -67,7 +68,7 @@ watchEffect(() => {
 });
 function cancelBl() {
   go('purchases');
-  ui.toast('Choisissez l\'achat (BL) à annuler, puis la corbeille : le stock est retiré et le titulaire prévenu.');
+  ui.toast('Choisissez l\'achat (BL) à annuler, puis le bouton corbeille : le stock est retiré, le titulaire prévenu ; l\'achat reste restaurable (onglet Corbeille).');
 }
 </script>
 
