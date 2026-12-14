@@ -66,7 +66,8 @@ public class ConsoleMigrationController {
                     + "Rejouable sans doublon (références d'origine) : relancer avec l'export du soir de la bascule et "
                     + "refreshStock=true pour aligner le stock. allProducts=true reprend aussi les fiches jamais reçues. "
                     + "mobileMoney=WAVE|ORANGE_MONEY : moyen d'IGS pour « Mobile Money ». unitFixes=CODE:N[,CODE:N] : boîte de N unités "
-                    + "vendue à l'unité au prix public PillTrack (ex. PARACE9:100).")
+                    + "vendue à l'unité au prix public PillTrack (ex. PARACE9:100). source=MEDITECT : archive Meditect convertie au format "
+                    + "PillTrack (numéros préfixés MD- au lieu de PT-).")
     @PreAuthorize(ConsoleRoles.WRITE)
     @PostMapping(value = "/pilltrack", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.ACCEPTED)
@@ -75,14 +76,15 @@ public class ConsoleMigrationController {
                                                      @RequestParam(defaultValue = "false") boolean allProducts,
                                                      @RequestParam(defaultValue = "false") boolean refreshStock,
                                                      @RequestParam(defaultValue = "WAVE") String mobileMoney,
-                                                     @RequestParam(required = false) String unitFixes) throws IOException {
+                                                     @RequestParam(required = false) String unitFixes,
+                                                     @RequestParam(defaultValue = "PILLTRACK") String source) throws IOException {
         if (file.isEmpty()) {
             throw new ApiException(ErrorCode.BAD_FILE, "Fichier vide");
         }
         Tenant t = tenants.load(tenantId);
         PilltrackMigrationJobs.Job job = pilltrack.register(t.getId(),
                 new PilltrackMigrationService.Options(apply, allProducts, refreshStock, mobileMoney,
-                        PilltrackMigrationService.Options.parseUnitFixes(unitFixes)));
+                        PilltrackMigrationService.Options.parseUnitFixes(unitFixes), source));
         TenantContext.State state = TenantContext.get().withTenant(t.getId(), t.getCode());
         pilltrack.execute(job.id(), state, file.getBytes());
         return job;
