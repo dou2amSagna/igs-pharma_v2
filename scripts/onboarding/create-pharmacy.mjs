@@ -10,6 +10,7 @@
 // Fiche (données réelles : la garder hors de Git, à côté des fichiers de la pharmacie) :
 //   { "code": "PH-XXX", "info": { "name": "...", "ninea": "...", "address": "...", "city": "...", "phone": "...", ... },
 //     "owner": { "username": "...", "firstName": "...", "lastName": "...", "phone": "..." },
+//     "roles": [ { "code": "AUXILIAIRE", "name": "Auxiliaire", "permissions": ["pos:sell", "stock:read"] } ],   (profils propres, facultatif)
 //     "users": [ { "username": "caisse", "firstName": "...", "lastName": "...", "role": "CAISSIER" } ],
 //     "logo": "logo.jpg", "branding": { "primaryColor": "#2E3A8C", "secondaryColor": "#3BB54A", "legalMentions": "..." } }
 // Aucun email n'est donné aux comptes : les mots de passe provisoires ne partent pas chez le pharmacien avant la
@@ -81,6 +82,22 @@ if (!tenant) {
 
 if (tenant) {
   const roles = (await call('GET', `/api/console/v1/tenants/${tenant.id}/roles`, { token })).json;
+  for (const r of fiche.roles ?? []) {
+    if (roles.some((x) => x.code === r.code)) {
+      console.log(`- profil « ${r.name} » déjà présent`);
+      continue;
+    }
+    console.log(`- profil « ${r.name} » (${r.permissions.length} droits) : ${apply ? 'créé' : 'à créer'}`);
+    if (apply) {
+      const res = await call('POST', `/api/console/v1/tenants/${tenant.id}/roles`, { token, body: {
+        code: r.code, name: r.name, templateCode: r.templateCode ?? null, permissions: r.permissions,
+      } });
+      if (res.status !== 201 && res.status !== 200) fail(`Création du profil ${r.code}`, res);
+      roles.push(res.json);
+    } else {
+      roles.push({ code: r.code, name: r.name, id: null });
+    }
+  }
   const users = list((await call('GET', `/api/console/v1/tenants/${tenant.id}/users?size=200`, { token })).json);
   for (const u of fiche.users ?? []) {
     const role = roles.find((r) => r.code === u.role || r.templateCode === u.role);

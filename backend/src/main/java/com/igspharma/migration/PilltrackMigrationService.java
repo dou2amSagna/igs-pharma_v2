@@ -110,9 +110,11 @@ public class PilltrackMigrationService {
      * @param mobileMoney    moyen d'IGS pour « Mobile Money » de PillTrack : WAVE ou ORANGE_MONEY
      */
     public record Options(boolean apply, boolean allProducts, boolean refreshStock, String mobileMoney,
-                          Map<String, Integer> unitFixes) {
+                          Map<String, Integer> unitFixes, String source) {
         public Options {
             mobileMoney = "ORANGE_MONEY".equalsIgnoreCase(mobileMoney) ? "ORANGE_MONEY" : "WAVE";
+            // logiciel d'origine de l'archive au format PillTrack (Meditect est converti dans ce format avant la reprise)
+            source = "MEDITECT".equalsIgnoreCase(source) ? "MEDITECT" : "PILLTRACK";
             Map<String, Integer> fixes = new HashMap<>();
             (unitFixes == null ? Map.<String, Integer>of() : unitFixes).forEach((k, v) -> {
                 if (k != null && v != null && v >= 2) {
@@ -124,6 +126,21 @@ public class PilltrackMigrationService {
 
         public Options(boolean apply, boolean allProducts, boolean refreshStock, String mobileMoney) {
             this(apply, allProducts, refreshStock, mobileMoney, Map.of());
+        }
+
+        public Options(boolean apply, boolean allProducts, boolean refreshStock, String mobileMoney,
+                       Map<String, Integer> unitFixes) {
+            this(apply, allProducts, refreshStock, mobileMoney, unitFixes, "PILLTRACK");
+        }
+
+        /** Préfixe des numéros repris (ventes, caisses, commandes…) : PT pour PillTrack, MD pour Meditect. */
+        public String tag() {
+            return "MEDITECT".equals(source) ? "MD" : "PT";
+        }
+
+        /** Nom du logiciel d'origine dans les notes et le rapport. */
+        public String label() {
+            return "MEDITECT".equals(source) ? "Meditect" : "PillTrack";
         }
 
         /**
@@ -177,6 +194,9 @@ public class PilltrackMigrationService {
         final ZoneId zone;
         final UUID tenantId = TenantContext.requireTenantId();
         final String actor = TenantContext.actorName();
+        /** Préfixe des numéros repris et nom du logiciel d'origine (PillTrack ou Meditect). */
+        final String tag;
+        final String src;
         final Map<String, Long> result = new LinkedHashMap<>();
         final List<String> anomalies = new ArrayList<>();
         final Map<String, Long> silent = new LinkedHashMap<>();
@@ -194,6 +214,8 @@ public class PilltrackMigrationService {
             this.in = in;
             this.opt = opt;
             this.zone = zone;
+            this.tag = opt.tag();
+            this.src = opt.label();
         }
 
         void count(String k, long n) {
@@ -399,7 +421,7 @@ public class PilltrackMigrationService {
                 em.clear();
             }
             String code = cut(r.get("Code"), 40);
-            String legacy = cut(REF + (code != null ? "code:" + code : pkey), 80);
+            String legacy = productLegacyRef(code, pkey);
             UUID existingId = Optional.ofNullable(byLegacy.get(legacy))
                     .or(() -> Optional.ofNullable(code == null ? null : byCode.get(code.toUpperCase(Locale.ROOT)))
                             .filter(id -> !byLegacy.containsValue(id)))
@@ -424,19 +446,19 @@ public class PilltrackMigrationService {
             }
             String dosage = r.get("Dosage");
             if (dosage != null && NUMERIC.matcher(dosage).matches()) {
-                run.grouped("Dosage PillTrack exporté sous forme de code numérique : non repris (à compléter depuis le référentiel)");
+                run.grouped("Dosage " + run.src + " exporté sous forme de code numérique : non repris (à compléter depuis le référentiel)");
                 dosage = null;
             }
             if (r.get("Catégorie") != null && NUMERIC.matcher(r.get("Catégorie")).matches()) {
-                run.grouped("Catégorie PillTrack exportée sous forme de code numérique : non reprise");
+                run.grouped("Catégorie " + run.src + " exportée sous forme de code numérique : non reprise");
             }
             // décision du titulaire (06/12/2026) : les taux de TVA de PillTrack sont conservés tels quels
             BigDecimal vat = Optional.ofNullable(decimal(r.get("TVA %"))).orElse(BigDecimal.ZERO);
             if (vat.signum() < 0 || vat.compareTo(BigDecimal.valueOf(100)) > 0) {
-                run.anomaly("Taux de TVA PillTrack invalide (" + vat + " %) remplacé par 0 % : « " + name + " »");
+                run.anomaly("Taux de TVA " + run.src + " invalide (" + vat + " %) remplacé par 0 % : « " + name + " »");
                 vat = BigDecimal.ZERO;
             } else if (vat.signum() != 0 && vat.compareTo(BigDecimal.valueOf(18)) != 0) {
-                run.grouped("Taux de TVA PillTrack de " + vat.stripTrailingZeros().toPlainString() + " % conservé tel quel");
+                run.grouped("Taux de TVA " + run.src + " de " + vat.stripTrailingZeros().toPlainString() + " % conservé tel quel");
             }
             long purchase = Math.max(0, money(r.get("Prix d’achat")));
             long sale = Math.max(0, money(r.get("Prix public")));
@@ -467,7 +489,7 @@ public class PilltrackMigrationService {
             int max = Math.max(0, integer(r.get("Stock maximum")));
             if (max == 0 && min > 0) {
                 // PillTrack laisse souvent le stock maximum vide ; IGS exige max ≥ min (décision : 5 × le minimum)
-                run.grouped("Stock maximum absent dans PillTrack : fixé à 5 fois le seuil minimum");
+                run.grouped("Stock maximum absent dans " + run.src + " : fixé à 5 fois le seuil minimum");
                 max = min * 5;
             } else if (min > max) {
                 int t = min;
@@ -485,7 +507,7 @@ public class PilltrackMigrationService {
             }
             String internal = code;
             if (internal != null && !seenCodes.add(internal.toUpperCase(Locale.ROOT))) {
-                run.anomaly("Code « " + internal + " » en double dans le catalogue PillTrack : non repris sur « " + name + " »");
+                run.anomaly("Code « " + internal + " » en double dans le catalogue " + run.src + " : non repris sur « " + name + " »");
                 internal = null;
             }
             UUID ownerOfCode = internal == null ? null : byCode.get(internal.toUpperCase(Locale.ROOT));
@@ -563,6 +585,15 @@ public class PilltrackMigrationService {
         em.flush();
     }
 
+    /**
+     * Référence d'origine d'un article (products.legacy_ref : 60 caractères). Un libellé trop long (archive sans code
+     * article, comme Meditect) est remplacé par son empreinte, stable d'un export à l'autre.
+     */
+    static String productLegacyRef(String code, String pkey) {
+        String ref = REF + (code != null ? "code:" + code : pkey);
+        return ref.length() <= 60 ? ref : REF + "h:" + hash(Map.of("article", ref));
+    }
+
     private static DrugSchedule schedule(String liste) {
         String k = key(liste);
         return switch (k) {
@@ -603,12 +634,12 @@ public class PilltrackMigrationService {
      * Lot PillTrack : son numéro s'il existe, sinon « PT-date de réception » ; deux réceptions de même péremption à des coûts
      * différents restent deux lots (sinon le dernier coût s'appliquerait à toutes les boîtes).
      */
-    private static String lotName(Map<String, String> r) {
+    private static String lotName(Map<String, String> r, String tag) {
         if (r.get("Lot") != null) {
             return cut(r.get("Lot"), 60);
         }
         LocalDate received = date(r.get("Reçu le"));
-        return received == null ? null : "PT-" + received.format(java.time.format.DateTimeFormatter.ofPattern("ddMMyyyy"));
+        return received == null ? null : tag + "-" + received.format(java.time.format.DateTimeFormatter.ofPattern("ddMMyyyy"));
     }
 
     private void stockLots(Run run) {
@@ -633,7 +664,7 @@ public class PilltrackMigrationService {
             if (expiry != null && expiry.isBefore(LocalDate.now(run.zone))) {
                 run.grouped("Lot repris déjà périmé (à sortir du stock)");
             }
-            String lot = lotName(r);
+            String lot = lotName(r, run.tag);
             target.computeIfAbsent(p.getId(), k -> new LinkedHashMap<>()).merge(lot + "|" + expiry,
                     new LotTarget(lot, expiry, boxes, units, cost), LotTarget::plus);
             if (withStock.contains(p.getId())) {
@@ -644,7 +675,7 @@ public class PilltrackMigrationService {
             }
             if (boxes + units > 0) {
                 Batch b = stock.receiveInternal(p, lot, expiry, boxes, units, cost > 0 ? cost : null, null,
-                        MovementType.OPENING, "Reprise PillTrack", "MIGRATION", SOURCE);
+                        MovementType.OPENING, "Reprise " + run.src, "MIGRATION", SOURCE);
                 LocalDate received = date(r.get("Reçu le"));
                 if (received != null) {
                     b.setReceivedAt(received.atStartOfDay(run.zone).toInstant());
@@ -681,7 +712,7 @@ public class PilltrackMigrationService {
                 int du = (int) tu - ((Number) b.get("loose_units")).intValue();
                 if (db != 0 || du != 0) {
                     jdbc.update("update batches set sealed_boxes = ?, loose_units = ?, updated_at = now() where id = ?", tb, tu, b.get("id"));
-                    movement(run, productId, (UUID) b.get("id"), db, du, "Alignement sur l'export PillTrack (bascule)");
+                    movement(run, productId, (UUID) b.get("id"), db, du, "Alignement sur l'export " + run.src + " (bascule)");
                     run.count("lotsAlignes", 1);
                 }
             }
@@ -690,7 +721,7 @@ public class PilltrackMigrationService {
                 if (!done.contains(e.getKey()) && w.boxes() + w.units() > 0) {
                     Product p = products.findById(productId).orElseThrow();
                     stock.receiveInternal(p, w.lot(), w.expiry(), (int) w.boxes(), (int) w.units(), w.cost() > 0 ? w.cost() : null, null,
-                            MovementType.INVENTORY, "Alignement sur l'export PillTrack (bascule)", "MIGRATION", SOURCE);
+                            MovementType.INVENTORY, "Alignement sur l'export " + run.src + " (bascule)", "MIGRATION", SOURCE);
                     run.count("lotsAjoutesALaBascule", 1);
                 }
             }
@@ -725,7 +756,7 @@ public class PilltrackMigrationService {
             }
             UUID id;
             if (found.isEmpty()) {
-                String notes = join("Repris de PillTrack", c.get("Note"),
+                String notes = join("Repris de " + run.src, c.get("Note"),
                         c.get("Organisme") == null ? null : "Organisme : " + c.get("Organisme") + Optional.ofNullable(c.get("N° d’adhérent"))
                                 .map(x -> " (n° " + x + ")").orElse(""),
                         yes(c.get("Membre du personnel")) ? "Membre du personnel" : null);
@@ -751,12 +782,12 @@ public class PilltrackMigrationService {
             long credit = money(c.get("Avoir (gardé pour lui)"));
             if (owes > 0) {
                 accounts.movement(AccountType.CUSTOMER, id, AccountMovementType.CHARGE, owes, null, BALANCE_REF, null, null,
-                        "Dette reprise de PillTrack");
+                        "Dette reprise de " + run.src);
                 run.count("dettesClients", owes);
             }
             if (credit > 0) {
                 accounts.movement(AccountType.CUSTOMER, id, AccountMovementType.CREDIT, credit, null, BALANCE_REF, null, null,
-                        "Avoir repris de PillTrack");
+                        "Avoir repris de " + run.src);
                 run.count("avoirsClients", credit);
             }
         }
@@ -789,7 +820,7 @@ public class PilltrackMigrationService {
             String ref = r.get("Référence");
             if (ref == null) {
                 ref = "SANS-REF-" + Optional.ofNullable(r.get("Émise le")).orElse("").replace("/", "") + "-" + money(r.get("Montant"));
-                run.grouped("Facture fournisseur sans référence dans PillTrack : reprise avec la référence « SANS-REF-date-montant »");
+                run.grouped("Facture fournisseur sans référence dans " + run.src + " : reprise avec la référence « SANS-REF-date-montant »");
             }
             // clé stable : fournisseur + référence + date + montant (PillTrack accepte deux factures de même référence)
             String legacy = cut(REF + "facture:" + key(r.get("Fournisseur")) + "|" + ref + "|" + r.get("Émise le") + "|"
@@ -817,9 +848,9 @@ public class PilltrackMigrationService {
                     insert into supplier_invoices (id, tenant_id, number, supplier_id, supplier_invoice_number, invoice_date, due_date,
                                                    total_ht, total_vat, total_ttc, paid_amount, status, notes, created_at, created_by, legacy_ref)
                     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), ?, ?)
-                    """, UUID.randomUUID(), run.tenantId, cut("PT-" + ref, 30), supplier, cut(ref, 60), Date.valueOf(issued),
+                    """, UUID.randomUUID(), run.tenantId, cut(run.tag + "-" + ref, 30), supplier, cut(ref, 60), Date.valueOf(issued),
                     Optional.ofNullable(date(r.get("Échéance"))).map(Date::valueOf).orElse(null), total - vat, vat, total, paid,
-                    paid >= total ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID", cut(join("Reprise PillTrack", r.get("Note")), 1000),
+                    paid >= total ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID", cut(join("Reprise " + run.src, r.get("Note")), 1000),
                     run.actor, legacy);
             run.count("facturesFournisseurs", 1);
             run.count("resteAPayerFournisseurs", total - paid);
@@ -937,12 +968,12 @@ public class PilltrackMigrationService {
                                        total, payer_amount, patient_amount, paid_amount, cost_total, notes, void_reason, voided_by, voided_at,
                                        completed_at, created_at, created_by, legacy_ref)
                     values (?, ?, ?, 'SALE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, saleId, run.tenantId, cut("PT-" + number, 30), voided ? "VOIDED" : "COMPLETED", cut(d.get("Encaissée par"), 160),
+                    """, saleId, run.tenantId, cut(run.tag + "-" + number, 30), voided ? "VOIDED" : "COMPLETED", cut(d.get("Encaissée par"), 160),
                     d.get("Client") == null ? null : customerByName.get(key(d.get("Client"))), cut(d.get("Client"), 160), total + discount,
                     discount, total, payer, total - payer, Math.max(0, total - credit), cost,
-                    cut(join("Reprise PillTrack", reason == null ? null : "Motif de remise : " + reason,
+                    cut(join("Reprise " + run.src, reason == null ? null : "Motif de remise : " + reason,
                             d.get("Organisme") == null ? null : "Organisme : " + d.get("Organisme")), 1000),
-                    voided ? cut(vm.matches() ? vm.group(2) : d.get("Annulée"), 300) : null, voided ? "PillTrack" : null,
+                    voided ? cut(vm.matches() ? vm.group(2) : d.get("Annulée"), 300) : null, voided ? run.src : null,
                     voided && vm.matches() ? Timestamp.from(PilltrackArchive.instant(vm.group(1), run.zone)) : null,
                     Timestamp.from(at), Timestamp.from(at), cut(d.get("Préparée par"), 160), cut(REF + number, 80));
             run.saleByNumber.put(number, saleId);
@@ -1006,7 +1037,7 @@ public class PilltrackMigrationService {
                                               created_at, legacy_ref, refund_split)
                     values (?, ?, ?, ?, ?, ?, ?, ?, '[]'::jsonb, ?, ?, ?, '[]'::jsonb)
                     on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
-                    """, UUID.randomUUID(), run.tenantId, cut("PT-" + number, 30), saleId, cut(Optional.ofNullable(a.get("Motif")).orElse("Retour"), 300),
+                    """, UUID.randomUUID(), run.tenantId, cut(run.tag + "-" + number, 30), saleId, cut(Optional.ofNullable(a.get("Motif")).orElse("Retour"), 300),
                     Math.max(0, money(a.get("Total TTC"))), Optional.ofNullable(method(run, a.get("Remboursé par"))).orElse("CASH"), cost > 0,
                     cut(a.get("Par"), 160), Timestamp.from(Optional.ofNullable(PilltrackArchive.instant(a.get("Date"), run.zone)).orElse(Instant.now())),
                     cut(REF + number, 80));
@@ -1058,7 +1089,7 @@ public class PilltrackMigrationService {
             Optional.ofNullable(c.get("Reporté attendu à l’ouverture")).ifPresent(v -> summary.put("openingCarry", money(v)));
             Optional.ofNullable(c.get("Écart à l’ouverture")).ifPresent(v -> summary.put("openingGap", money(v)));
             if (closed == null) {
-                run.anomaly("Session " + number + " encore ouverte dans PillTrack : reprise comme clôturée");
+                run.anomaly("Session " + number + " encore ouverte dans " + run.src + " : reprise comme clôturée");
             }
             String reviewer = c.get("Revue par");
             int n = jdbc.update("""
@@ -1067,11 +1098,11 @@ public class PilltrackMigrationService {
                                                notes, summary, created_at, created_by, legacy_ref)
                     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, cast(? as jsonb), ?, ?, ?)
                     on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
-                    """, UUID.randomUUID(), run.tenantId, cut("PT-" + number, 30), cashierId, cut(cashier, 160),
+                    """, UUID.randomUUID(), run.tenantId, cut(run.tag + "-" + number, 30), cashierId, cut(cashier, 160),
                     reviewer == null ? "CLOSED" : "VALIDATED", Timestamp.from(opened), Timestamp.from(closed == null ? opened : closed),
                     reviewer == null ? null : Timestamp.from(closed == null ? opened : closed), cut(reviewer, 160),
                     money(c.get("Fond de caisse")), expected, counted, counted - expected, cut(c.get("Note"), 500),
-                    cut(join("Reprise PillTrack", c.get("Commentaire")), 1000), json(summary), Timestamp.from(opened), run.actor,
+                    cut(join("Reprise " + run.src, c.get("Commentaire")), 1000), json(summary), Timestamp.from(opened), run.actor,
                     cut(REF + number, 80));
             run.count(n > 0 ? "sessionsDeCaisse" : "sessionsDejaReprises", 1);
         }
@@ -1098,7 +1129,7 @@ public class PilltrackMigrationService {
                                           reference, status, cancel_reason, created_at, created_by, legacy_ref)
                     values (?, ?, ?, ?, ?, ?, ?, ?, 'CASH', 'OTHER', ?, ?, ?, now(), ?, ?)
                     on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
-                    """, UUID.randomUUID(), run.tenantId, cut("PT-DP-" + hash(e).substring(0, 12), 30),
+                    """, UUID.randomUUID(), run.tenantId, cut(run.tag + "-DP-" + hash(e).substring(0, 12), 30),
                     Date.valueOf(Optional.ofNullable(date(e.get("Date"))).orElse(LocalDate.now(run.zone))), cat,
                     cut(Optional.ofNullable(e.get("Libellé")).orElse(category), 300), amount, Math.max(0, money(e.get("dont TVA"))),
                     cut(e.get("Référence"), 60), cancelled ? "CANCELLED" : "RECORDED", cut(e.get("Annulée (motif)"), 300), run.actor, legacy);
@@ -1258,9 +1289,9 @@ public class PilltrackMigrationService {
                     insert into purchase_orders (id, tenant_id, number, supplier_id, status, origin, expected_at, total_ht, total_vat,
                                                  total_ttc, notes, sent_at, sent_by, created_at, created_by, updated_at, legacy_ref)
                     values (?, ?, ?, ?, ?, 'MANUAL', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, orderId, run.tenantId, cut("PT-" + number, 30), supplier, status,
+                    """, orderId, run.tenantId, cut(run.tag + "-" + number, 30), supplier, status,
                     Optional.ofNullable(date(c.get("Attendue le"))).map(Date::valueOf).orElse(null), total, total,
-                    cut(join("Reprise PillTrack", c.get("Notes"), c.get("Annulation") == null ? null : "Annulation : " + c.get("Annulation")), 1000),
+                    cut(join("Reprise " + run.src, c.get("Notes"), c.get("Annulation") == null ? null : "Annulation : " + c.get("Annulation")), 1000),
                     "DRAFT".equals(status) ? null : Timestamp.from(created), "DRAFT".equals(status) ? null : run.actor,
                     Timestamp.from(created), run.actor, Timestamp.from(created), legacy);
             run.count("commandesFournisseurs", 1);
@@ -1290,9 +1321,9 @@ public class PilltrackMigrationService {
                                             total_ttc, validated_at, validated_by, notes, created_at, created_by, updated_at, legacy_ref)
                     values (?, ?, ?, ?, ?, ?, 'VALIDATED', 'MANUAL', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                     on conflict (tenant_id, legacy_ref) where legacy_ref is not null do nothing
-                    """, deliveryId, run.tenantId, cut("PT-BL-" + number, 30), supplier, orderId, Date.valueOf(on), delivered, delivered,
+                    """, deliveryId, run.tenantId, cut(run.tag + "-BL-" + number, 30), supplier, orderId, Date.valueOf(on), delivered, delivered,
                     Timestamp.from(on.atStartOfDay(run.zone).toInstant()), run.actor,
-                    "Reprise PillTrack : historique de la réception (le stock vient de l'état du stock, aucun mouvement)",
+                    "Reprise " + run.src + " : historique de la réception (le stock vient de l'état du stock, aucun mouvement)",
                     Timestamp.from(created), run.actor, Timestamp.from(created), cut(REF + "bl:" + number, 80));
             run.count("livraisonsBL", 1);
         }
@@ -1338,7 +1369,7 @@ public class PilltrackMigrationService {
             }
             String k = key(inv.get("Statut"));
             boolean done = k.startsWith("VALIDE");
-            String note = k.startsWith("EN COURS") ? "En cours dans PillTrack, non validé : repris comme annulé (historique)" : null;
+            String note = k.startsWith("EN COURS") ? "En cours dans " + run.src + ", non validé : repris comme annulé (historique)" : null;
             UUID id = UUID.randomUUID();
             jdbc.update("""
                     insert into inventory_campaigns (id, tenant_id, name, location, scope, status, planned_for, started_at, closed_at,
@@ -1348,7 +1379,7 @@ public class PilltrackMigrationService {
                     done ? "CLOSED" : "CANCELLED", Date.valueOf(LocalDate.ofInstant(createdAt, run.zone)),
                     started == null ? null : Timestamp.from(started), closed == null ? null : Timestamp.from(closed),
                     done ? cut(inv.get("Validé par"), 160) : null,
-                    cut(join("Reprise PillTrack", inv.get("Type"), inv.get("Périmètre"), note), 1000), Timestamp.from(createdAt),
+                    cut(join("Reprise " + run.src, inv.get("Type"), inv.get("Périmètre"), note), 1000), Timestamp.from(createdAt),
                     cut(Optional.ofNullable(inv.get("Créé par")).orElse(run.actor), 160), Timestamp.from(closed == null ? createdAt : closed), legacy);
             campaignOf.put(origin, id);
             run.count(done ? "inventairesValides" : "inventairesAnnulesOuNonTermines", 1);
@@ -1433,7 +1464,7 @@ public class PilltrackMigrationService {
                     update sales set rx_required = true, prescription_number = coalesce(prescription_number, ?),
                                      prescriber = coalesce(prescriber, ?), customer_name = coalesce(customer_name, ?)
                     where id = ?
-                    """, cut(Optional.ofNullable(r.get("Référence")).orElse("PillTrack " + regNo), 60), cut(r.get("Prescripteur"), 160),
+                    """, cut(Optional.ofNullable(r.get("Référence")).orElse(run.src + " " + regNo), 60), cut(r.get("Prescripteur"), 160),
                     cut(r.get("Patient"), 160), saleId);
             run.count("ordonnancesRattacheesAuxVentes", 1);
             String legacy = cut(REF + "ordonnancier:" + regNo, 80);
@@ -1449,7 +1480,7 @@ public class PilltrackMigrationService {
                     where l.sale_id = ? and p.drug_schedule in ('A', 'B', 'C') order by l.line_no
                     """, saleId);
             if (listed.isEmpty()) {
-                run.grouped("Ordonnancier PillTrack sur une vente sans article de liste I/II : ordonnance rattachée à la vente, "
+                run.grouped("Ordonnancier " + run.src + " sur une vente sans article de liste I/II : ordonnance rattachée à la vente, "
                         + "pas d'inscription au registre des substances vénéneuses");
                 continue;
             }
@@ -1470,7 +1501,7 @@ public class PilltrackMigrationService {
                         cut(r.get("Adresse"), 300), prescriber.isEmpty() ? null : prescriber.get(0), cut(r.get("Prescripteur"), 160),
                         Optional.ofNullable(date(r.get("Date de l’ordonnance"))).map(Date::valueOf).orElse(null), cut(r.get("Référence"), 60),
                         l.get("product_id"), l.get("name"), l.get("drug_schedule"), l.get("mode"), l.get("quantity"),
-                        cut(Optional.ofNullable((String) l.get("dispensed_by_name")).orElse("PillTrack"), 160), "VOIDED".equals(l.get("status")),
+                        cut(Optional.ofNullable((String) l.get("dispensed_by_name")).orElse(run.src), 160), "VOIDED".equals(l.get("status")),
                         Timestamp.from(at), i++ == 0 ? legacy : cut(legacy + "#" + i, 80));
             }
             run.count("ordonnancier", 1);
@@ -1522,7 +1553,7 @@ public class PilltrackMigrationService {
         if (out.isEmpty()) {
             Map<String, Object> line = new LinkedHashMap<>();
             line.put("productId", null);
-            line.put("name", cut(Optional.ofNullable(products).orElse("Commande PillTrack"), 250));
+            line.put("name", cut(Optional.ofNullable(products).orElse("Commande " + run.src), 250));
             line.put("quantity", 1);
             line.put("unitPrice", estimate);
             out.add(line);
@@ -1548,7 +1579,7 @@ public class PilltrackMigrationService {
             UUID customer;
             if (found.isEmpty()) {
                 customer = accounts.saveCustomer(null, new AccountService.CustomerRequest(cut(client.trim(), 160), null, cut(o.get("Téléphone"), 40),
-                        null, null, null, CustomerKind.INDIVIDUAL, 0L, true, "Repris de PillTrack (commande client)"), true).id();
+                        null, null, null, CustomerKind.INDIVIDUAL, 0L, true, "Repris de " + run.src + " (commande client)"), true).id();
                 em.flush(); // client créé par JPA : écrit avant les insertions SQL qui le référencent
                 jdbc.update("update customers set legacy_ref = ? where id = ?",
                         cut(REF + "patient:" + key(client) + "|" + Optional.ofNullable(o.get("Téléphone")).orElse(""), 80), customer);
@@ -1565,11 +1596,11 @@ public class PilltrackMigrationService {
                     insert into customer_orders (id, tenant_id, number, customer_id, customer_name, phone, lines, total, deposit, status,
                                                  sale_id, notified_at, notes, cancel_reason, created_at, created_by, updated_at, legacy_ref)
                     values (?, ?, ?, ?, ?, ?, cast(? as jsonb), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, UUID.randomUUID(), run.tenantId, cut("PT-" + number, 30), customer, cut(client.trim(), 160), cut(o.get("Téléphone"), 40),
+                    """, UUID.randomUUID(), run.tenantId, cut(run.tag + "-" + number, 30), customer, cut(client.trim(), 160), cut(o.get("Téléphone"), 40),
                     lines, estimate, Math.max(0, money(o.get("Acompte"))), status,
                     o.get("Dispensation") == null ? null : run.saleByNumber.get(o.get("Dispensation")),
-                    notified == null ? null : Timestamp.from(notified), "Reprise PillTrack",
-                    "CANCELLED".equals(status) ? cut(Optional.ofNullable(o.get("Annulation")).orElse("Annulée dans PillTrack"), 300) : null,
+                    notified == null ? null : Timestamp.from(notified), "Reprise " + run.src,
+                    "CANCELLED".equals(status) ? cut(Optional.ofNullable(o.get("Annulation")).orElse("Annulée dans " + run.src), 300) : null,
                     Timestamp.from(at), run.actor, Timestamp.from(at), legacy);
             run.count("commandesClients", 1);
         }
@@ -1606,7 +1637,7 @@ public class PilltrackMigrationService {
                                                    user_name, created_at)
                     values (?, ?, 'CUSTOMER', ?, ?, ?, ?, ?, ?, ?, ?)
                     """, UUID.randomUUID(), run.tenantId, found.get(0), type, Math.abs(amount), method(run, r.get("Moyen")), ref,
-                    cut(join("PillTrack : " + r.get("Mouvement"), r.get("Dispensation, avoir ou commande"), r.get("Note")), 300),
+                    cut(join(run.src + " : " + r.get("Mouvement"), r.get("Dispensation, avoir ou commande"), r.get("Note")), 300),
                     cut(Optional.ofNullable(r.get("Par")).orElse(run.actor), 160), Timestamp.from(at));
             net.merge(found.get(0), amount > 0 ? -Math.abs(amount) : Math.abs(amount), Long::sum);
             run.count("mouvementsComptesClients", 1);
@@ -1617,9 +1648,10 @@ public class PilltrackMigrationService {
             }
             jdbc.update("""
                     insert into account_movements (id, tenant_id, account_type, account_id, type, amount, reference, comment, user_name)
-                    values (?, ?, 'CUSTOMER', ?, ?, ?, ?, 'Neutralise l''historique repris : le solde vient de la fiche PillTrack', ?)
+                    values (?, ?, 'CUSTOMER', ?, ?, ?, ?, ?, ?)
                     """, UUID.randomUUID(), run.tenantId, customer, signed < 0 ? "ADJUSTMENT" : "CREDIT", Math.abs(signed),
-                    cut(REF + "compte:neutralisation:" + UUID.randomUUID(), 100), run.actor);
+                    cut(REF + "compte:neutralisation:" + UUID.randomUUID(), 100),
+                    "Neutralise l'historique repris : le solde vient de la fiche " + run.src, run.actor);
             run.count("neutralisationsComptesClients", 1);
         });
     }
@@ -1739,8 +1771,10 @@ public class PilltrackMigrationService {
             m.put("nom", u.get("Nom"));
             m.put("email", u.get("E-mail"));
             m.put("rolePillTrack", u.get("Rôle"));
-            m.put("profilIgs", key(u.get("Rôle")).contains("PROPRIETAIRE") || key(u.get("Rôle")).contains("OWNER") ? "TITULAIRE"
-                    : key(u.get("Rôle")).contains("PHARMACIEN") ? "ASSISTANT" : "CAISSIER");
+            String role = key(u.get("Rôle"));
+            m.put("profilIgs", role.contains("PROPRIETAIRE") || role.contains("OWNER") || role.contains("TITULAIRE") ? "TITULAIRE"
+                    : role.contains("PHARMACIEN") || role.contains("ASSISTANT") ? "ASSISTANT"
+                    : role.contains("COMPTABLE") ? "COMPTABLE" : "CAISSIER");
             out.add(m);
         }
         return out;

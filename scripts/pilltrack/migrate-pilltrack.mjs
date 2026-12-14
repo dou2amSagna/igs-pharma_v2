@@ -8,6 +8,7 @@
 //   --all-products          reprend aussi les fiches « Jamais reçu » sans aucun mouvement
 //   --mobile-money=WAVE     moyen d'IGS pour « Mobile Money » (WAVE ou ORANGE_MONEY)
 //   --unit-fixes=CODE:N     boîte de N unités vendue à l'unité au prix public PillTrack (ex. PARACE9:100), séparées par des virgules
+//   --source=meditect       archive Meditect convertie au format PillTrack (numéros MD- au lieu de PT-)
 //   --create "Nom"          crée la pharmacie si le code n'existe pas (titulaire « titulaire »)
 //
 // Rejouable sans doublon. Identifiants de la console : CONSOLE_EMAIL, CONSOLE_PASSWORD et, si la double
@@ -71,8 +72,9 @@ if (!tenant) {
 const apply = flag('apply');
 const params = new URLSearchParams({
   apply: String(apply), refreshStock: String(flag('refresh-stock')), allProducts: String(flag('all-products')),
-  mobileMoney: opt('mobile-money', 'WAVE'),
+  mobileMoney: opt('mobile-money', 'WAVE'), source: opt('source', 'pilltrack').toUpperCase(),
 });
+const srcLabel = params.get('source') === 'MEDITECT' ? 'Meditect' : 'PillTrack';
 if (opt('unit-fixes')) params.set('unitFixes', opt('unit-fixes'));
 const form = new FormData();
 form.append('file', new Blob([fs.readFileSync(file)], { type: 'application/zip' }), path.basename(file));
@@ -95,17 +97,17 @@ if (job.status !== 'DONE') {
 }
 const rep = job.report;
 console.log(`\n${rep.applied ? 'REPRISE ENREGISTRÉE' : 'CONTRÔLE À BLANC (rien n\'est enregistré)'} en ${Math.round((Date.now() - started) / 1000)} s`
-  + ` · export PillTrack du ${rep.exportedAt ?? '?'}`);
+  + ` · export ${srcLabel} du ${rep.exportedAt ?? '?'}`);
 console.log('\nRésultat :');
 for (const [k, v] of Object.entries(rep.result)) console.log(`  ${k.padEnd(34)} ${v}`);
-console.log('\nContrôles (export PillTrack → IGS) :');
+console.log(`\nContrôles (export ${srcLabel} → IGS) :`);
 let gaps = 0;
 for (const c of rep.checks) {
   const ok = c.expected === c.imported;
   if (!ok) gaps++;
   console.log(`  ${ok ? 'OK    ' : 'ÉCART '} ${c.label.padEnd(44)} ${String(c.expected).padStart(10)} → ${String(c.imported).padStart(10)}`);
 }
-console.log(`\nComptes à créer dans IGS (${rep.usersToCreate.length}) :`);
+console.log(`\nPersonnel de l’archive (${rep.usersToCreate.length}) : comptes à créer dans IGS s’ils n’existent pas encore`);
 for (const u of rep.usersToCreate) console.log(`  ${u.nom} <${u.email ?? '-'}> : ${u.rolePillTrack} → profil ${u.profilIgs}`);
 console.log(`\nAnomalies : ${rep.anomalyCount}`);
 for (const a of rep.anomalies) console.log('  - ' + a);
