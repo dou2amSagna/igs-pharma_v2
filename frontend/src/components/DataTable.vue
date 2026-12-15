@@ -40,11 +40,11 @@
       <button type="button" class="fClear" @click="resetFilters">Tout effacer</button>
     </div>
     <div class="tScroll" tabindex="0" :aria-label="caption || 'Tableau'" role="region">
-      <table class="dt">
+      <table class="dt" :class="{ compact }">
         <caption v-if="caption" class="srOnly">{{ caption }}</caption>
         <thead>
           <tr>
-            <th v-for="c in columns" :key="c.key" :class="{ num: c.num }" scope="col"
+            <th v-for="c in shownColumns" :key="c.key" :class="{ num: c.num }" :style="c.width ? { width: c.width } : null" scope="col"
                 :aria-sort="sortKey === c.key ? (dir > 0 ? 'ascending' : 'descending') : 'none'">
               <button type="button" class="thSort" :title="'Trier par ' + c.label" @click="toggleSort(c.key)">{{ c.label }}<span v-if="sortKey === c.key" class="sArr" aria-hidden="true">{{ dir > 0 ? '▲' : '▼' }}</span></button>
             </th>
@@ -53,12 +53,13 @@
         </thead>
         <tbody>
           <tr v-if="!pageRows.length">
-            <td :colspan="columns.length + ($slots.actions ? 1 : 0)">
+            <td :colspan="shownColumns.length + ($slots.actions ? 1 : 0)">
               <div class="empty"><div class="eIc"><AppIcon :name="emptyIcon" :size="34" /></div>{{ emptyText }}</div>
             </td>
           </tr>
           <tr v-for="(r, i) in pageRows" :key="rowKey ? r[rowKey] : i">
-            <td v-for="c in columns" :key="c.key" :class="{ num: c.num }">
+            <td v-for="c in shownColumns" :key="c.key" :class="{ num: c.num, wrap: c.wrap, clip: c.clip }"
+                :style="c.clip ? { maxWidth: c.clip } : null" :title="c.clip ? tipOf(c, r) : undefined">
               <slot :name="'cell-' + c.key" :row="r" :value="r[c.key]">{{ c.format ? c.format(r[c.key], r) : display(r[c.key]) }}</slot>
             </td>
             <td v-if="$slots.actions"><div class="rowBtns"><slot name="actions" :row="r" /></div></td>
@@ -67,9 +68,16 @@
       </table>
     </div>
     <nav class="pager" aria-label="Pagination du tableau">
-      <span aria-live="polite">Page {{ page }} sur {{ pages }}</span>
+      <label class="perSel">Afficher
+        <select v-model.number="perPage" aria-label="Lignes par page"><option v-for="n in PER_OPTIONS" :key="n" :value="n">{{ n }}</option></select>
+        par page</label>
+      <span class="spacer"></span>
+      <span aria-live="polite">{{ rangeText }}</span>
+      <button type="button" :disabled="page <= 1" aria-label="Première page" title="Première page" @click="page = 1">«</button>
       <button type="button" :disabled="page <= 1" aria-label="Page précédente" @click="page--">Préc.</button>
+      <span class="pNo">Page {{ page }} / {{ pages }}</span>
       <button type="button" :disabled="page >= pages" aria-label="Page suivante" @click="page++">Suiv.</button>
+      <button type="button" :disabled="page >= pages" aria-label="Dernière page" title="Dernière page" @click="page = pages">»</button>
     </nav>
   </div>
 </template>
@@ -83,7 +91,9 @@ import { printList } from '../utils/print.js';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 
-// columns : [{ key, label, num?, format?(valeur, ligne) }] ; cellules personnalisables via le slot #cell-<clé>
+// columns : [{ key, label, num?, format?(valeur, ligne), hidden?, wrap?, clip?, width? }] ; cellules personnalisables via
+// le slot #cell-<clé>. hidden : colonne non affichée mais cherchable et exportée ; wrap : texte sur plusieurs lignes ;
+// clip : largeur maximale (ex. '220px'), texte coupé avec infobulle ; width : largeur de la colonne.
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   columns: { type: Array, required: true },
@@ -100,8 +110,22 @@ const props = defineProps({
   rowKey: { type: String, default: '' },
   caption: { type: String, default: '' },
   // panneau de filtres multicritères (colonne : filter: false pour l'exclure, 'num' | 'date' | 'list' | 'text' pour forcer)
-  filters: { type: Boolean, default: true }
+  filters: { type: Boolean, default: true },
+  // lignes resserrées (moins de marge, police plus petite) pour les tableaux larges
+  compact: { type: Boolean, default: false },
+  // clé de mémorisation du nombre de lignes par page (sinon exportName ou caption)
+  storageKey: { type: String, default: '' }
 });
+
+const shownColumns = computed(() => props.columns.filter((c) => !c.hidden));
+const tipOf = (c, r) => { const v = shown(c, r); return v === null || v === undefined || typeof v === 'object' ? undefined : String(v); };
+
+/* ---------- lignes par page : 10, 20, 50 ou 100, mémorisé par tableau sur ce poste ---------- */
+const PER_OPTIONS = [10, 20, 50, 100];
+const perKey = 'igs.dt.per.' + (props.storageKey || props.exportName || props.caption || 'table');
+const perDefault = () => (PER_OPTIONS.includes(props.per) ? props.per : props.per <= 15 ? 10 : props.per <= 30 ? 20 : props.per <= 70 ? 50 : 100);
+const perPage = ref((() => { try { const v = Number(localStorage.getItem(perKey)); return PER_OPTIONS.includes(v) ? v : perDefault(); } catch (e) { return perDefault(); } })());
+watch(perPage, (v) => { try { localStorage.setItem(perKey, String(v)); } catch (e) { /* stockage indisponible */ } page.value = 1; });
 
 /* ---------- filtres multicritères ---------- */
 const uid = 'dtf' + Math.random().toString(36).slice(2, 8) + '-';
@@ -251,8 +275,14 @@ const filtered = computed(() => {
   if (!words.length) return base;
   return base.filter((r) => matchesAll(hayOf(r), words));
 });
-const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / props.per)));
-const pageRows = computed(() => filtered.value.slice((page.value - 1) * props.per, page.value * props.per));
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / perPage.value)));
+const pageRows = computed(() => filtered.value.slice((page.value - 1) * perPage.value, page.value * perPage.value));
+const rangeText = computed(() => {
+  const n = filtered.value.length;
+  if (!n) return '0 ligne';
+  const a = (page.value - 1) * perPage.value + 1;
+  return a + '–' + Math.min(n, page.value * perPage.value) + ' sur ' + n;
+});
 
 function toggleSort(k) {
   if (sortKey.value === k) dir.value = -dir.value;
@@ -309,5 +339,9 @@ function exportCsvFile() {
 .fChip { display: inline-flex; align-items: center; gap: 4px; background: var(--softer); border: 1px solid var(--line2); color: var(--ink); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; font-weight: 600; }
 .fChip button { border: none; background: none; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 4px; border-radius: 50%; }
 .fChip button:hover { color: var(--danger); }
+.perSel { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.perSel select { width: auto; padding: 3px 6px; font-size: 12.5px; border-radius: 8px; }
+.pager .spacer { flex: 1; }
+.pNo { color: var(--ink); font-weight: 600; }
 .fClear { border: none; background: none; color: var(--brand); font: inherit; font-size: 12px; font-weight: 700; text-decoration: underline; cursor: pointer; }
 </style>

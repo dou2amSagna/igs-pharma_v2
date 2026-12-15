@@ -1,5 +1,12 @@
 <template>
   <AppModal title="Ouvrir ma caisse" icon="clock" @close="$emit('close')">
+    <div class="field"><label>Équipe</label>
+      <div class="teams">
+        <button v-for="t in TEAMS" :key="t.code" type="button" class="teamBtn" :class="{ on: team === t.code }" @click="team = t.code">
+          <AppIcon :name="t.icon" :size="15" />{{ t.label }}<small>{{ t.hours }}</small>
+        </button>
+      </div>
+    </div>
     <p class="fHint" style="margin-top:0">Comptez le fond de caisse billet par billet, pièce par pièce.<template v-if="drawer"> Il est resté <b>{{ m(drawer.amount) }}</b> dans votre tiroir à la dernière clôture : le fond compté y sera comparé.</template></p>
     <DenomGrid v-model="d" :m="m" />
     <div class="tRow grand" style="margin-top:10px"><span class="tl">Fond compté</span><span>{{ m(total) }}</span></div>
@@ -29,6 +36,14 @@ const ui = useUi();
 const m = (v) => money(v, session.settings);
 const d = ref({});
 const notes = ref('');
+// équipe de la caisse (matin, soir, garde) : proposée selon l'heure, modifiable ; les ventes de la session la portent
+const TEAMS = [
+  { code: 'MATIN', label: 'Matin', hours: '8 h – 15 h', icon: 'sun' },
+  { code: 'SOIR', label: 'Soir', hours: '15 h – 22 h', icon: 'clock' },
+  { code: 'GARDE', label: 'Garde', hours: 'nuit, dimanche, férié', icon: 'moon' }
+];
+const h = new Date().getHours();
+const team = ref(h >= 6 && h < 14 ? 'MATIN' : h >= 14 && h < 22 ? 'SOIR' : 'GARDE');
 const drawer = ref(null);
 const busy = ref(false);
 const total = computed(() => denomTotal(d.value));
@@ -42,9 +57,9 @@ onMounted(async () => {
 });
 
 async function doOpen() {
-  if (!(await ui.confirm('Ouvrir la caisse', `Fond de caisse compté : <b>${m(total.value)}</b><br><i>${cashWords(total.value)}</i>. Confirmer ?`, 'Ouvrir'))) return;
+  if (!(await ui.confirm('Ouvrir la caisse', `Équipe : <b>${TEAMS.find((t) => t.code === team.value).label}</b><br>Fond de caisse compté : <b>${m(total.value)}</b><br><i>${cashWords(total.value)}</i>. Confirmer ?`, 'Ouvrir'))) return;
   busy.value = true;
-  const r = await ui.run('Ouverture...', () => api.post('/shifts/open', { denominations: d.value, notes: notes.value }));
+  const r = await ui.run('Ouverture...', () => api.post('/shifts/open', { team: team.value, denominations: d.value, notes: notes.value }));
   busy.value = false;
   if (!r) return;
   pos.openShift = r.shift;
@@ -55,4 +70,8 @@ async function doOpen() {
 
 <style scoped>
 .words { margin: 2px 0 6px; font-style: italic; text-align: right; }
+.teams { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.teamBtn { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font-weight: 600; cursor: pointer; }
+.teamBtn small { font-weight: 400; color: var(--muted); font-size: 11px; }
+.teamBtn.on { border-color: var(--brand); background: var(--soft); color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
 </style>

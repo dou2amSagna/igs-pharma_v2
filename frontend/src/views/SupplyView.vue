@@ -93,7 +93,7 @@
           <div class="sumChip">Montant<b>{{ m(pv.lines.filter((l) => !l.skip).reduce((a, l) => a + num(l.qty) * num(l.price), 0)) }}</b></div>
           <div v-if="pv.aiUsed" class="sumChip">Lecture<b>IA</b></div></div>
         <div v-if="pv.columns.length" class="fGrid" style="margin-top:10px">
-          <div v-for="k in ['code', 'name', 'qty', 'price', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
+          <div v-for="k in ['code', 'barcode', 'name', 'qty', 'price', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
           <div class="field" style="align-self:end"><button class="btn secondary sm" @click="preview">Relire avec ces colonnes</button></div>
         </div>
         <div v-if="imp.mode === 'reception'" class="fGrid" style="margin-top:10px">
@@ -108,7 +108,7 @@
         <thead><tr><th></th><th>Lu dans le fichier</th><th>Produit du catalogue</th><th class="num">Qté</th><th class="num">Prix unitaire</th><th>Lot</th><th>Péremption</th></tr></thead>
         <tbody><tr v-for="(l, i) in pv.lines" :key="i" :style="{ opacity: l.skip ? .4 : 1 }">
           <td><input type="checkbox" :checked="!l.skip" style="width:auto" @change="l.skip = !$event.target.checked"></td>
-          <td><b>{{ l.name }}</b><small style="display:block;color:var(--muted)">{{ l.code }}</small></td>
+          <td><b>{{ l.name }}</b><small style="display:block;color:var(--muted)">{{ [l.code, l.barcode && 'EAN ' + l.barcode].filter(Boolean).join(' · ') }}</small></td>
           <td style="min-width:220px"><select v-model="l.productId" :class="{ warnSel: !l.productId }" @change="onPick(l)">
             <option value="">— non reconnu —</option>
             <option v-for="s in l.suggestions" :key="s.productId" :value="s.productId">{{ s.name }} ({{ Math.round(s.score * 100) }} %)</option>
@@ -191,6 +191,14 @@
       <div class="sumChip">Montant<b>{{ m(ord.items.reduce((a, i) => a + i.Qty * i.UnitCost, 0)) }}</b></div><div class="sumChip">Créé<b style="font-size:13px">{{ fmtDate(ord.order.CreatedAt) }}</b></div>
     </div>
     <p v-if="ord.order.AiSummary" class="fHint" style="white-space:pre-wrap">IA : {{ ord.order.AiSummary }}</p>
+    <!-- commande sur l'extranet du grossiste : exporter le BC dans le format qu'il accepte, puis le déposer sur son site -->
+    <div v-if="ord.supplier && ord.order.Status !== 'Annulée'" class="extBox">
+      <AppIcon name="network" :size="16" />
+      <span><b>Commande en ligne chez {{ ord.supplier.SupplierName }}</b> : exportez le BC ({{ ({ CSV: 'CSV', PDF: 'PDF', BOTH: 'CSV ou PDF' })[ord.supplier.OrderFormat] || 'CSV' }}),
+        ouvrez l'extranet et déposez le fichier<template v-if="ord.order.Status === 'Brouillon'">, puis « Marquer envoyée »</template>. À la livraison, téléchargez le BL sur l'extranet et importez-le dans Achats.</span>
+      <a v-if="extUrl" class="btn ghost sm" :href="extUrl" target="_blank" rel="noopener noreferrer"><AppIcon name="network" :size="13" />Ouvrir l'extranet</a>
+      <span v-else class="fHint">Lien extranet à renseigner dans Fournisseurs.</span>
+    </div>
     <div class="tScroll"><table class="dt">
       <thead><tr><th>Produit</th><th class="num">Commandé</th><th class="num">Reçu</th><th class="num">Coût</th><th class="num">Montant</th><th v-if="receiving" class="num">Livré</th><th v-if="receiving">Lot</th><th v-if="receiving">Péremption</th><th v-if="receiving" class="num">Prix facturé</th></tr></thead>
       <tbody><tr v-for="it in ord.items" :key="it.ItemID">
@@ -201,6 +209,8 @@
       </tr></tbody></table></div>
     <div v-if="receiving" class="fGrid" style="margin-top:10px"><div class="field"><label>N° de facture / BL</label><input v-model="recv.invoiceNo" type="text"></div><StoreModeSelect v-model="recv.storeMode" /><div class="field"><label>Date</label><input v-model="recv.date" type="date"></div></div>
     <template #footer>
+      <button v-if="canExport('CSV')" class="btn secondary" title="BC au format CSV attendu par l'extranet du fournisseur (codes articles du fournisseur)" @click="exportBc('csv')"><AppIcon name="download" :size="15" />Exporter CSV</button>
+      <button v-if="canExport('PDF')" class="btn secondary" title="BC en PDF à déposer sur l'extranet ou à envoyer" @click="exportBc('pdf')"><AppIcon name="download" :size="15" />Exporter PDF</button>
       <button class="btn ghost" @click="printOrder"><AppIcon name="print" :size="15" />Imprimer</button>
       <button class="btn secondary wabtn" @click="sendWhatsApp"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
       <button v-if="ord.order.Status === 'Brouillon'" class="btn secondary" @click="saveDraft">Enregistrer</button>
@@ -224,7 +234,7 @@ import DataTable from '../components/DataTable.vue';
 import ProductModal from '../components/ProductModal.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
-import { api } from '../api.js';
+import { api, download } from '../api.js';
 import { money, num, fmtNum, fmtDate, todayStr } from '../utils/format.js';
 import { exportObjects, readFirstSheet } from '../utils/excel.js';
 import { printHtml } from '../utils/print.js';
@@ -233,7 +243,7 @@ import { whatsappLink } from '../utils/support.js';
 const TABS = { prep: 'Préparer une commande', orders: 'Bons de commande', import: 'Importer (CSV, Excel, PDF)', ai: 'Réglages IA' };
 const PRIO = { Rupture: 'warn', Urgent: 'warn', 'Sous le seuil': '', 'À prévoir': 'ok' };
 const ORD_CLS = { Brouillon: '', Envoyée: 'warn', 'Reçue partiellement': 'warn', Reçue: 'ok', Annulée: '' };
-const COLS = { code: 'code / CIP', name: 'désignation', qty: 'quantité', price: 'prix unitaire', lot: 'lot', expiry: 'péremption' };
+const COLS = { code: 'code article fournisseur (CIP)', barcode: 'code-barres (EAN)', name: 'désignation', qty: 'quantité', price: 'prix unitaire', lot: 'lot', expiry: 'péremption' };
 const session = useSession();
 const ui = useUi();
 const m = (v) => money(v, session.settings);
@@ -327,6 +337,38 @@ function orderText() {
   const o = ord.value;
   return [`Bon de commande ${o.order.OrderID} — ${session.settings.BusinessName}`, `Date : ${fmtDate(o.order.CreatedAt)}`, '', ...o.items.map((i) => `• ${i.ProductName}${i.ProductCode ? ' (' + i.ProductCode + ')' : ''} : ${i.Qty}`), '', `${o.items.length} ligne(s). Merci de confirmer la disponibilité et le délai.`].join('\n');
 }
+// lien extranet du fournisseur (http/https seulement)
+const extUrl = computed(() => {
+  const u = String((ord.value && ord.value.supplier && ord.value.supplier.ExtranetURL) || '').trim();
+  if (!u) return '';
+  const v = /^https?:\/\//i.test(u) ? u : 'https://' + u;
+  return /^https?:\/\/[^\s]+$/i.test(v) ? v : '';
+});
+const canExport = (kind) => {
+  if (!ord.value || ord.value.order.Status === 'Annulée') return false;
+  const f = (ord.value.supplier && ord.value.supplier.OrderFormat) || 'BOTH';
+  return f === 'BOTH' || f === kind;
+};
+async function exportBc(kind) {
+  const o = ord.value;
+  if (o.order.Status === 'Brouillon') await saveDraft();
+  const id = o.order.OrderUUID;
+  const code = (o.supplier && (o.supplier.SupplierCode || o.supplier.SupplierName)) || 'fournisseur';
+  const base = (o.order.OrderID + '-' + code).replace(/[^\w.-]+/g, '_');
+  if (kind === 'pdf') {
+    await ui.run('Export PDF...', () => download('/purchasing/orders/' + id + '/pdf', base + '.pdf'));
+    return;
+  }
+  const c = await ui.run('Contrôle des codes...', () => api.get('/supply/orders/' + encodeURIComponent(o.order.OrderID) + '/export-check'));
+  if (!c) return;
+  if (!c.ok) { ui.toast(c.message + (canExport('PDF') ? ' Exportez le BC en PDF.' : ''), true); return; }
+  if (c.unmapped.length) {
+    const list = c.unmapped.slice(0, 8).map((x) => '• ' + x).join('<br>') + (c.unmapped.length > 8 ? '<br>…' : '');
+    if (!(await ui.confirm('Articles sans code fournisseur', `${c.unmapped.length} article(s) n'ont pas de code ${c.codeType || ''} chez ${o.supplier ? o.supplier.SupplierName : 'ce fournisseur'} : ils ne seront pas dans le fichier (à commander à part ou à compléter dans la fiche produit).<br><br>${list}<br><br>Exporter les ${c.mapped} autres ?`, 'Exporter'))) return;
+  }
+  const ok = await ui.run('Export CSV...', async () => { await download('/purchasing/orders/' + id + '/export.csv?allowPartial=true', base + '.csv'); return true; });
+  if (ok) { ui.toast('BC exporté : déposez le fichier sur l\'extranet du fournisseur.'); openOrder(o.order.OrderID); loadOrders(); }
+}
 function sendWhatsApp() { const s = ord.value.supplier || {}; window.open(whatsappLink(s.WhatsApp || s.Mobile || '', orderText()), '_blank', 'noopener'); }
 function printOrder() {
   const o = ord.value, s = session.settings, esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -409,7 +451,7 @@ async function createAll() {
   const noName = todo.find((l) => !String(l.newName || '').trim());
   if (noName) { ui.toast('Indiquez la désignation de la fiche pour la ligne « ' + noName.name + ' ».', true); return; }
   const r = await ui.run('Création des fiches...', () => api.post('/supply/import/products', { supplierId: imp.supplierId || null,
-    lines: todo.map((l) => ({ code: l.code, name: String(l.newName).trim(), purchasePrice: num(l.price), salePrice: num(saleOf(l)), refId: l.refId || null })) }));
+    lines: todo.map((l) => ({ code: l.code, barcode: l.barcode || null, name: String(l.newName).trim(), purchasePrice: num(l.price), salePrice: num(saleOf(l)), refId: l.refId || null })) }));
   if (!r) return;
   r.products.forEach((p, i) => linkLine(todo[i], p.productId, p.name, p.created));
   const made = new Set(r.products.filter((p) => p.created).map((p) => p.productId)).size;
@@ -474,7 +516,9 @@ onMounted(() => { loadSuppliers(); loadAi(); const k = props.hub || route.query.
 .aiHead small { display: block; color: var(--muted); margin-top: 3px; line-height: 1.45; }
 .aiIc { width: 40px; height: 40px; border-radius: 12px; background: linear-gradient(135deg, #8EBD9D, #FAD564); color: #14262E; display: flex; align-items: center; justify-content: center; flex: none; }
 .aiCard { border-color: var(--brand); }
-.aiBtn :deep(.ic), .wabtn :deep(.ic) { color: #25D366; }
+.aiBtn :deep(.ic), .extBox { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--softer); font-size: 12.5px; }
+.extBox > span { flex: 1; min-width: 260px; }
+.wabtn :deep(.ic) { color: #25D366; }
 .drop { border: 2px dashed var(--line2); border-radius: 14px; padding: 26px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
 .drop:hover, .drop.over { border-color: var(--brand); background: var(--softer); }
 .drop small { color: var(--muted); max-width: 560px; }

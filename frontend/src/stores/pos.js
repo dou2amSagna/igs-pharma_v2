@@ -54,7 +54,8 @@ export const usePos = defineStore('pos', {
   actions: {
     async load(force = false) {
       if (this.loaded && !force) return;
-      const r = await api.get('/pos/bootstrap');
+      // rechargement demandé : catalogue relu sur le serveur (sinon la copie de moins de 30 s suffit)
+      const r = await api.get('/pos/bootstrap', force ? { fresh: 1 } : undefined);
       const session = useSession();
       Object.assign(this, { products: r.products, categories: r.categories, tables: r.tables, customers: r.customers, insurers: r.insurers || [], prescribers: r.prescribers || [], countingLots: r.countingLots || {}, heldOrders: r.heldOrders, openShift: r.openShift, refreshedAt: r.refreshedAt });
       if (r.lists && Object.keys(r.lists).length) { session.lists = r.lists; session.listsLoaded = true; }
@@ -68,7 +69,7 @@ export const usePos = defineStore('pos', {
       if (useSession().has('pos')) return this.load(force);
       // invalidate() (BL, inventaire validés…) : rechargé au prochain appel, sinon le stock affiché resterait l'ancien
       if (this.products.length && this.loaded && !force) return;
-      const [p, c] = await Promise.all([api.get('/modules/products'), api.get('/modules/categories')]);
+      const [p, c] = await Promise.all([api.get('/modules/products', force ? { fresh: 1 } : undefined), api.get('/modules/categories')]);
       this.products = p.rows.filter((x) => x.Status === 'Active');
       this.categories = c.rows.filter((x) => x.Status === 'Active');
       this.loaded = true;

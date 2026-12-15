@@ -61,15 +61,15 @@
         </aside>
       </div>
     </Teleport>
-    <DataTable :rows="stockRows" :columns="stockCols" :export-columns="STOCK_EXPORT_COLUMNS" export-name="Stock" export-title="État du stock" empty-icon="box" row-key="ProductID">
-      <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.DrugList" class="pill bad" style="margin-left:5px">Liste {{ row.DrugList }}</span></template>
+    <DataTable :rows="stockRows" :columns="stockCols" :export-columns="STOCK_EXPORT_COLUMNS" export-name="Stock" export-title="État du stock" empty-icon="box" row-key="ProductID" compact>
+      <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.DrugList" class="pill bad" style="margin-left:5px">Liste {{ row.DrugList }}</span><br><small class="sub">{{ [row.ProductCode, row.Category, row.RackLocation && 'rayon ' + row.RackLocation].filter(Boolean).join(' · ') }}</small></template>
       <template #cell-CurrentStock="{ row }"><span class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'" :title="qtyTxt(row, row.CurrentStock)">{{ qtyTxt(row, row.CurrentStock) }}</span><div v-if="packLevels(row).length" class="subTxt">boîte de {{ packLevels(row).map((l) => l.per + ' ' + l.name).join(' de ') }}</div></template>
       <template #cell-ShelfStock="{ row }"><b :style="{ color: restockOf(row) ? 'var(--warn-ink)' : num(row.ShelfStock) <= 0 ? 'var(--danger)' : '' }">{{ fmtNum(Math.round(num(row.ShelfStock) * 100) / 100) }}</b><small v-if="restockOf(row)" class="subTxt" style="color:var(--warn-ink)">à réassortir</small></template>
       <template #cell-Reserve="{ row }"><b>{{ num(row.Reserve) }}</b><small v-if="row.ReserveLocation" class="subTxt">{{ row.ReserveLocation }}</small>
         <button v-if="canMoveReserve" class="btn ghost sm" style="padding:2px 6px;margin-left:4px" title="Transférer entre rayon et réserve" @click="reserveFor = row">⇄</button></template>
       <template #cell-PurchasePrice="{ value }">{{ num(value) > 0 ? m(value) : '-' }}</template>
-      <template #cell-SellingPrice="{ value }"><b style="color:var(--price)">{{ m(value) }}</b></template>
-      <template #cell-Status="{ value }"><span class="pill" :class="value === 'Normal' ? 'ok' : value === 'Surstock' ? '' : value === 'Jamais reçu' ? '' : 'bad'">{{ value }}</span></template>
+      <template #cell-SellingPrice="{ row, value }"><b style="color:var(--price)">{{ m(value) }}</b><br><small class="sub">cession {{ num(row.PurchasePrice) > 0 ? m(row.PurchasePrice) : '-' }}</small></template>
+      <template #cell-Status="{ row, value }"><span class="pill" :class="value === 'Normal' ? 'ok' : value === 'Surstock' ? '' : value === 'Jamais reçu' ? '' : 'bad'">{{ value }}</span><br><small class="sub">min {{ num(row.ReorderLevel) }}<template v-if="num(row.MaxStock) > 0"> · max {{ num(row.MaxStock) }}</template></small></template>
       <template #cell-Lots="{ row }"><div v-for="(l, i) in row.Lots || []" :key="l.LotNo + l.ExpiryDate" class="lotLine"><b v-if="i === 0" title="Sort en premier">▶</b> <span :style="{ color: expColor(l.ExpiryDate) }">{{ l.ExpiryDate ? fmtDate(l.ExpiryDate) : 'sans date' }}</span> · reste <b>{{ qtyTxt(row, l.Qty) }}</b></div><span v-if="!(row.Lots || []).length" style="color:var(--muted)">-</span></template>
       <template #cell-ExpiryDate="{ row }"><span :style="{ color: expColor(row.ExpiryDate) }">{{ row.ExpiryDate ? fmtDate(row.ExpiryDate) : '-' }}</span></template>
       <template #actions="{ row }">
@@ -260,12 +260,14 @@ const cols = [
   { key: 'QtyOut', label: 'Sortie', num: true }, { key: 'Balance', label: 'Solde', num: true }, { key: 'Reference', label: 'Réf.' }, { key: 'Username', label: 'Par' }
 ];
 const oosCols = [{ key: 'DateTime', label: 'Date', format: fmtDate }, { key: 'BillNo', label: 'Vente' }, { key: 'ProductName', label: 'Produit' }, { key: 'Qty', label: 'Qté', num: true }, { key: 'CurrentStock', label: 'Stock actuel', num: true }, { key: 'ToSettle', label: 'Reste à régulariser', num: true }, { key: 'Cashier', label: 'Caisse' }];
+// colonnes resserrées : code, catégorie et rayon sous le nom, prix de cession sous le prix public, min / max sous le
+// statut, péremption dans les lots ; colonnes masquées gardées pour la recherche, les filtres et les exports
 const stockCols = [
-  { key: 'ProductCode', label: 'Code' }, { key: 'ProductName', label: 'Médicament' }, { key: 'Category', label: 'Catégorie' },
-  { key: 'PurchasePrice', label: 'Prix de cession', num: true }, { key: 'SellingPrice', label: 'Prix public', num: true },
-  { key: 'CurrentStock', label: 'En stock', num: true }, { key: 'ShelfStock', label: 'Au rayon', num: true }, { key: 'Reserve', label: 'En réserve', num: true },
-  { key: 'Lots', label: 'Lots FEFO (reste)', format: (v) => (v || []).map((l) => `${l.ExpiryDate || 'sans date'} : ${l.Qty}`).join(' | ') }, { key: 'ExpiryDate', label: 'Péremption' },
-  { key: 'RackLocation', label: 'Rayon' }, { key: 'ReorderLevel', label: 'Min', num: true }, { key: 'MaxStock', label: 'Max', num: true }, { key: 'Status', label: 'Statut' }
+  { key: 'ProductName', label: 'Médicament', wrap: true }, { key: 'ProductCode', label: 'Code', hidden: true }, { key: 'Category', label: 'Catégorie', hidden: true },
+  { key: 'PurchasePrice', label: 'Prix de cession', num: true, hidden: true }, { key: 'SellingPrice', label: 'Prix public', num: true },
+  { key: 'CurrentStock', label: 'En stock', num: true }, { key: 'ShelfStock', label: 'Au rayon', num: true }, { key: 'Reserve', label: 'Réserve', num: true },
+  { key: 'Lots', label: 'Lots FEFO (reste)', format: (v) => (v || []).map((l) => `${l.ExpiryDate || 'sans date'} : ${l.Qty}`).join(' | ') }, { key: 'ExpiryDate', label: 'Péremption', hidden: true },
+  { key: 'RackLocation', label: 'Rayon', hidden: true }, { key: 'ReorderLevel', label: 'Min', num: true, hidden: true }, { key: 'MaxStock', label: 'Max', num: true, hidden: true }, { key: 'Status', label: 'Statut' }
 ];
 const statusOf = (p) => {
   const st = num(p.CurrentStock);

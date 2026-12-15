@@ -5,15 +5,14 @@
       <button class="btn secondary" @click="cats = true"><AppIcon name="layers" :size="15" />Catégories</button>
     </template>
     <button class="btn secondary" :disabled="!rows" @click="labels = true"><AppIcon name="print" :size="15" />Étiquettes</button>
-    <button class="btn secondary" @click="load"><AppIcon name="refresh" :size="15" />Actualiser</button>
+    <button class="btn secondary" @click="load(true)"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
   <div v-if="!rows" class="skel" style="height:380px"></div>
-  <DataTable v-else :rows="rows" :columns="cols" :export-columns="PRODUCT_EXPORT_COLUMNS" export-name="Produits" export-title="Liste des produits" :per="10" sort="ProductName" :initial-dir="1">
-    <template #cell-ImageURL="{ row }"><div class="prodImg" style="width:42px;height:42px;margin:0;border-radius:9px"><ProductImage :url="row.ImageURL" :category="row.Category" :icon-size="20" /></div></template>
-    <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span><span v-if="row.UnitSetupRequired === 'YES'" class="pill warn setupPill" :title="row.UnitSetupNote + ' — ouvrez la fiche, réglez les unités par boîte puis enregistrez.'"><span aria-hidden="true">⚠</span> Unités par boîte à configurer</span><br><small style="color:var(--muted)">{{ row.SubCategory }} {{ row.SizeVolume }}</small></template>
-    <template #cell-SellingPrice="{ value }"><b style="color:var(--price)">{{ money(value, session.settings) }}</b></template>
-    <template #cell-PurchasePrice="{ value }">{{ value ? money(value, session.settings) : '—' }}</template>
-    <template #cell-TaxRate="{ value }">{{ value === null || value === '' ? 'défaut' : value + ' %' }}</template>
+  <DataTable v-else :rows="rows" :columns="cols" :export-columns="PRODUCT_EXPORT_COLUMNS" export-name="Produits" export-title="Liste des produits" :per="10" sort="ProductName" :initial-dir="1" compact>
+    <template #cell-ImageURL="{ row }"><div class="prodImg" style="width:32px;height:32px;margin:0;border-radius:8px"><ProductImage :url="row.ImageURL" :category="row.Category" :icon-size="16" /></div></template>
+    <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.PrescriptionRequired === 'YES'" class="tag-rx">Rx</span><span v-if="row.UnitSetupRequired === 'YES'" class="pill warn setupPill" :title="row.UnitSetupNote + ' — ouvrez la fiche, réglez les unités par boîte puis enregistrez.'"><span aria-hidden="true">⚠</span> Unités par boîte à configurer</span><br><small class="sub">{{ [row.ProductCode, row.Category, row.SubCategory, row.SizeVolume].filter(Boolean).join(' · ') }}</small></template>
+    <template #cell-SellingPrice="{ row, value }"><b style="color:var(--price)">{{ money(value, session.settings) }}</b>
+      <br><small class="sub" :title="'Taxe : ' + taxTxt(row) + ' · vente au détail : ' + retailTxt(row)">cession {{ row.PurchasePrice ? money(row.PurchasePrice, session.settings) : '—' }}<template v-if="packLevels(row)[0]"> · détail {{ money(packLevels(row)[0].price || num(row.SellingPrice) / packLevels(row)[0].per, session.settings) }}</template></small></template>
     <template #cell-CurrentStock="{ row }">
       <span v-if="row.StockTracking !== 'YES'" class="pill">n/a</span>
       <span v-else class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'">{{ fmtNum(row.CurrentStock) }} {{ row.Unit }}</span>
@@ -57,12 +56,17 @@ const rows = ref(null);
 const labels = ref(false);
 const edit = ref(null);
 const cats = ref(false);
+// colonnes resserrées (pas de barre de défilement horizontale) : code, catégorie, prix de cession, détail et taxe passent
+// sous le nom et le prix ; ils restent cherchables, filtrables et exportés (colonnes masquées)
 const cols = [
-  { key: 'ImageURL', label: 'Photo' }, { key: 'ProductCode', label: 'Code' }, { key: 'ProductName', label: 'Produit' },
-  { key: 'Category', label: 'Catégorie' }, { key: 'PurchasePrice', label: 'Prix de cession', num: true }, { key: 'SellingPrice', label: 'Prix public', num: true }, { key: 'Packaging', label: 'Vente au détail', format: (v, r) => retailTxt(r) }, { key: 'TaxRate', label: 'Taxe', num: true },
+  { key: 'ImageURL', label: 'Photo', width: '40px', filter: false }, { key: 'ProductName', label: 'Produit', wrap: true },
+  { key: 'ProductCode', label: 'Code', hidden: true }, { key: 'Category', label: 'Catégorie', hidden: true },
+  { key: 'SellingPrice', label: 'Prix public', num: true }, { key: 'PurchasePrice', label: 'Prix de cession', num: true, hidden: true },
+  { key: 'Packaging', label: 'Vente au détail', format: (v, r) => retailTxt(r), hidden: true }, { key: 'TaxRate', label: 'Taxe', num: true, hidden: true },
   { key: 'CurrentStock', label: 'Stock', num: true }, { key: 'ExpiryDate', label: 'Péremption' },
-  { key: 'RackLocation', label: 'Rayon' }, { key: 'Status', label: 'Statut' }
+  { key: 'RackLocation', label: 'Rayon', clip: '110px' }, { key: 'Status', label: 'Statut' }
 ];
+const taxTxt = (p) => (p.TaxRate === null || p.TaxRate === '' || p.TaxRate === undefined ? 'défaut' : p.TaxRate + ' %');
 function retailTxt(p) {
   const l = packLevels(p)[0];
   return l ? `${l.name} · ${l.per}/boîte · ${money(l.price || num(p.SellingPrice) / l.per)}` : 'Non';
@@ -71,10 +75,10 @@ function expCls(p) {
   const d = daysUntil(p.ExpiryDate);
   return d < 0 ? 'bad' : d <= num(session.settings.NearExpiryDays || 90) ? 'warn' : '';
 }
-async function load() {
+async function load(fresh = false) {
   const r = await ui.run('Chargement...', async () => {
     if (!pos.categories.length) await pos.ensureCatalog().catch(() => {});
-    return api.get('/modules/products');
+    return api.get('/modules/products', fresh === true ? { fresh: 1 } : undefined);
   });
   if (r) rows.value = r.rows;
 }

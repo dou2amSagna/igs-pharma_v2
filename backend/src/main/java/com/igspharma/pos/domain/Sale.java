@@ -8,10 +8,15 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Vente (normale ou hors visa), vente en attente ou proforma. */
@@ -71,4 +76,8 @@ public class Sale extends TenantAuditedEntity {
     private UUID deviceId;
     private Instant completedAt;
     private LocalDate validUntil;
+    /** Corrections faites après la clôture de la caisse (titulaire) : qui, quand, motif, lignes changées, totaux. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private List<Map<String, Object>> corrections = new ArrayList<>();
 }

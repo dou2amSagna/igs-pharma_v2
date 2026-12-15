@@ -909,6 +909,20 @@ public class SaleService {
                 ps.getOrDefault(s.getId(), List.of())));
     }
 
+    /** Ventes complètes (lignes, paiements) dans l'ordre des identifiants donnés, en trois requêtes. */
+    @Transactional(readOnly = true)
+    public List<SaleResponse> responses(List<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, Sale> byId = sales.findAllById(ids).stream().collect(Collectors.toMap(Sale::getId, s -> s));
+        Map<UUID, List<SaleLine>> ls = lines.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SaleLine::getSaleId));
+        Map<UUID, List<SalePayment>> ps = payments.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SalePayment::getSaleId));
+        return ids.stream().filter(byId::containsKey).map(id -> toResponse(byId.get(id), ls.getOrDefault(id, List.of()).stream()
+                .sorted(java.util.Comparator.comparingInt(SaleLine::getLineNo)).toList(),
+                ps.getOrDefault(id, List.of()))).toList();
+    }
+
     @Transactional(readOnly = true)
     public List<SaleDtos.CreditNoteResponse> creditNotes(UUID saleId) {
         Sale s = load(saleId);
@@ -1073,7 +1087,8 @@ public class SaleService {
                         l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations(),
                         l.getListPrice(), l.getPriceNote())).toList(),
                 ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
-                s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null);
+                s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null,
+                s.getCorrections() == null ? List.of() : s.getCorrections());
     }
 
     private static SaleDtos.CreditNoteResponse toCreditNote(CreditNote c, String saleNumber) {

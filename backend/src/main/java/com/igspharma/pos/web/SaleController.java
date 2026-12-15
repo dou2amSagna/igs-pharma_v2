@@ -2,6 +2,7 @@ package com.igspharma.pos.web;
 
 import com.igspharma.common.api.PageResponse;
 import com.igspharma.documents.PosDocumentService;
+import com.igspharma.pos.SaleCorrectionService;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SaleService;
 import com.igspharma.pos.SellerContext;
@@ -42,6 +43,7 @@ public class SaleController {
 
     private final SaleService service;
     private final PosDocumentService documents;
+    private final SaleCorrectionService corrections;
 
     @Operation(summary = "Calculer une vente sans l'enregistrer (prix, remises, part tiers payant)")
     @PreAuthorize("hasAuthority('PERM_pos:sell')")
@@ -123,6 +125,15 @@ public class SaleController {
     @PostMapping("/{id}/void")
     public SaleDtos.SaleResponse voidSale(@PathVariable UUID id, @Valid @RequestBody SaleDtos.VoidRequest req) {
         return service.voidSale(id, req, SellerContext.current(null));
+    }
+
+    @Operation(summary = "Corriger une vente encaissée, y compris après la clôture de sa caisse (titulaire) : ligne ajoutée, "
+            + "retirée ou quantité changée ; stock, paiement et écart de la caisse recalculés, historique gardé")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PostMapping("/{id}/corrections")
+    public SaleCorrectionService.CorrectionResponse correct(@PathVariable UUID id,
+                                                           @Valid @RequestBody SaleCorrectionService.CorrectionRequest req) {
+        return corrections.correct(id, req, SellerContext.current(null));
     }
 
     @Operation(summary = "Avoir : retour d'articles avec remboursement ou crédit client")

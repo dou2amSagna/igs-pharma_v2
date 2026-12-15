@@ -38,9 +38,9 @@ const heldToOrder = (s) => ({
   Status: 'Held', Notes: s.notes || '', CreatedBy: s.cashierName || '', InsurerID: s.payerId || '', CoverageRate: Number(s.coveragePct) || 0
 });
 
-route('GET', '/pos/bootstrap', async () => {
+route('GET', '/pos/bootstrap', async ({ query }) => {
   const [products, refs, custs, pm, held, shift, settings, prescribers, counters] = await Promise.all([
-    loadCatalog(),
+    loadCatalog({ fresh: query.fresh === '1' }),
     catalogRefs(),
     java.all('/customers', { active: true }, 200, 50).catch(() => []),
     payersAndMembers(),

@@ -64,6 +64,7 @@ public class WhatsAppService {
         m.put("PRICE_OVERRIDE", "Prix modifié à la caisse");
         m.put("DISCOUNT_GRANTED", "Remise accordée à la caisse");
         m.put("SALE_CANCELLED", "Vente annulée / avoir");
+        m.put("SALE_CORRECTED", "Vente corrigée après la clôture de la caisse");
         m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
         m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");
         m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");

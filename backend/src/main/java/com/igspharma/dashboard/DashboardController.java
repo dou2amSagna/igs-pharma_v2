@@ -37,6 +37,17 @@ public class DashboardController {
         return service.overview(date == null ? LocalDate.now() : date);
     }
 
+    @Operation(summary = "Page de vente (« Détails ») : journée, équipe (MATIN, SOIR, GARDE) ou caisse ; un vendeur ne voit que "
+            + "sa caisse, le titulaire toutes")
+    @GetMapping("/activity")
+    public DashboardService.Activity activity(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                                              @RequestParam(required = false) String team,
+                                              @RequestParam(required = false) java.util.UUID sessionId) {
+        com.igspharma.pos.SellerContext seller = com.igspharma.pos.SellerContext.current(null);
+        boolean full = seller.has("cash:validate") || !seller.has("pos:sell");
+        return service.activity(date, team, sessionId, seller.userId(), full);
+    }
+
     @Operation(summary = "Statistiques d'une période comparée à la précédente (évolution, fréquentation, répartitions, palmarès)")
     @GetMapping("/stats")
     public StatsService.Stats stats(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,

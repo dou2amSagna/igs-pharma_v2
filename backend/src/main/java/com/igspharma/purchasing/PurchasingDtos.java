@@ -16,6 +16,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
@@ -38,13 +39,22 @@ public final class PurchasingDtos {
                                   @Size(max = 300) String extranetUrl, @Size(max = 40) String phone,
                                   @Email @Size(max = 160) String email, @Size(max = 300) String address,
                                   @Min(0) Integer leadTimeDays, @Min(0) Integer paymentTermsDays,
-                                  @Min(0) Long minOrderAmount, Boolean active, @Size(max = 1000) String notes) {
+                                  @Min(0) Long minOrderAmount, Boolean active, @Size(max = 1000) String notes,
+                                  @Pattern(regexp = "CSV|PDF|BOTH")
+                                  @Schema(description = "Format de bon de commande accepté par l'extranet du fournisseur : CSV, PDF ou BOTH")
+                                  String orderFormat) {
+        public SupplierRequest(String code, String name, UUID globalSupplierId, String customerAccount, String extranetUrl,
+                               String phone, String email, String address, Integer leadTimeDays, Integer paymentTermsDays,
+                               Long minOrderAmount, Boolean active, String notes) {
+            this(code, name, globalSupplierId, customerAccount, extranetUrl, phone, email, address, leadTimeDays,
+                    paymentTermsDays, minOrderAmount, active, notes, null);
+        }
     }
 
     public record SupplierResponse(UUID id, String code, String name, UUID globalSupplierId, String customerAccount,
                                    String extranetUrl, String phone, String email, String address, int leadTimeDays,
                                    int paymentTermsDays, long minOrderAmount, boolean active, String notes,
-                                   Integer exchangeProfileVersion) {
+                                   Integer exchangeProfileVersion, String orderFormat) {
     }
 
     @Schema(description = "Comparaison des prix d'achat d'un article par fournisseur (BL validés)")

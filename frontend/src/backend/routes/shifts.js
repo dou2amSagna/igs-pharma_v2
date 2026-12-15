@@ -37,6 +37,28 @@ async function sessions() {
   }
 }
 route('GET', '/shifts/list', async () => ({ rows: await sessions() }));
+
+// ventes d'une session (titulaire) : correction possible même après la clôture (ligne ajoutée, retirée, quantité)
+const MODE_LABEL = { BOX: 'boîte', UNIT: 'détail' };
+const saleRow = (s) => ({
+  id: s.id, number: s.number, kind: s.kind, status: s.status, team: s.team || '', cashier: s.cashierName || '',
+  customerId: s.customerId || '', customerName: s.customerName || '', payerId: s.payerId || '', coveragePct: s.coveragePct ?? null,
+  at: dt(s.completedAt || s.createdAt), total: s.total, patientAmount: s.patientAmount, payerAmount: s.payerAmount,
+  payments: (s.payments || []).map((p) => ({ method: p.method, label: PAY_FROM_JAVA[p.method] || p.method, amount: p.amount })),
+  lines: (s.lines || []).map((l) => ({ id: l.id, productId: l.productId, label: l.label, mode: l.mode, modeLabel: MODE_LABEL[l.mode] || l.mode,
+    quantity: l.quantity, returnedQty: l.returnedQty || 0, unitPrice: l.unitPrice, discountAmount: l.discountAmount || 0, lineTotal: l.lineTotal })),
+  corrections: s.corrections || []
+});
+route('GET', '/shifts/:id/sales', async ({ params }) => {
+  const list = await java.all('/sales', { sessionId: shiftUuid(params.id) }, 100, 20);
+  return { rows: list.filter((s) => s.kind !== 'QUOTE' && s.status !== 'HELD').map(saleRow) };
+});
+route('POST', '/shifts/sales/:id/correct', async ({ params, body }) => {
+  const r = await java.post('/sales/' + encodeURIComponent(params.id) + '/corrections', {
+    lines: body.lines || [], added: body.added || [], reason: body.reason, paymentMethod: body.paymentMethod || 'CASH'
+  });
+  return { ...r, sale: saleRow(r.sale) };
+});
 route('GET', '/modules/shifts', async () => ({ rows: await sessions() }));
 route('GET', '/shifts/current', async () => ({ shift: shiftFromJava(await currentShift()) }));
 

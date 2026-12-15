@@ -46,7 +46,7 @@ import { fmtDate, num, daysUntil } from '../utils/format.js';
 /** Notifications du serveur : icône, gravité (bad / warn / info) et rubrique, par type de message. */
 const TYPE = {
   RX_NO_PRESCRIBER: ['rx', 'bad', 'Caisse'], WATCHED_SALE: ['eye', 'warn', 'Caisse'], PRICE_OVERRIDE: ['tag', 'warn', 'Caisse'], DISCOUNT_GRANTED: ['tag', 'warn', 'Caisse'],
-  SALE_CANCELLED: ['x', 'bad', 'Caisse'], DRAWER_OPENED: ['drawer', 'warn', 'Caisse'], CASH_GAP: ['alert', 'bad', 'Caisse'],
+  SALE_CANCELLED: ['x', 'bad', 'Caisse'], SALE_CORRECTED: ['edit', 'warn', 'Caisse'], DRAWER_OPENED: ['drawer', 'warn', 'Caisse'], CASH_GAP: ['alert', 'bad', 'Caisse'],
   CASH_SESSION_OPENED: ['play', 'info', 'Caisse'], CASH_SESSION_CLOSED: ['lock', 'info', 'Caisse'],
   STOCK_CONTROL_GAP: ['alert', 'bad', 'Stock'], STOCK_ALERT: ['box', 'warn', 'Stock'], DELIVERY_CORRECTED: ['truck', 'warn', 'Achats'],
   MONTHLY_STATEMENT: ['chart', 'info', 'Finances'], IMPORT_FINISHED: ['upload', 'info', 'Système'], SYNC_CONFLICT: ['refresh', 'warn', 'Système'],

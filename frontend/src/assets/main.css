@@ -177,6 +177,11 @@ table.dt th .sArr{font-size:9px;margin-left:4px}
 table.dt td{padding:9.5px 12px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:middle}
 table.dt tbody tr:hover{background:var(--hover)}
 table.dt td.num,table.dt th.num{text-align:right}
+table.dt.compact th{padding:7px 8px;font-size:10.5px;letter-spacing:.2px}
+table.dt.compact td{padding:6px 8px;font-size:12.5px}
+table.dt td.wrap{white-space:normal;min-width:140px}
+table.dt td.clip{overflow:hidden;text-overflow:ellipsis}
+table.dt small.sub{color:var(--muted);font-size:11.5px;font-weight:400;white-space:normal}
 .pager{display:flex;align-items:center;gap:8px;padding:10px 14px;justify-content:flex-end;font-size:12.5px;color:var(--muted)}
 .pager button{border:1px solid var(--line2);background:var(--card);border-radius:8px;padding:5px 10px;color:var(--ink);font-weight:600}
 .pager button:disabled{opacity:.4}
