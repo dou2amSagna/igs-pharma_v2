@@ -241,8 +241,10 @@ public class CashSessionService {
                 }
             }
         }
+        // le rapport de clôture complet part en PDF joint ; le message n'en garde que l'essentiel
         ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, counted, difference,
-                req.differenceReason()), seller.userId(), "CashSession", s.getId().toString());
+                req.differenceReason()), seller.userId(), "CashSession", s.getId().toString(),
+                com.igspharma.whatsapp.WhatsAppAttachments.CASH_REPORT, s.getId().toString());
         audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "expected", expected, "counted", counted, "difference", difference, "floatIncluded", floatIncluded,
                 "floatSetAside", setAside));
@@ -385,42 +387,19 @@ public class CashSessionService {
         return s.getOpeningFloat() + cashSales + cashCollected + in - out - cashRefunds;
     }
 
-    /** Rapport de clôture envoyé au titulaire par WhatsApp. */
-    @SuppressWarnings("unchecked")
+    /** Légende du message WhatsApp qui porte le PDF du rapport de clôture (le détail est dans le PDF). */
     private String closeReport(CashSession s, Map<String, Object> sum, long expected, long counted, long difference, String why) {
-        StringBuilder b = new StringBuilder();
-        b.append(difference == 0 ? "🔴 " : "⚠️ ").append(ownerAlerts.pharmacyName()).append("\nCaisse ").append(s.getNumber())
-                .append(" clôturée par ").append(s.getCashierName()).append(" le ").append(ownerAlerts.time(java.time.Instant.now()));
-        b.append("\nVentes : ").append(sum.getOrDefault("salesCount", 0)).append(" · CA ")
-                .append(com.igspharma.notification.OwnerAlertService.money(((Number) sum.getOrDefault("revenue", 0L)).longValue()));
-        Object byMethod = sum.get("byPaymentMethod");
-        if (byMethod instanceof Map<?, ?> bm && !bm.isEmpty()) {
-            b.append("\n");
-            b.append(((Map<String, Object>) bm).entrySet().stream()
-                    .map(e -> e.getKey() + " " + com.igspharma.notification.OwnerAlertService.money(((Number) e.getValue()).longValue()))
-                    .collect(java.util.stream.Collectors.joining(" · ")));
-        }
         long movesIn = ((Number) sum.getOrDefault("cashIn", 0L)).longValue();
         long movesOut = ((Number) sum.getOrDefault("cashOut", 0L)).longValue();
-        long setAside = ((Number) sum.getOrDefault("floatSetAside", 0L)).longValue();
-        b.append("\nFond de départ ").append(com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()))
-                .append(" · fond de clôture ").append(com.igspharma.notification.OwnerAlertService.money(counted))
-                .append(setAside > 0 ? " (dont " + com.igspharma.notification.OwnerAlertService.money(setAside) + " de fond mis de côté)" : "");
-        b.append("\nRecette nette espèces ").append(com.igspharma.notification.OwnerAlertService.money(
-                netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)))
-                .append(" · attendue ").append(com.igspharma.notification.OwnerAlertService.money(
-                        netTakings(expected, s.getOpeningFloat(), movesIn, movesOut)));
-        if (difference != 0) {
-            b.append("\nÉCART : ").append(difference > 0 ? "+" : "").append(com.igspharma.notification.OwnerAlertService.money(difference))
-                    .append(why == null || why.isBlank() ? "" : " (" + why.trim() + ")");
-        } else {
-            b.append("\nAucun écart.");
-        }
-        Number voided = (Number) sum.get("voidedCount");
-        if (voided != null && voided.longValue() > 0) {
-            b.append("\nAnnulations : ").append(voided).append(" (")
-                    .append(com.igspharma.notification.OwnerAlertService.money(((Number) sum.getOrDefault("voidedTotal", 0L)).longValue())).append(")");
-        }
+        StringBuilder b = new StringBuilder();
+        b.append(difference == 0 ? "🔴 " : "⚠️ ").append(ownerAlerts.pharmacyName()).append(" · Caisse ").append(s.getNumber())
+                .append(" clôturée par ").append(s.getCashierName()).append(" le ").append(ownerAlerts.time(java.time.Instant.now()))
+                .append("\nRecette nette espèces ").append(com.igspharma.notification.OwnerAlertService.money(
+                        netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)))
+                .append(difference == 0 ? " · aucun écart" : " · ÉCART " + (difference > 0 ? "+" : "")
+                        + com.igspharma.notification.OwnerAlertService.money(difference)
+                        + (why == null || why.isBlank() ? "" : " (" + why.trim() + ")"))
+                .append("\nRapport de clôture en PDF ci-joint.");
         return b.toString();
     }
 

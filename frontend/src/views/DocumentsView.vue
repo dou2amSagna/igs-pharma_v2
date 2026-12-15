@@ -172,32 +172,9 @@ async function act(action) {
     } else if (action === 'download') {
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
     } else if (action === 'whatsapp') {
-      const text = '*' + (s.value.BusinessName || 'Pharmacie') + '*\n' + cur.value.title + (kind.value === 'temp' ? ' : ' + o.month.split('-').reverse().join('/') : '') + (numbers ? ' ' + numbers[0] + ' à ' + numbers[numbers.length - 1] : '');
-      const file = new File([blob], name, { type: 'application/pdf' });
-      let done = false;
-      if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], text }); done = true; } catch (e) { done = e && e.name === 'AbortError'; } }
-      if (!done) {
-        // envoi automatique si WhatsApp Business est configuré, sinon lien wa.me + PDF téléchargé à glisser dans la discussion
-        const d = phone.value.replace(/\D/g, '');
-        let sent = false;
-        if (d) {
-          try {
-            const st = await java.get('/whatsapp/status');
-            if (st && st.automatic) {
-              const fd = new FormData();
-              fd.append('file', file, name); fd.append('to', d); fd.append('caption', text.replace(/\*/g, ''));
-              const { call } = await import('../backend/http.js');
-              await call('POST', '/whatsapp/document', undefined, { form: fd, timeout: 120000 });
-              ui.toast('Document envoyé par WhatsApp.'); sent = true;
-            }
-          } catch (e) { /* repli sur wa.me */ }
-        }
-        if (!sent) {
-          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
-          window.open('https://wa.me/' + (d.length === 9 ? '221' + d : d) + '?text=' + encodeURIComponent(text + '\n(PDF joint)'), '_blank', 'noopener');
-          ui.toast('PDF téléchargé : glissez-le dans la discussion WhatsApp qui vient de s\'ouvrir.');
-        }
-      }
+      // le PDF part en pièce jointe (envoi automatique si WhatsApp Business est configuré), avec une courte légende
+      const text = (s.value.BusinessName || 'Pharmacie') + ' · ' + cur.value.title + (kind.value === 'temp' ? ' : ' + o.month.split('-').reverse().join('/') : '') + (numbers ? ' ' + numbers[0] + ' à ' + numbers[numbers.length - 1] : '');
+      ui.sendPdf({ title: cur.value.title + ' par WhatsApp', make: () => ({ blob, name }), phone: phone.value, caption: text, ref: 'doc-' + kind.value });
     }
     log.value.unshift({ t: cur.value.title + ' ' + ({ print: 'imprimé', download: 'téléchargé', whatsapp: 'envoyé par WhatsApp' }[action]) + (numbers ? ' · ' + numbers[0] + ' à ' + numbers[numbers.length - 1] : kind.value === 'temp' ? ' · ' + o.month.split('-').reverse().join('/') : ' · ' + o.pages + ' page(s)'), who: (session.user && session.user.name) || '', at: new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) });
     log.value = log.value.slice(0, 20);

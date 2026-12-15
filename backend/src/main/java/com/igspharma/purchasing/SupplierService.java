@@ -60,15 +60,18 @@ public class SupplierService {
         suppliers.findByCodeIgnoreCase(req.code().trim()).filter(o -> !o.getId().equals(s.getId())).ifPresent(o -> {
             throw new ApiException(ErrorCode.CONFLICT, "Code fournisseur déjà utilisé");
         });
-        if (req.globalSupplierId() != null) {
-            globalSuppliers.findById(req.globalSupplierId())
-                    .orElseThrow(() -> ApiException.notFound("Fournisseur du référentiel"));
-        }
+        GlobalSupplier ref = req.globalSupplierId() == null ? null : globalSuppliers.findById(req.globalSupplierId())
+                .orElseThrow(() -> ApiException.notFound("Fournisseur du référentiel"));
         s.setCode(req.code().trim().toUpperCase());
         s.setName(req.name().trim());
         s.setGlobalSupplierId(req.globalSupplierId());
         s.setCustomerAccount(req.customerAccount());
-        s.setExtranetUrl(req.extranetUrl());
+        // grossiste du référentiel sans lien saisi : son extranet est repris
+        s.setExtranetUrl(req.extranetUrl() != null && !req.extranetUrl().isBlank() ? req.extranetUrl().trim()
+                : ref != null ? ref.getExtranetUrl() : null);
+        if (req.orderFormat() != null) {
+            s.setOrderFormat(req.orderFormat());
+        }
         s.setPhone(req.phone());
         s.setEmail(req.email());
         s.setAddress(req.address());
@@ -144,7 +147,7 @@ public class SupplierService {
         return new SupplierResponse(s.getId(), s.getCode(), s.getName(), s.getGlobalSupplierId(), s.getCustomerAccount(),
                 s.getExtranetUrl(), s.getPhone(), s.getEmail(), s.getAddress(), s.getLeadTimeDays(),
                 s.getPaymentTermsDays(), s.getMinOrderAmount(), s.isActive(), s.getNotes(),
-                activeProfile(s).map(SupplierExchangeProfile::getVersion).orElse(null));
+                activeProfile(s).map(SupplierExchangeProfile::getVersion).orElse(null), s.getOrderFormat());
     }
 
     // -------------------------------------------------------------- console

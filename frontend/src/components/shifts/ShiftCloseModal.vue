@@ -57,7 +57,8 @@ import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
 import { api, java } from '../../api.js';
 import { money, num, r2, fmtDate } from '../../utils/format.js';
-import { denomTotal, cashWords, closeText } from '../../utils/cash.js';
+import { denomTotal, cashWords, closeText, shiftSummaryRows, closeCaption } from '../../utils/cash.js';
+import { makeShiftTicketPdf } from '../../utils/pdf.js';
 
 const props = defineProps({ shift: { type: Object, required: true } });
 const emit = defineEmits(['close', 'closed']);
@@ -177,11 +178,14 @@ async function notifyClose(id) {
   if (!phone) return;
   let r;
   try { r = await api.get('/shifts/' + encodeURIComponent(id) + '/summary'); } catch (e) { return; }
-  const text = encodeURIComponent(closeText(r, session.settings));
-  const ch = await ui.ask({ title: 'Prévenir le propriétaire', icon: 'whatsapp', message: 'Envoyer le résumé de la clôture au ' + session.settings.CloseNotifyPhone + ' ?',
-    buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'SMS', value: 'sms', cls: 'secondary' }, { label: 'WhatsApp', value: 'wa', cls: 'primary' }] });
-  if (ch === 'wa') window.open('https://wa.me/' + phone + '?text=' + text, '_blank', 'noopener');
-  if (ch === 'sms') window.location.href = 'sms:+' + phone + '?body=' + text;
+  const ch = await ui.ask({ title: 'Prévenir le propriétaire', icon: 'whatsapp', message: 'Envoyer le ticket de clôture au ' + session.settings.CloseNotifyPhone + ' ? Par WhatsApp, le PDF du ticket est joint au message.',
+    buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'SMS', value: 'sms', cls: 'secondary' }, { label: 'WhatsApp (PDF)', value: 'wa', cls: 'primary' }] });
+  if (ch === 'wa') {
+    const sum = { ...shiftSummaryRows(r, session.settings), id };
+    ui.sendPdf({ title: 'Ticket de clôture ' + id + ' par WhatsApp', make: () => makeShiftTicketPdf(sum, session.settings), phone, caption: closeCaption(sum, session.settings), ref: 'shift-' + id });
+  }
+  // un SMS ne porte pas de fichier : le résumé y reste en texte
+  if (ch === 'sms') window.location.href = 'sms:+' + phone + '?body=' + encodeURIComponent(closeText(r, session.settings));
 }
 </script>
 

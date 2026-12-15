@@ -31,11 +31,27 @@
     <!-- détail : se superpose aux produits sans décaler la page -->
     <section v-if="open && canSee" id="dayPanel" class="dayPanel" role="region" aria-label="Activité du jour">
       <div class="pHead">
-        <h4><AppIcon name="chart" :size="15" />Activité du jour <small>{{ todayLabel }}</small></h4>
+        <h4><AppIcon name="chart" :size="15" />{{ scopeTitle }} <small>{{ todayLabel }}</small></h4>
         <button class="btn ghost sm iconOnly" title="Fermer" aria-label="Fermer le détail" @click="open = false"><AppIcon name="x" :size="14" /></button>
       </div>
+      <!-- titulaire : la journée d'abord, puis chaque équipe ; chaque caisse se choisit en dessous -->
+      <div v-if="base && base.fullView" class="dTabs" role="tablist" aria-label="Période affichée">
+        <button v-for="t in TABS" :key="t.code" type="button" role="tab" class="tab" :class="{ on: sel.team === t.code && !sel.sessionId }"
+          :aria-selected="sel.team === t.code && !sel.sessionId ? 'true' : 'false'" @click="select(t.code, '')">
+          {{ t.label }}<small v-if="t.code">{{ m(base.teams[t.code] || 0) }}</small><small v-else>{{ m(base.kpis.sales) }}</small>
+        </button>
+      </div>
+      <div v-if="base && shownSessions.length && (base.fullView || shownSessions.length > 1)" class="sess" aria-label="Sessions de caisse">
+        <span class="sessL">{{ base.fullView ? 'Caisses' : 'Mes caisses' }}</span>
+        <button v-for="s in shownSessions" :key="s.id" type="button" class="sChip" :class="{ on: activeSession === s.id, live: s.open }"
+          :aria-pressed="activeSession === s.id ? 'true' : 'false'" :title="'Session ' + s.number + ' · ' + s.teamLabel + ' · ' + s.cashier + ' · ouverte ' + hhmm(s.openedAt) + (s.closedAt ? ', clôturée ' + hhmm(s.closedAt) : ', en cours')"
+          @click="select(base.fullView ? sel.team : '', activeSession === s.id && base.fullView ? '' : s.id)">
+          <span class="dot" aria-hidden="true"></span><b>{{ s.number }}</b> {{ s.cashier }}<small>{{ s.teamLabel }} · {{ hhmm(s.openedAt) }}{{ s.closedAt ? '–' + hhmm(s.closedAt) : '' }} · {{ m(s.revenue) }}</small>
+        </button>
+      </div>
+      <p v-if="base && !base.fullView && !base.sessionId" class="fHint">Aucune caisse ouverte à votre nom aujourd'hui : les chiffres s'affichent dès l'ouverture de votre caisse.</p>
       <p v-if="error" class="fHint" style="color:var(--danger)">{{ error }}</p>
-      <div v-if="!d" class="skel" style="height:150px"></div>
+      <div v-if="!d || switching" class="skel" style="height:150px"></div>
       <template v-else>
         <div class="kGrid">
           <div v-for="k in kpis" :key="k.label" class="k">
@@ -45,7 +61,7 @@
         <div class="cols">
           <div>
             <h5>Modes de paiement</h5>
-            <p v-if="!d.payments.length" class="fHint">Aucun encaissement aujourd'hui.</p>
+            <p v-if="!d.payments.length" class="fHint">Aucun encaissement {{ d.scope === 'DAY' ? 'aujourd\'hui' : 'sur cette période' }}.</p>
             <div v-for="p in d.payments" :key="p.label" class="bar">
               <div class="bTop"><span>{{ p.label }}</span><b>{{ m(p.value) }} <small>{{ pct(p.value) }}</small></b></div>
               <div class="bTrack" aria-hidden="true"><div class="bFill" :style="{ width: Math.max(2, share(p.value)) + '%' }"></div></div>
@@ -55,9 +71,9 @@
           </div>
           <div>
             <h5>Dernières ventes</h5>
-            <p v-if="!d.recent.length" class="fHint">Aucune vente aujourd'hui.</p>
+            <p v-if="!d.recent.length" class="fHint">Aucune vente {{ d.scope === 'DAY' ? 'aujourd\'hui' : 'sur cette période' }}.</p>
             <table v-else class="recent">
-              <caption class="sr">Dernières ventes du jour</caption>
+              <caption class="sr">Dernières ventes</caption>
               <thead><tr><th scope="col">Heure</th><th scope="col">Facture</th><th scope="col" class="num">Montant</th><th scope="col">Statut</th><th scope="col" class="act">Action</th></tr></thead>
               <tbody>
                 <template v-for="b in d.recent" :key="b.BillID">
@@ -102,7 +118,7 @@
 
 <script setup>
 // Page de vente : état de la caisse (ouvrir / clôturer) et chiffres du jour en petits encarts dépliables.
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import StatusPill from '../StatusPill.vue';
 import BillViewModal from '../BillViewModal.vue';
@@ -121,7 +137,39 @@ const off = useOffline();
 const m = (v) => money(v, session.settings);
 const root = ref(null);
 const open = ref(false);
-const d = ref(null);
+// base : vue par défaut (journée pour le titulaire, sa caisse pour un vendeur), qui alimente aussi les encarts ;
+// view : équipe ou caisse choisie dans le détail
+const base = ref(null);
+const view = ref(null);
+const sel = reactive({ team: '', sessionId: '' });
+const switching = ref(false);
+const d = computed(() => (sel.team || sel.sessionId ? view.value : base.value));
+const TABS = [{ code: '', label: 'Journée' }, { code: 'MATIN', label: 'Matin' }, { code: 'SOIR', label: 'Soir' }, { code: 'GARDE', label: 'Garde' }];
+const TEAM_NAMES = { MATIN: 'Matin', SOIR: 'Soir', GARDE: 'Garde' };
+const activeSession = computed(() => sel.sessionId || (base.value && !base.value.fullView ? base.value.sessionId : ''));
+const shownSessions = computed(() => {
+  const all = (base.value && base.value.sessions) || [];
+  return sel.team ? all.filter((s) => s.team === sel.team) : all;
+});
+const scopeTitle = computed(() => {
+  const x = d.value || base.value;
+  if (!x) return 'Activité du jour';
+  if (x.scope === 'SESSION') return (x.fullView ? 'Caisse ' : 'Ma caisse ') + (x.sessionNumber || '') + (x.teamLabel ? ' · ' + x.teamLabel : '');
+  if (x.scope === 'TEAM') return 'Équipe ' + (TEAM_NAMES[x.team] || x.teamLabel || '');
+  return 'Activité du jour';
+});
+async function select(team, sessionId) {
+  sel.team = team || '';
+  sel.sessionId = sessionId || '';
+  if (!sel.team && !sel.sessionId) return;
+  switching.value = true;
+  try {
+    view.value = await api.get('/dashboard/activity', { team: sel.team, sessionId: sel.sessionId });
+    error.value = '';
+  } catch (e) {
+    error.value = (e && e.message) || 'Chiffres indisponibles.';
+  } finally { switching.value = false; }
+}
 const error = ref('');
 const loading = ref(false);
 let timer = null;
@@ -156,13 +204,13 @@ const since = computed(() => {
   if (!t) return '';
   return String(t).slice(0, 10) === todayStr() ? 'depuis ' + hhmm(t) : 'depuis le ' + String(t).slice(8, 10) + '/' + String(t).slice(5, 7) + ' ' + hhmm(t);
 });
-const todayLabel = computed(() => new Date((d.value ? d.value.date : todayStr()) + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
+const todayLabel = computed(() => new Date((base.value ? base.value.date : todayStr()) + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
 // évolution des ventes par rapport à la veille : flèche + texte, jamais la couleur seule
 const signed = (p) => (p === null || p === undefined ? '' : (p > 0 ? '▲ +' : p < 0 ? '▼ ' : '= ') + String(p).replace('.', ',') + ' %');
 
 const chips = computed(() => {
-  if (!d.value) return [{ key: 'l', label: 'Ventes du jour', value: '…' }];
-  const k = d.value.kpis, y = d.value.yesterday, last = d.value.recent[0];
+  if (!base.value) return [{ key: 'l', label: 'Ventes du jour', value: '…' }];
+  const k = base.value.kpis, y = base.value.yesterday, last = base.value.recent[0];
   const p = y ? y.changePct : null;
   return [
     { key: 'sales', label: 'Ventes nettes', value: m(k.sales), sub: fmtNum(k.orders) + ' fact.', trend: p === null ? '' : signed(p), trendCls: p > 0 ? 'up' : p < 0 ? 'down' : '' },
@@ -173,7 +221,7 @@ const chips = computed(() => {
 const kpis = computed(() => {
   const k = d.value.kpis, y = d.value.yesterday;
   return [
-    { label: 'Ventes nettes', value: m(k.sales), sub: (k.refundAmount ? 'brut ' + m(k.grossSales) + ' · ' : '') + (y ? 'veille : ' + m(y.sales) + (y.changePct === null ? '' : ' · ' + signed(y.changePct)) : '') },
+    { label: 'Ventes nettes', value: m(k.sales), sub: [k.refundAmount ? 'brut ' + m(k.grossSales) : '', y ? 'veille : ' + m(y.sales) + (y.changePct === null ? '' : ' · ' + signed(y.changePct)) : ''].filter(Boolean).join(' · ') },
     { label: 'Factures', value: fmtNum(k.orders), sub: y ? 'veille : ' + fmtNum(y.orders) : '' },
     { label: 'Panier moyen', value: m(k.avgBill), sub: y ? 'veille : ' + m(y.avgBill) : '' },
     { label: 'Marge brute', value: m(k.grossMargin), sub: k.sales ? Math.round((k.grossMargin / k.sales) * 100) + ' % des ventes' : '' },
@@ -191,7 +239,8 @@ async function refresh(silent = false) {
   if (!canSee.value || !off.online || loading.value) return;
   loading.value = true;
   try {
-    d.value = await api.get('/dashboard/today');
+    base.value = await api.get('/dashboard/activity');
+    if (sel.team || sel.sessionId) view.value = await api.get('/dashboard/activity', { team: sel.team, sessionId: sel.sessionId });
     error.value = '';
     lastLoad = Date.now();
   } catch (e) {
@@ -245,6 +294,17 @@ defineExpose({ refresh });
 .pHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .pHead h4 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
 .pHead h4 small { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: none; }
+.dTabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 8px; border-bottom: 1px solid var(--line); }
+.dTabs .tab { display: inline-flex; align-items: baseline; gap: 6px; border: none; border-bottom: 2px solid transparent; background: none; padding: 6px 10px; font-weight: 700; color: var(--muted); cursor: pointer; font-size: 12.5px; }
+.dTabs .tab small { font-weight: 600; font-size: 11px; }
+.dTabs .tab.on { color: var(--brand); border-bottom-color: var(--brand); }
+.sess { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 10px; }
+.sessL { font-size: 10px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); margin-right: 2px; }
+.sChip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--ink); padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.sChip small { color: var(--muted); font-size: 10.5px; }
+.sChip .dot { width: 7px; height: 7px; border-radius: 50%; background: #b8bec4; }
+.sChip.live .dot { background: var(--ok-ink, #2e7d32); }
+.sChip.on { border-color: var(--brand); background: var(--soft); box-shadow: 0 0 0 1px var(--brand) inset; }
 .kGrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .k { background: var(--softer); border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; display: grid; gap: 2px; }
 .kL { font-size: 10px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }

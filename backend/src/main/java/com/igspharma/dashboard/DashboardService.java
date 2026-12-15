@@ -563,6 +563,249 @@ public class DashboardService {
         }
     }
 
+    // ================================================ activité de la page de vente (« Détails »)
+
+    /** Session de caisse de la journée : chiffre net (ventes encaissées moins avoirs faits dans la session). */
+    public record ActivitySession(UUID id, String number, String team, String cashierName, String status, Instant openedAt,
+                                  Instant closedAt, long sales, long revenue, boolean mine) {
+    }
+
+    @Schema(description = "Indicateurs d'une caisse, d'une équipe ou de la journée")
+    public record ActivityKpis(long revenue, long grossRevenue, long sales, long averageBasket, long grossMargin,
+                               long discounts, long payerAmount, long voided, long voidedAmount, long refunds,
+                               long refundAmount, long itemsSold) {
+    }
+
+    /**
+     * @param scope    DAY (journée, minuit à minuit), TEAM (ventes de la journée faites par cette équipe : Matin + Soir +
+     *                 Garde + sans équipe = journée) ou SESSION (une caisse, toutes ses ventes)
+     * @param fullView le titulaire voit toutes les caisses ; un vendeur ne voit que la sienne
+     * @param teams    chiffre net de chaque équipe dans la journée (ventes moins avoirs du jour), pour les onglets
+     */
+    @Schema(description = "Activité de la page de vente : journée, équipe (matin, soir, garde) ou caisse")
+    public record Activity(LocalDate date, String scope, String team, UUID sessionId, String sessionNumber, boolean fullView,
+                           ActivityKpis kpis, ActivityKpis yesterday, List<PaymentLine> payments,
+                           List<ActivitySession> sessions, Map<String, Long> teams, List<SaleDtos.SaleResponse> recent) {
+    }
+
+    /**
+     * Chiffres de la page de vente. Le titulaire (droit cash:validate, ou un profil sans caisse comme le comptable) voit la
+     * journée, chaque équipe et chaque caisse ; un vendeur voit seulement sa caisse (en cours, sinon sa dernière du jour).
+     */
+    @Transactional(readOnly = true)
+    public Activity activity(LocalDate day, String team, UUID sessionId, UUID userId, boolean fullView) {
+        ZoneId zone = zone();
+        LocalDate date = day == null ? LocalDate.now(zone) : day;
+        Timestamp a = start(date, zone);
+        Timestamp b = start(date.plusDays(1), zone);
+        boolean today = date.equals(LocalDate.now(zone));
+        List<ActivitySession> all = jdbc.query("""
+                select cs.id, cs.number, cs.team, cs.cashier_id, cs.cashier_name, cs.status, cs.opened_at, cs.closed_at,
+                       (select count(*) from sales s where s.session_id = cs.id and s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA')),
+                       coalesce((select sum(s.total) from sales s where s.session_id = cs.id and s.status = 'COMPLETED'
+                                 and s.kind in ('SALE', 'VISA')), 0)
+                       - coalesce((select sum(cn.total) from credit_notes cn where cn.session_id = cs.id), 0)
+                from cash_sessions cs
+                where (cs.opened_at >= ? and cs.opened_at < ?) or (? and cs.status = 'OPEN')
+                   or exists (select 1 from sales x where x.session_id = cs.id and x.completed_at >= ? and x.completed_at < ?)
+                order by cs.opened_at
+                """, (rs, i) -> {
+            UUID cashier = rs.getObject(4, UUID.class);
+            Timestamp closed = rs.getTimestamp(8);
+            return new ActivitySession(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(5),
+                    rs.getString(6), rs.getTimestamp(7).toInstant(), closed == null ? null : closed.toInstant(), rs.getLong(9),
+                    rs.getLong(10), userId.equals(cashier));
+        }, a, b, today, a, b);
+        List<ActivitySession> visible = fullView ? all : all.stream().filter(ActivitySession::mine).toList();
+        String t = team == null || team.isBlank() ? null : team.trim().toUpperCase();
+        ActivitySession chosen = sessionId == null ? null : visible.stream().filter(s -> s.id().equals(sessionId)).findFirst()
+                .orElseGet(() -> sessionOf(sessionId, userId, fullView));
+        if (!fullView && chosen == null) {
+            // vendeur : sa caisse en cours, sinon sa dernière caisse du jour
+            chosen = visible.stream().filter(s -> "OPEN".equals(s.status())).findFirst()
+                    .orElse(visible.isEmpty() ? null : visible.get(visible.size() - 1));
+        }
+        Map<String, Long> teams = new LinkedHashMap<>();
+        if (fullView) {
+            // ventes du jour par équipe (équipe de la caisse au moment de la vente), avoirs du jour par équipe de leur caisse
+            jdbc.query("""
+                    select coalesce(team, 'SANS_EQUIPE'), sum(total) from sales
+                    where status = 'COMPLETED' and kind in ('SALE', 'VISA') and completed_at >= ? and completed_at < ?
+                    group by 1
+                    """, rs -> {
+                teams.merge(rs.getString(1), rs.getLong(2), Long::sum);
+            }, a, b);
+            jdbc.query("""
+                    select coalesce(x.team, 'SANS_EQUIPE'), sum(cn.total) from credit_notes cn
+                    left join cash_sessions x on x.id = cn.session_id
+                    where cn.created_at >= ? and cn.created_at < ?
+                    group by 1
+                    """, rs -> {
+                teams.merge(rs.getString(1), -rs.getLong(2), Long::sum);
+            }, a, b);
+        }
+        List<UUID> recentIds;
+        ActivityKpis k;
+        ActivityKpis y = null;
+        List<PaymentLine> pays;
+        String scope;
+        if (chosen != null) {
+            scope = "SESSION";
+            Filter fl = Filter.session(chosen.id());
+            k = scopeKpis(fl);
+            pays = scopePayments(fl);
+            recentIds = recentIds(fl);
+            t = chosen.team();
+        } else if (!fullView) {
+            scope = "SESSION";
+            k = new ActivityKpis(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            pays = List.of();
+            recentIds = List.of();
+        } else if (t != null) {
+            scope = "TEAM";
+            Filter fl = Filter.team(t, a, b);
+            k = scopeKpis(fl);
+            pays = scopePayments(fl);
+            recentIds = recentIds(fl);
+        } else {
+            scope = "DAY";
+            k = of(kpis(date, date));
+            y = of(kpis(date.minusDays(1), date.minusDays(1)));
+            pays = payments(date, date);
+            recentIds = jdbc.queryForList("""
+                    select id from sales where status in ('COMPLETED', 'VOIDED') and kind in ('SALE', 'VISA')
+                      and completed_at >= ? and completed_at < ? order by completed_at desc limit 10
+                    """, UUID.class, a, b);
+        }
+        return new Activity(date, scope, t, chosen == null ? null : chosen.id(), chosen == null ? null : chosen.number(),
+                fullView, k, y, pays, visible, teams, sales.responses(recentIds));
+    }
+
+    /** Session hors de la journée demandée (garde de la veille, caisse plus ancienne) : la sienne, ou toutes pour le titulaire. */
+    private ActivitySession sessionOf(UUID id, UUID userId, boolean fullView) {
+        List<ActivitySession> one = jdbc.query("""
+                select cs.id, cs.number, cs.team, cs.cashier_id, cs.cashier_name, cs.status, cs.opened_at, cs.closed_at
+                from cash_sessions cs where cs.id = ?
+                """, (rs, i) -> {
+            Timestamp closed = rs.getTimestamp(8);
+            return new ActivitySession(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(5),
+                    rs.getString(6), rs.getTimestamp(7).toInstant(), closed == null ? null : closed.toInstant(), 0, 0,
+                    userId.equals(rs.getObject(4, UUID.class)));
+        }, id);
+        if (one.isEmpty()) {
+            throw ApiException.notFound("Session de caisse");
+        }
+        if (!fullView && !one.get(0).mine()) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Chiffres réservés à votre caisse");
+        }
+        return one.get(0);
+    }
+
+    private static ActivityKpis of(Kpis k) {
+        return new ActivityKpis(k.revenue(), k.grossRevenue(), k.sales(), k.averageBasket(), k.grossMargin(), k.discounts(),
+                k.payerAmount(), k.voided(), k.voidedAmount(), k.refunds(), k.refundAmount(), k.itemsSold());
+    }
+
+    /**
+     * Périmètre du détail : conditions SQL sur la vente (alias {@code s}) encaissée, la vente annulée et l'avoir (alias
+     * {@code cn}), avec leurs paramètres.
+     */
+    private record Filter(String sale, Object[] saleArgs, String voided, Object[] voidedArgs, String note, Object[] noteArgs) {
+
+        /** Une caisse : toutes ses ventes, annulations et avoirs, quel que soit le jour. */
+        static Filter session(UUID id) {
+            Object[] one = {id};
+            return new Filter("s.session_id = ?", one, "s.session_id = ?", one, "cn.session_id = ?", one);
+        }
+
+        /** Une équipe dans la journée [a, b) : ventes faites par l'équipe, avoirs faits dans une de ses caisses. */
+        static Filter team(String team, Timestamp a, Timestamp b) {
+            boolean none = "SANS_EQUIPE".equals(team);
+            String t = none ? "s.team is null" : "s.team = ?";
+            String n = none ? "(cn.session_id is null or exists (select 1 from cash_sessions x where x.id = cn.session_id and x.team is null))"
+                    : "exists (select 1 from cash_sessions x where x.id = cn.session_id and x.team = ?)";
+            Object[] day = {a, b};
+            Object[] withTeam = {team, a, b};
+            return new Filter(t + " and s.completed_at >= ? and s.completed_at < ?", none ? day : withTeam,
+                    t + " and coalesce(s.voided_at, s.completed_at) >= ? and coalesce(s.voided_at, s.completed_at) < ?",
+                    none ? day : withTeam,
+                    "cn.created_at >= ? and cn.created_at < ? and " + n, none ? day : new Object[]{a, b, team});
+        }
+    }
+
+    /** Indicateurs du périmètre (mêmes règles que {@link #kpis} : chiffre net des avoirs, annulations à part). */
+    private ActivityKpis scopeKpis(Filter f) {
+        Map<String, Object> s = jdbc.queryForMap("""
+                select coalesce(sum(s.total), 0) as revenue,
+                       count(*) filter (where not exists (select 1 from sale_lines l where l.sale_id = s.id)
+                                        or exists (select 1 from sale_lines l where l.sale_id = s.id
+                                                   and l.returned_qty < l.quantity)) as n,
+                       coalesce(sum(case when s.kind = 'SALE' then s.total - s.cost_total else 0 end), 0) as margin,
+                       coalesce(sum(s.discount_total), 0) as discounts, coalesce(sum(s.payer_amount), 0) as payer
+                from sales s where s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA') and %s
+                """.formatted(f.sale()), f.saleArgs());
+        Map<String, Object> v = jdbc.queryForMap("""
+                select count(*) as n, coalesce(sum(s.total), 0) as amount from sales s
+                where s.status = 'VOIDED' and s.kind in ('SALE', 'VISA') and %s
+                """.formatted(f.voided()), f.voidedArgs());
+        Map<String, Object> r = jdbc.queryForMap("""
+                select count(*) as n, coalesce(sum(cn.total), 0) as amount, coalesce(sum(%s), 0) as margin
+                from credit_notes cn join sales s on s.id = cn.sale_id where %s
+                """.formatted(REFUND_MARGIN, f.note()), f.noteArgs());
+        Long items = jdbc.queryForObject("""
+                select coalesce(sum(l.quantity - l.returned_qty), 0) from sale_lines l join sales s on s.id = l.sale_id
+                where s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA') and %s
+                """.formatted(f.sale()), Long.class, f.saleArgs());
+        long gross = ((Number) s.get("revenue")).longValue();
+        long refundAmount = ((Number) r.get("amount")).longValue();
+        long revenue = gross - refundAmount;
+        long n = ((Number) s.get("n")).longValue();
+        return new ActivityKpis(revenue, gross, n, n == 0 ? 0 : Math.max(0, revenue) / n,
+                ((Number) s.get("margin")).longValue() - ((Number) r.get("margin")).longValue(),
+                ((Number) s.get("discounts")).longValue(), ((Number) s.get("payer")).longValue(),
+                ((Number) v.get("n")).longValue(), ((Number) v.get("amount")).longValue(), ((Number) r.get("n")).longValue(),
+                refundAmount, items == null ? 0 : items);
+    }
+
+    /** Encaissé, remboursé et net par mode pour le périmètre (même règle que {@link #payments}). */
+    private List<PaymentLine> scopePayments(Filter f) {
+        Map<String, long[]> by = new LinkedHashMap<>();
+        jdbc.query("""
+                select p.method, sum(p.amount), count(distinct s.id), coalesce(sum(p.fee_amount), 0)
+                from sale_payments p join sales s on s.id = p.sale_id
+                where s.status = 'COMPLETED' and s.kind in ('SALE', 'VISA') and %s
+                group by 1
+                """.formatted(f.sale()), rs -> {
+            long[] x = by.computeIfAbsent(rs.getString(1), key -> new long[5]);
+            x[0] += rs.getLong(2);
+            x[2] += rs.getLong(3);
+            x[4] += rs.getLong(4);
+        }, f.saleArgs());
+        jdbc.query("""
+                select case when x ->> 'method' = 'CUSTOMER_CREDIT' then 'CREDIT' else x ->> 'method' end,
+                       sum((x ->> 'amount')::bigint), count(distinct cn.id)
+                from credit_notes cn cross join lateral jsonb_array_elements(%s) x
+                where %s
+                group by 1
+                """.formatted(CreditNote.SPLIT_SQL, f.note()), rs -> {
+            long[] x = by.computeIfAbsent(rs.getString(1), key -> new long[5]);
+            x[1] += rs.getLong(2);
+            x[3] += rs.getLong(3);
+        }, f.noteArgs());
+        return by.entrySet().stream()
+                .map(e -> new PaymentLine(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[0] - e.getValue()[1],
+                        e.getValue()[2], e.getValue()[3], e.getValue()[4]))
+                .sorted(Comparator.comparingLong(PaymentLine::net).reversed())
+                .toList();
+    }
+
+    private List<UUID> recentIds(Filter f) {
+        return jdbc.queryForList("""
+                select s.id from sales s where s.status in ('COMPLETED', 'VOIDED') and s.kind in ('SALE', 'VISA') and %s
+                order by coalesce(s.completed_at, s.created_at) desc limit 10
+                """.formatted(f.sale()), UUID.class, f.saleArgs());
+    }
+
     private static Timestamp start(LocalDate d, ZoneId zone) {
         return Timestamp.from(d.atStartOfDay(zone).toInstant());
     }

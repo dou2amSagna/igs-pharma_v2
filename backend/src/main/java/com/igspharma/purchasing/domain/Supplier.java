@@ -34,4 +34,7 @@ public class Supplier extends TenantAuditedEntity {
     @Column(nullable = false)
     private boolean active = true;
     private String notes;
+    /** Fichier de bon de commande accepté par l'extranet du fournisseur : CSV, PDF ou BOTH. */
+    @Column(nullable = false)
+    private String orderFormat = "CSV";
 }

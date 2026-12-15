@@ -15,6 +15,7 @@ import com.igspharma.common.api.ErrorCode;
 import com.igspharma.purchasing.domain.Supplier;
 import com.igspharma.reference.domain.GlobalProduct;
 import com.igspharma.reference.domain.GlobalProductRepository;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -64,12 +65,16 @@ public class DeliveryImportService {
      */
     public record Line(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw,
                        UUID productId, String productName, double score, long lastCost, List<Suggestion> suggestions,
-                       UUID refId, String refName, long refPrice) {
+                       UUID refId, String refName, long refPrice,
+                       @Schema(description = "Code-barres lu dans une colonne à part (EAN, GTIN, gencod)") String barcode) {
     }
 
     /** Produit du BL absent du catalogue : désignation (du BL ou du référentiel), code lu, prix d'achat et de vente. */
     public record NewProduct(@Size(max = 60) String code, @NotBlank @Size(max = 250) String name, Long purchasePrice,
-                             Long salePrice, UUID globalProductId) {
+                             Long salePrice, UUID globalProductId, @Size(max = 60) String barcode) {
+        public NewProduct(String code, String name, Long purchasePrice, Long salePrice, UUID globalProductId) {
+            this(code, name, purchasePrice, salePrice, globalProductId, null);
+        }
     }
 
     public record CreateProductsRequest(UUID supplierId, @NotEmpty @Size(max = 500) List<@Valid NewProduct> lines) {
@@ -90,7 +95,14 @@ public class DeliveryImportService {
     public record MatchLine(String code, String name, Double qty) {
     }
 
-    record Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw) {
+    record Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw, String barcode) {
+        Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw) {
+            this(code, name, qty, price, lot, expiry, raw, "");
+        }
+
+        Parsed withRaw(String r) {
+            return new Parsed(code, name, qty, price, lot, expiry, r, barcode);
+        }
     }
 
     private record Cat(Product p, Set<String> tokens, String first) {
@@ -99,7 +111,9 @@ public class DeliveryImportService {
     private static final Map<String, Pattern> HEADERS = new LinkedHashMap<>();
 
     static {
-        HEADERS.put("code", Pattern.compile("^(code|cip|ean|gtin|ref|reference|barcode|gencod)\\b"));
+        // code-barres universel avant le code article : « Code barre », « EAN13 », « GTIN » ne sont pas le code du fournisseur
+        HEADERS.put("barcode", Pattern.compile("^(ean|gtin|barcode|bar code|gencod|code ?barres?|code a barres?|cb|cip ?13|ean ?13)\\b"));
+        HEADERS.put("code", Pattern.compile("^(code|cip|ref|reference|art|article code|code article|cod)\\b"));
         HEADERS.put("name", Pattern.compile("(designation|libelle|produit|article|description|nom|denomination|product)"));
         HEADERS.put("lot", Pattern.compile("^(lot|n ?lot|numero de lot|batch)"));
         HEADERS.put("expiry", Pattern.compile("(per|peremption|exp|expiration|dluo|ddp|date limite)"));
@@ -166,6 +180,9 @@ public class DeliveryImportService {
                     map.put(k, col);
                 }
             }
+            if (!map.containsKey("code") && map.containsKey("barcode")) {
+                map.put("code", map.get("barcode"));
+            }
             if (!map.containsKey("name") && !map.containsKey("code")) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "Colonne « Désignation » ou « Code » introuvable : choisissez les colonnes");
             }
@@ -181,7 +198,7 @@ public class DeliveryImportService {
                 }
                 Parsed x = lineFrom(cells, map);
                 if (x != null) {
-                    parsed.add(new Parsed(x.code(), x.name(), x.qty(), x.price(), x.lot(), x.expiry(), String.join(" · ", cells)));
+                    parsed.add(x.withRaw(String.join(" · ", cells)));
                 }
             }
             Map<String, String> m = new LinkedHashMap<>();
@@ -236,12 +253,13 @@ public class DeliveryImportService {
         List<String> names = new ArrayList<>();
         for (NewProduct n : req.lines()) {
             String code = n.code() == null ? "" : n.code().replaceAll("\\s+", "");
+            String bar = n.barcode() == null ? "" : n.barcode().replaceAll("\\s+", "");
             String name = n.name().trim().replaceAll("\\s+", " ");
             // même produit deux fois dans le BL : une seule fiche
-            String key = code.isEmpty() ? "n:" + norm(name) : "c:" + code;
+            String key = !code.isEmpty() ? "c:" + code : !bar.isEmpty() ? "b:" + bar : "n:" + norm(name);
             CreatedProduct c = done.get(key);
             if (c == null) {
-                c = createOne(code, name, n, sup, globalSup);
+                c = createOne(code, bar, name, n, sup, globalSup);
                 done.put(key, c);
                 if (c.created()) {
                     names.add(c.name());
@@ -256,9 +274,9 @@ public class DeliveryImportService {
         return out;
     }
 
-    private CreatedProduct createOne(String code, String name, NewProduct n, UUID sup, UUID globalSup) {
-        Optional<Product> existing = code.isEmpty() ? Optional.empty()
-                : resolver.match(code, null, sup, globalSup).map(ProductCodeResolver.Match::product);
+    private CreatedProduct createOne(String code, String bar, String name, NewProduct n, UUID sup, UUID globalSup) {
+        Optional<Product> existing = code.isEmpty() && bar.isEmpty() ? Optional.empty()
+                : resolver.match(code, bar, null, sup, globalSup).map(ProductCodeResolver.Match::product);
         if (existing.isEmpty()) {
             existing = products.findFirstByNameIgnoreCase(name).filter(p -> p.getStatus() == ProductStatus.ACTIVE);
         }
@@ -266,7 +284,7 @@ public class DeliveryImportService {
         if (existing.isEmpty()) {
             ref = n.globalProductId() != null
                     ? globalProducts.findById(n.globalProductId()).filter(g -> g.getStatus() == GlobalProduct.Status.ACTIVE).orElse(null)
-                    : reference(code, globalSup).orElse(null);
+                    : reference(code, globalSup).or(() -> reference(bar, globalSup)).orElse(null);
             if (ref != null) {
                 existing = products.findByGlobalProductId(ref.getId());
             }
@@ -287,8 +305,10 @@ public class DeliveryImportService {
         }
         // EAN-8 / EAN-13 : code-barres de la boîte (scanné en caisse) ; autre code : code article du fournisseur
         boolean ean = code.matches("\\d{8}|\\d{13}");
-        if (ean && codes.stream().noneMatch(b -> b.code().equals(code)) && barcodes.findByCode(code).isEmpty()) {
-            codes.add(new CatalogDtos.BarcodeDto(CodeType.EAN, code));
+        for (String b : new String[]{bar, ean ? code : ""}) {
+            if (b.matches("\\d{8}|\\d{12,14}") && codes.stream().noneMatch(x -> x.code().equals(b)) && barcodes.findByCode(b).isEmpty()) {
+                codes.add(new CatalogDtos.BarcodeDto(CodeType.EAN, b));
+            }
         }
         int upb = ref == null ? 1 : Math.max(1, ref.getUnitsPerBox());
         Long retail = ref == null ? null : ref.getPublicPriceRetail();
@@ -409,7 +429,7 @@ public class DeliveryImportService {
                 x = lineFrom(List.of(l.split("\\s+")), Map.of());
             }
             if (x != null) {
-                out.add(new Parsed(x.code(), x.name(), x.qty(), x.price(), x.lot(), x.expiry(), l.length() > 200 ? l.substring(0, 200) : l));
+                out.add(x.withRaw(l.length() > 200 ? l.substring(0, 200) : l));
             }
         }
         return out;
@@ -437,6 +457,10 @@ public class DeliveryImportService {
         java.util.function.Function<String, String> get = k -> map.containsKey(k) && map.get(k) < cells.size() ? cells.get(map.get(k)) : null;
         String name = nz(get.apply("name")).trim();
         String code = nz(get.apply("code")).replaceAll("\\s", "");
+        String barcode = nz(get.apply("barcode")).replaceAll("\\s", "");
+        if (barcode.equals(code)) {
+            barcode = "";
+        }
         double qty = parseNum(get.apply("qty"));
         double price = parseNum(get.apply("price"));
         double amount = parseNum(get.apply("amount"));
@@ -506,7 +530,7 @@ public class DeliveryImportService {
         }
         name = name.replaceAll("\\s+", " ");
         return new Parsed(code, name.length() > 160 ? name.substring(0, 160) : name, qty, Double.isNaN(price) ? 0 : price,
-                lot.length() > 40 ? lot.substring(0, 40) : lot, expiry, "");
+                lot.length() > 40 ? lot.substring(0, 40) : lot, expiry, "", barcode.matches("\\d{8,14}") ? barcode : "");
     }
 
     /** « 1 450 », « 1.450,50 », « 1450.5 », « 12 600 F » → nombre */
@@ -573,9 +597,9 @@ public class DeliveryImportService {
     private Line match(Parsed l, List<Cat> cat, UUID supplierId, UUID globalSupplierId) {
         Product best = null;
         double score = 0;
-        if (!l.code().isBlank()) {
-            // par le code seulement : une désignation seulement proche (sans contrôle du dosage) ne vaut pas « code reconnu »
-            best = resolver.match(l.code(), null, supplierId, globalSupplierId).map(ProductCodeResolver.Match::product).orElse(null);
+        if (!l.code().isBlank() || !l.barcode().isBlank()) {
+            // code du fournisseur, puis code-barres universel ; une désignation seulement proche ne vaut pas « code reconnu »
+            best = resolver.match(l.code(), l.barcode(), null, supplierId, globalSupplierId).map(ProductCodeResolver.Match::product).orElse(null);
             score = best == null ? 0 : 1;
         }
         Set<String> ta = tokens(l.name());
@@ -590,11 +614,12 @@ public class DeliveryImportService {
         }
         List<Suggestion> sugg = ranked.stream().map(e -> new Suggestion(e.getKey().p().getId(), e.getKey().p().getName(),
                 Math.round(e.getValue() * 100) / 100.0)).toList();
-        GlobalProduct ref = best == null ? reference(l.code(), globalSupplierId).orElse(null) : null;
+        GlobalProduct ref = best == null ? reference(l.code(), globalSupplierId)
+                .or(() -> reference(l.barcode(), globalSupplierId)).orElse(null) : null;
         return new Line(l.code(), l.name(), l.qty(), l.price(), l.lot(), l.expiry(), l.raw(), best == null ? null : best.getId(),
                 best == null ? "" : best.getName(), score, best == null ? 0 : best.getPurchasePriceBox(), sugg,
                 ref == null ? null : ref.getId(), ref == null ? "" : refName(ref),
-                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox());
+                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox(), l.barcode());
     }
 
     /**

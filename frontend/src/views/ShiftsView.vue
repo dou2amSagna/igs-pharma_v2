@@ -49,12 +49,14 @@
       <button v-if="owner && row.Status === 'Closed' && row.Verified !== 'YES'" class="rowBtn" title="Marquer vérifiée" @click="verify(row)"><AppIcon name="check" :size="14" /></button>
       <button v-if="owner && row.Status === 'Closed'" class="rowBtn" title="Corriger le comptage" @click="correctCount(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="owner" class="rowBtn" title="Corriger le fond d'ouverture" @click="correctOpening(row)"><AppIcon name="wallet" :size="14" /></button>
+      <button v-if="canCorrectSales" class="rowBtn" title="Ventes de la session : corriger une vente (ligne ajoutée, retirée, quantité)" :aria-label="'Ventes de la session ' + row.ShiftID" @click="salesOf = row"><AppIcon name="list" :size="14" /></button>
     </template>
   </DataTable>
 
   <ShiftOpenModal v-if="opening" @close="opening = false" @opened="onOpened" />
   <ShiftCloseModal v-if="closing" :shift="closing" @close="closing = null" @closed="onClosed" />
   <ShiftSummaryModal v-if="summaryId" :id="summaryId" @close="summaryId = null" />
+  <ShiftSalesModal v-if="salesOf" :shift="salesOf" @close="salesOf = null" @changed="load" />
 </template>
 
 <script setup>
@@ -66,6 +68,7 @@ import StatusPill from '../components/StatusPill.vue';
 import ShiftOpenModal from '../components/shifts/ShiftOpenModal.vue';
 import ShiftCloseModal from '../components/shifts/ShiftCloseModal.vue';
 import ShiftSummaryModal from '../components/shifts/ShiftSummaryModal.vue';
+import ShiftSalesModal from '../components/shifts/ShiftSalesModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -81,12 +84,16 @@ const rows = ref(null);
 const closing = ref(null); // session à clôturer, figée au clic
 const opening = ref(false);
 const summaryId = ref(null);
+const salesOf = ref(null); // session dont on affiche les ventes (correction)
+// correction des ventes : droit « valider les caisses » (titulaire), vérifié aussi par le serveur
+const canCorrectSales = computed(() => session.isAdmin || ((session.permissions || {}).javaPermissions || []).includes('cash:validate'));
 const drawers = ref(null);
 const keepInDrawer = computed(() => String(session.settings.KeepCashInDrawer || '').toUpperCase() === 'YES');
-const corrText = (row) => { try { return JSON.parse(row.Corrections).map((c) => `${c.kind === 'count' ? 'Comptage' : 'Fond'} ${m(c.from)} → ${m(c.to)} par ${c.by} : ${c.reason}`).join('\n'); } catch (e) { return ''; } };
+const corrText = (row) => String(row.Corrections || '').split(' ; ').join('\n');
 const shift = computed(() => pos.openShift);
+const TEAM_LABEL = { MATIN: 'Matin', SOIR: 'Soir', GARDE: 'Garde' };
 const cols = computed(() => [
-  { key: 'ShiftID', label: 'Session' }, { key: 'Username', label: 'Utilisateur' }, { key: 'OpeningTime', label: 'Ouverture', format: fmtDate },
+  { key: 'ShiftID', label: 'Session' }, { key: 'Username', label: 'Utilisateur' }, { key: 'Team', label: 'Équipe', format: (v) => TEAM_LABEL[v] || v || '-' }, { key: 'OpeningTime', label: 'Ouverture', format: fmtDate },
   { key: 'ClosingTime', label: 'Clôture', format: fmtDate }, { key: 'OpeningCash', label: 'Fond de départ', num: true, format: (v) => m(v) },
   ...(owner.value ? [{ key: 'TotalSales', label: 'Ventes', num: true, format: (v) => (v === null ? '-' : m(v)) }, { key: 'ExpectedCash', label: 'Attendu', num: true, format: (v) => (v === null ? '-' : m(v)) }] : []),
   { key: 'ActualCash', label: 'Fond de clôture', num: true, format: (v) => (v === null || v === undefined ? '-' : m(v)) },

@@ -111,7 +111,8 @@ public final class SaleDtos {
                                String prescriptionNumber, String prescriber, String prescriptionCheckedBy,
                                String discountApprovedBy, String notes, String voidReason, String voidedBy,
                                Instant voidedAt, LocalDate validUntil, Instant createdAt, Instant completedAt,
-                               List<LineResponse> lines, List<PaymentResponse> payments, String verificationUrl) {
+                               List<LineResponse> lines, List<PaymentResponse> payments, String verificationUrl,
+                               @Schema(description = "Corrections faites après la clôture de la caisse") List<java.util.Map<String, Object>> corrections) {
     }
 
     public record VoidRequest(@NotBlank @Size(max = 300) String reason, String approvalToken) {

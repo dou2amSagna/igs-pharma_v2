@@ -114,6 +114,7 @@
       <div v-if="pos.sourceOrderId" class="hint" style="padding:6px 16px 0">Commande reprise : <b>{{ pos.sourceOrderId }}</b></div>
       <div v-if="pos.quoteId" class="hint" style="padding:6px 16px 0">Proforma : <b>{{ pos.quoteId }}</b> (transformée en vente à l'encaissement)</div>
       <div v-if="pos.custOrderId" class="hint" style="padding:6px 16px 0">Commande client : <b>{{ pos.custOrderId }}</b> (l'acompte est déduit à l'encaissement)</div>
+      <div v-if="pos.shopOrderNo" class="hint" style="padding:6px 16px 0">Boutique en ligne : <b>{{ pos.shopOrderNo }}</b> (prix de la boutique, livraison comprise)</div>
       <div v-if="pos.listedLines.length && !pos.prescriberId && !String(pos.prescriberName || '').trim()" class="rxWarn" role="status">
         <AppIcon name="alert" :size="15" /><span><b>Produit sur liste sans prescripteur</b> : la vente reste possible, le titulaire sera prévenu. Renseignez le prescripteur à l'encaissement si vous l'avez.</span>
       </div>

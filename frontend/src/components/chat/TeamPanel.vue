@@ -134,4 +134,8 @@ onBeforeUnmount(() => { document.removeEventListener('mousedown', onDoc); docume
 .tpFoot { display: flex; gap: 4px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 8px; }
 .tpVisio { width: 100%; justify-content: center; }
 .tpNote { color: var(--muted); font-size: 11px; text-align: center; }
+/* téléphone et tablette : panneau calé sur le bord droit de la fenêtre, au-dessus des onglets du bas */
+@media (max-width: 900px) {
+  .tpMenu { position: fixed; top: 64px; right: 8px; left: auto; width: min(400px, calc(100vw - 16px)); max-height: calc(100dvh - 64px - 84px); }
+}
 </style>

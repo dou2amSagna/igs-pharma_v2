@@ -261,7 +261,9 @@ export function shiftFromJava(s) {
     Status: SESSION_STATUS[s.status] || s.status, JavaStatus: s.status, Validated: yn(!!s.validatedAt), ValidatedBy: s.validatedBy || '',
     Notes: s.notes || '', TotalSales: n(sum.salesTotal ?? sum.total), CashSales: n(sum.cash ?? sum.CASH), Summary: sum,
     OriginalClosing: sum.cashierCountedCash ?? '', OriginalOpening: sum.cashierOpeningFloat ?? '',
-    Corrections: (sum.corrections || []).map((c) => `${c.what === 'COUNT' ? 'Comptage' : 'Fond'} ${c.from} → ${c.to} par ${c.by} : ${c.reason}`).join(' ; ')
+    Corrections: (sum.corrections || []).map((c) => c.what === 'SALE'
+      ? `Vente ${c.sale} corrigée (${c.difference > 0 ? '+' : ''}${c.difference}) : attendu ${c.from} → ${c.to} par ${c.by} : ${c.reason}`
+      : `${c.what === 'COUNT' ? 'Comptage' : 'Fond'} ${c.from} → ${c.to} par ${c.by} : ${c.reason}`).join(' ; ')
   };
 }
 

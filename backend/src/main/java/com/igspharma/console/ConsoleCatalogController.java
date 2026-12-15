@@ -50,6 +50,7 @@ public class ConsoleCatalogController {
     private final CatalogClassifyService classifier;
     private final ImportService imports;
     private final TenantAdminService tenants;
+    private final com.igspharma.reference.SupplierCodeSyncService supplierCodes;
 
     // ----------------------------------------------------- catalogue de référence
 
@@ -132,6 +133,21 @@ public class ConsoleCatalogController {
     public ReferenceCatalogService.SupplierResponse updateSupplier(@PathVariable UUID id,
                                                                    @Valid @RequestBody ReferenceCatalogService.SupplierRequest req) {
         return reference.saveSupplier(id, req);
+    }
+
+    @Operation(summary = "Codes article des grossistes (« CIP fournisseur ») connus du référentiel, par grossiste")
+    @GetMapping("/reference/supplier-codes")
+    public List<com.igspharma.reference.SupplierCodeSyncService.SupplierStat> supplierCodeStats() {
+        return TenantContext.asPlatform(supplierCodes::stats);
+    }
+
+    @Operation(summary = "Synchroniser les codes fournisseurs : récolte des codes appris par les pharmacies et pré-remplissage "
+            + "de toutes les pharmacies (un code déjà saisi n'est jamais remplacé)")
+    @PreAuthorize(ConsoleRoles.WRITE)
+    @PostMapping("/reference/supplier-codes/sync")
+    public com.igspharma.reference.SupplierCodeSyncService.SyncResult syncSupplierCodes(
+            @RequestParam(defaultValue = "true") boolean harvest, @RequestParam(defaultValue = "true") boolean prefill) {
+        return TenantContext.asPlatform(() -> supplierCodes.sync(harvest, prefill));
     }
 
     @Operation(summary = "Listes de référence (formes, unités de détail, motifs, rubriques, équipes…)")

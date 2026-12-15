@@ -1,5 +1,5 @@
 // Comptage de caisse : coupures FCFA, total d'une grille et montant en lettres (ouverture et clôture).
-import { num, money } from './format.js';
+import { num, money, fmtDate, fmtNum } from './format.js';
 import { numberToWords } from './print.js';
 
 export const DENOMS = [10000, 5000, 2000, 1000, 500, 250, 200, 100, 50, 25, 10, 5];
@@ -52,4 +52,41 @@ export function closeText(r, s = {}) {
     if (!f.blind && f.difference !== null) L.push(`Écart : ${f.difference ? signed(f.difference, s) : 'aucun'}` + (sh.DifferenceReason ? ` (${sh.DifferenceReason})` : ''));
   } else L.push('Caisse encore ouverte.');
   return L.join('\n');
+}
+
+/**
+ * Lignes « libellé / valeur » du résumé d'une session (réponse de /shifts/:id/summary), affichées à l'écran, imprimées
+ * et mises dans le PDF du ticket de clôture. Clôture à l'aveugle : ni ventes par mode, ni attendu, ni écart.
+ */
+export function shiftSummaryRows(r, settings = {}) {
+  const m = (v) => fmtMoney(v, settings);
+  const s = r.shift, x = r.summary, f = closeFigures(r);
+  const out = [['Ouverture', fmtDate(s.OpeningTime) + ' par ' + s.Username], ['Clôture', fmtDate(s.ClosingTime) || '-'], ['Fond de caisse de départ', m(s.OpeningCash)], ['Factures', x.billCount]];
+  if (!x.blind) {
+    out.push(...(x.byMode || []).map((b) => ['Ventes ' + b.mode, b.refunded ? m(b.total) + ' − ' + m(b.refunded) + ' remboursé = ' + m(b.net) : m(b.total)]), ['Total ventes', m(x.totalSales)],
+      ['Remboursements', m(x.refunds) + ((x.refundsByMode || []).length > 1 ? ' (' + x.refundsByMode.map((y) => y.mode + ' ' + m(y.total)).join(' + ') + ')' : (x.refundsByMode || []).length ? ' (' + x.refundsByMode[0].mode + ')' : '')], ['Acomptes / crédits (espèces)', m(x.cashOther)],
+      ['Apports', m(x.cashIn)], ['Retraits vers le coffre', m(x.cashOut)], ['Dépenses espèces', m(x.cashExpenses)], ...(x.supplierCash ? [['Fournisseurs payés du tiroir', m(x.supplierCash)]] : []), ['Espèces attendues', m(x.expectedCash)]);
+  }
+  (r.movements || []).forEach((mv) => out.push([mv.Type + ' · ' + mv.Reason, m(mv.Amount)]));
+  if (s.Status === 'Closed') {
+    out.push(['Comptage', f.included ? 'tout le tiroir, fond compris' : 'recette ' + m(f.drawer) + ' + fond mis de côté ' + m(f.setAside)]);
+    out.push(['Fond de caisse de clôture', m(s.ActualCash)], ['En lettres', cashWords(s.ActualCash)]);
+    if (s.OriginalClosing) out.push(['Comptage du caissier', m(s.OriginalClosing)]);
+    out.push(['Recette nette des ventes (espèces)', m(f.net)]);
+    if (!x.blind) {
+      if (f.expectedNet !== null) out.push(['Recette attendue (espèces)', m(f.expectedNet)]);
+      out.push(['Écart', m(s.Difference)]);
+      if (s.DifferenceReason) out.push(['Justification de l\'écart', s.DifferenceReason]);
+      if (num(s.OpeningGap)) out.push(['Écart à l\'ouverture', m(s.OpeningGap)]);
+    }
+    out.push(['Espèces', s.KeepInDrawer === 'YES' ? 'gardées dans le tiroir' : 'au coffre : ' + m(num(s.ActualCash) - num(s.OpeningCash))]);
+  }
+  // relevés de conservation saisis à la clôture
+  (r.readings || []).forEach((rd) => out.push([rd.label || rd.typeCode, fmtNum(rd.value) + ' ' + (rd.unit || '') + (rd.outOfRange ? ' (hors plage)' : '')]));
+  return { id: s.ShiftID, user: s.Username, rows: out, closed: s.Status === 'Closed' };
+}
+
+/** Courte légende du message WhatsApp qui porte le PDF du ticket de clôture. */
+export function closeCaption(sum, s = {}) {
+  return (sum.closed ? 'Clôture de caisse ' : 'Résumé de caisse ') + sum.id + ' · ' + sum.user + ' · ' + (s.BusinessName || 'Pharmacie');
 }

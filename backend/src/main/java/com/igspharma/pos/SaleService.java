@@ -151,6 +151,12 @@ public class SaleService {
                 }
                 if (kind == SaleKind.VISA && r.unitPrice() != null) {
                     unitPrice = r.unitPrice();
+                } else if (r.unitPrice() != null && p.getAttributes() != null && Boolean.TRUE.equals(p.getAttributes().get("freePrice"))) {
+                    // article de service à prix libre (frais de livraison de la boutique en ligne) : pas un prix modifié
+                    if (r.unitPrice() < 0) {
+                        throw new ApiException(ErrorCode.VALIDATION_FAILED, "Prix invalide : " + p.getName());
+                    }
+                    unitPrice = r.unitPrice();
                 } else if (r.unitPrice() != null && r.unitPrice() != unitPrice) {
                     // prix modifié à la caisse : prix catalogue gardé sur la ligne, droit contrôlé à l'encaissement
                     l.setListPrice(unitPrice);
@@ -468,7 +474,8 @@ public class SaleService {
 
     /**
      * Reçu au client enregistré dont le WhatsApp (sinon le mobile) est connu, par le WhatsApp Business de la pharmacie ou
-     * d'IGS. Le message ne cite pas les médicaments (secret médical) : n°, date, nombre d'articles, montants.
+     * d'IGS : le ticket de caisse part en PDF joint, à son seul numéro ; le texte du message (n°, date, total) ne cite pas
+     * les médicaments (secret médical, il s'affiche dans les notifications du téléphone).
      */
     private void notifyCustomerReceipt(Sale s, Draft d, List<SalePayment> paid) {
         Customer c = d.customer();
@@ -479,20 +486,17 @@ public class SaleService {
         if (com.igspharma.whatsapp.WhatsAppService.normPhone(to) == null) {
             return;
         }
-        int items = d.lines().stream().mapToInt(SaleLine::getQuantity).sum();
         long credit = paid.stream().filter(p -> p.getMethod() == PaymentMethod.CREDIT).mapToLong(SalePayment::getAmount).sum();
         StringBuilder b = new StringBuilder("🧾 ").append(ownerAlerts.pharmacyName())
-                .append("\nBonjour ").append(c.getName()).append(", merci de votre visite.")
-                .append("\nReçu ").append(s.getNumber()).append(" du ").append(ownerAlerts.time(s.getCompletedAt() == null ? Instant.now() : s.getCompletedAt()))
-                .append("\n").append(items).append(" article(s) · Total ").append(money(s.getTotal()));
-        if (s.getPayerAmount() > 0) {
-            b.append("\nPart prise en charge : ").append(money(s.getPayerAmount())).append(" · votre part : ").append(money(s.getPatientAmount()));
-        }
+                .append("\nBonjour ").append(c.getName()).append(", merci de votre visite. Votre reçu ").append(s.getNumber())
+                .append(" du ").append(ownerAlerts.time(s.getCompletedAt() == null ? Instant.now() : s.getCompletedAt()))
+                .append(" (total ").append(money(s.getTotal())).append(") est joint en PDF.");
         if (credit > 0) {
             b.append("\nÀ crédit sur votre compte : ").append(money(credit));
         }
         try {
-            whatsapp.queue("SALE_RECEIPT", to, c.getName(), b.toString(), "Sale", s.getId().toString());
+            whatsapp.queue("SALE_RECEIPT", to, c.getName(), b.toString(), "Sale", s.getId().toString(),
+                    com.igspharma.whatsapp.WhatsAppAttachments.RECEIPT, s.getId().toString());
         } catch (RuntimeException e) {
             // le reçu WhatsApp est un plus : la vente reste enregistrée
         }
@@ -909,6 +913,20 @@ public class SaleService {
                 ps.getOrDefault(s.getId(), List.of())));
     }
 
+    /** Ventes complètes (lignes, paiements) dans l'ordre des identifiants donnés, en trois requêtes. */
+    @Transactional(readOnly = true)
+    public List<SaleResponse> responses(List<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, Sale> byId = sales.findAllById(ids).stream().collect(Collectors.toMap(Sale::getId, s -> s));
+        Map<UUID, List<SaleLine>> ls = lines.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SaleLine::getSaleId));
+        Map<UUID, List<SalePayment>> ps = payments.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SalePayment::getSaleId));
+        return ids.stream().filter(byId::containsKey).map(id -> toResponse(byId.get(id), ls.getOrDefault(id, List.of()).stream()
+                .sorted(java.util.Comparator.comparingInt(SaleLine::getLineNo)).toList(),
+                ps.getOrDefault(id, List.of()))).toList();
+    }
+
     @Transactional(readOnly = true)
     public List<SaleDtos.CreditNoteResponse> creditNotes(UUID saleId) {
         Sale s = load(saleId);
@@ -1073,7 +1091,8 @@ public class SaleService {
                         l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations(),
                         l.getListPrice(), l.getPriceNote())).toList(),
                 ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
-                s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null);
+                s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null,
+                s.getCorrections() == null ? List.of() : s.getCorrections());
     }
 
     private static SaleDtos.CreditNoteResponse toCreditNote(CreditNote c, String saleNumber) {

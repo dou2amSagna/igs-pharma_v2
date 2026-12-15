@@ -144,11 +144,10 @@ ${s.ReceiptFooterText || s.Website || s.LegalMentions ? `<div class="ivFoot">${e
 
 export const fileName = (d) => (fiType(d.type).l.replace(/[^A-Za-zÀ-ÿ]+/g, '_') + '_' + d.no).replace(/[^\w.-]+/g, '_') + '.pdf';
 
-/** Texte du message WhatsApp qui accompagne le document. */
+/** Courte légende du message WhatsApp qui porte le PDF du document (le détail est dans le PDF, pas dans le texte). */
 export function waText(d, s = {}) {
   const T = fiType(d.type);
   const C = calcDoc(d);
-  return [`*${s.BusinessName || 'Pharmacie'}*`, `${T.l} ${d.no} du ${fmtDate(d.date)}`, d.client?.name ? 'Client : ' + d.client.name : '',
-    `Montant : ${money(C.total, s)}`, C.paid ? `Reste à payer : ${money(C.rest, s)}` : '', d.due && (d.type === 'DV' || d.type === 'PF') ? `Valable jusqu'au ${fmtDate(d.due)}` : '']
-    .filter(Boolean).join('\n');
+  return T.l + ' ' + d.no + ' du ' + fmtDate(d.date) + ' · ' + (s.BusinessName || 'Pharmacie') + ' (' + money(C.total, s) + ')'
+    + (d.due && (d.type === 'DV' || d.type === 'PF') ? ', valable jusqu\'au ' + fmtDate(d.due) : '');
 }

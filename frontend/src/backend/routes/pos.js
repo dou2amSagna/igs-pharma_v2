@@ -38,9 +38,9 @@ const heldToOrder = (s) => ({
   Status: 'Held', Notes: s.notes || '', CreatedBy: s.cashierName || '', InsurerID: s.payerId || '', CoverageRate: Number(s.coveragePct) || 0
 });
 
-route('GET', '/pos/bootstrap', async () => {
+route('GET', '/pos/bootstrap', async ({ query }) => {
   const [products, refs, custs, pm, held, shift, settings, prescribers, counters] = await Promise.all([
-    loadCatalog(),
+    loadCatalog({ fresh: query.fresh === '1' }),
     catalogRefs(),
     java.all('/customers', { active: true }, 200, 50).catch(() => []),
     payersAndMembers(),
@@ -75,8 +75,9 @@ async function saleRequest(p, extra = {}) {
     if (unit === 'UNIT' && String(i.unit) !== 'L1' && String(i.unit) !== 'unit') throw new Error('Un seul niveau de détail (plaquette, sachet…) est géré par article.');
     // prix modifié à la caisse : le serveur garde le prix catalogue sur la ligne et contrôle le droit (ou la validation PIN)
     const edited = !!i.priceEdited;
+    // article à prix libre (frais de livraison de la boutique en ligne) : prix saisi envoyé, sans être un prix modifié
     return { productId: i.productId, mode: unit, quantity: Math.round(Number(i.qty)), discountAmount: Math.round(Number(i.itemDiscount) || 0) || null,
-      unitPrice: edited ? Math.round(Number(i.price) || 0) : null, priceNote: edited ? String(i.priceNote || '').trim().slice(0, 200) || null : null,
+      unitPrice: edited || i.freePrice ? Math.round(Number(i.price) || 0) : null, priceNote: edited ? String(i.priceNote || '').trim().slice(0, 200) || null : null,
       // « Vendre quand même » à la caisse : au-delà du stock, le serveur passe le manque en stock négatif (à régulariser)
       outOfStock: i.outOfStock ? true : null };
   });
@@ -148,6 +149,8 @@ route('POST', '/sales', async ({ body }) => {
   const s = await java.post('/sales', await buildSale(body));
   // commande client retirée : rattachée à cette vente
   if (body.custOrderId) await collectOrder(body.custOrderId, s.id).catch(() => {});
+  // commande de la boutique en ligne : marquée encaissée (n° de vente) et payée
+  if (body.shopOrder) await java.post('/shop/orders/' + body.shopOrder + '/sale', { saleId: s.id }).catch(() => {});
   const out = saleFromJava(s, knownProducts());
   // ticket de dispensation automatique (Paramètres) pour la préparation
   if (settingsCache.get().AutoDispensingTicket === 'YES') out.kotNumbers = [await dispensingTicket(s.id, body.tableNumber).catch(() => null)].filter(Boolean);

@@ -10,6 +10,7 @@ export const NAV = [
   { path: 'quotes', module: 'quotes', label: 'Proformas (devis)', icon: 'bill', hide: true, component: () => import('./views/QuotesView.vue') },
   { path: 'depots', module: 'depots', label: 'Dépôts', icon: 'store', component: () => import('./views/DepotsView.vue') },
   { path: 'customer-orders', module: 'custorders', label: 'Commandes clients', icon: 'cart', component: () => import('./views/CustomerOrdersView.vue') },
+  { path: 'shop', module: 'shop', label: 'Boutique en ligne', icon: 'store', component: () => import('./views/ShopView.vue') },
   { path: 'duties', module: 'help', option: 'duties', label: 'Gardes de la pharmacie', icon: 'calendar', component: () => import('./views/DutiesView.vue') },
   { path: 'rx-register', module: 'rxregister', label: 'Ordonnancier', icon: 'rx', component: () => import('./views/RxRegisterView.vue') },
   { path: 'position', module: 'position', label: 'Position de la pharmacie', icon: 'pin', component: () => import('./views/PositionView.vue') },

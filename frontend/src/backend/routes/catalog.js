@@ -1,5 +1,5 @@
 // Catalogue : produits, catégories, rayons (zones), catalogue de référence.
-import { route } from '../registry.js';
+import { route, onMutation } from '../registry.js';
 import { java, call } from '../http.js';
 import { productFromJava, productToJava, dt } from '../mappers.js';
 
@@ -31,6 +31,12 @@ export async function catalogRefs(force = false) {
 const PAGE_SIZE = 500;
 const PARALLEL = 4;
 let catalogLoading = null;
+// catalogue gardé 30 s : passer d'un écran à l'autre (produits, stock, achats, caisse) ne recharge pas 7 000 articles ;
+// vidé à chaque écriture faite depuis ce poste (vente, BL, fiche…) et rechargé sur « Actualiser »
+const CATALOG_TTL = 30000;
+let catalogCache = null;
+export function invalidateCatalog() { catalogCache = null; }
+onMutation(invalidateCatalog);
 
 async function fetchCatalog() {
   const r = await catalogRefs();
@@ -71,15 +77,19 @@ async function fetchCatalog() {
   return out.sort((a, b) => coll.compare(a.ProductName, b.ProductName));
 }
 
-export async function loadCatalog() {
-  if (!catalogLoading) catalogLoading = fetchCatalog().finally(() => { catalogLoading = null; });
-  // chaque écran reçoit sa propre liste (il peut la trier ou la filtrer sans gêner les autres)
-  return (await catalogLoading).slice();
+export async function loadCatalog(opts = {}) {
+  // chaque écran reçoit sa propre liste et ses propres fiches (il peut les trier, filtrer ou modifier sans gêner les autres)
+  if (!opts.fresh && catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) return catalogCache.rows.map((p) => ({ ...p }));
+  if (!catalogLoading) {
+    const started = Date.now();
+    catalogLoading = fetchCatalog().then((rows) => { catalogCache = { at: started, rows }; return rows; }).finally(() => { catalogLoading = null; });
+  }
+  return (await catalogLoading).map((p) => ({ ...p }));
 }
 
 export const categoryFromJava = (c) => ({ CategoryID: c.id, CategoryName: c.name, ParentID: c.parentId || '', Icon: c.icon || '', SortOrder: c.sortOrder, Status: c.active ? 'Active' : 'Inactive' });
 
-route('GET', '/modules/products', async () => ({ rows: await loadCatalog() }));
+route('GET', '/modules/products', async ({ query }) => ({ rows: await loadCatalog({ fresh: query.fresh === '1' }) }));
 
 route('GET', '/products/:id', async ({ params }) => {
   const r = await catalogRefs();

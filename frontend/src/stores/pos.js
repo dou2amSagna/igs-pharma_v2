@@ -16,6 +16,8 @@ const emptyCart = () => ({
   received: '',
   // remise (motif), ordonnancier, proforma / commande client d'origine
   discountReason: '', patientName: '', patientAddress: '', prescriberId: '', prescriberName: '', rxDate: '', quoteId: '', custOrderId: '',
+  // commande de la boutique en ligne encaissée : id (rattachée à la vente), numéro BTQ-…, mode de paiement choisi par le client
+  shopOrder: '', shopOrderNo: '', shopPay: '',
   // validations d'un responsable (PIN) pour cette vente, ex. vente à crédit au-delà du crédit accordé : { 'credit:manage': { token, by } }
   approvals: {}
 });
@@ -54,7 +56,8 @@ export const usePos = defineStore('pos', {
   actions: {
     async load(force = false) {
       if (this.loaded && !force) return;
-      const r = await api.get('/pos/bootstrap');
+      // rechargement demandé : catalogue relu sur le serveur (sinon la copie de moins de 30 s suffit)
+      const r = await api.get('/pos/bootstrap', force ? { fresh: 1 } : undefined);
       const session = useSession();
       Object.assign(this, { products: r.products, categories: r.categories, tables: r.tables, customers: r.customers, insurers: r.insurers || [], prescribers: r.prescribers || [], countingLots: r.countingLots || {}, heldOrders: r.heldOrders, openShift: r.openShift, refreshedAt: r.refreshedAt });
       if (r.lists && Object.keys(r.lists).length) { session.lists = r.lists; session.listsLoaded = true; }
@@ -68,7 +71,7 @@ export const usePos = defineStore('pos', {
       if (useSession().has('pos')) return this.load(force);
       // invalidate() (BL, inventaire validés…) : rechargé au prochain appel, sinon le stock affiché resterait l'ancien
       if (this.products.length && this.loaded && !force) return;
-      const [p, c] = await Promise.all([api.get('/modules/products'), api.get('/modules/categories')]);
+      const [p, c] = await Promise.all([api.get('/modules/products', force ? { fresh: 1 } : undefined), api.get('/modules/categories')]);
       this.products = p.rows.filter((x) => x.Status === 'Active');
       this.categories = c.rows.filter((x) => x.Status === 'Active');
       this.loaded = true;
@@ -227,12 +230,30 @@ export const usePos = defineStore('pos', {
       this.pickCustomer(c || { CustomerID: o.CustomerID, CustomerName: o.CustomerName, Mobile: o.Mobile });
       this.custOrderId = o.CustOrderID;
     },
+    /**
+     * Commande de la boutique en ligne → panier : prix catalogue et prix de la boutique en remise de ligne, frais de
+     * livraison sur l'article de service « Frais de livraison » (prix libre), client et mode de paiement du client.
+     */
+    loadShopOrder(r) {
+      const o = r.order;
+      this.resetCart();
+      this.cart = this.linesFrom(r.lines.map((l) => ({ productId: l.productId, name: l.name, qty: l.qty, price: l.price, itemDiscount: l.itemDiscount })));
+      if (r.fee) {
+        const f = r.fee;
+        this.cart.push({ key: lineKey(f.productId, 'box'), unit: 'box', unitName: '', step: 1, stockQty: 1, outOfStock: false, drugList: '', productId: f.productId, name: f.name, category: '', productType: 'Service',
+          prescriptionRequired: 'NO', qty: 1, price: num(f.price), listPrice: num(f.price), priceEdited: false, freePrice: true, priceNote: '', reimbursable: false, itemDiscount: 0, taxRate: 0, notes: '' });
+      }
+      const promo = this.cart.some((c) => num(c.itemDiscount) > 0);
+      Object.assign(this, { customerName: o.name, customerMobile: o.phone, shopOrder: o.uuid, shopOrderNo: o.id,
+        shopPay: /Wave/.test(o.pay) ? 'Wave' : /Orange/.test(o.pay) ? 'Orange Money' : 'Espèces',
+        discountReason: promo ? 'Prix promo de la boutique en ligne' : '', notes: 'Boutique en ligne ' + o.id });
+    },
     resetCart() { Object.assign(this, emptyCart()); },
     payload(extra = {}) {
       return {
-        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, priceNote: c.priceNote || '', outOfStock: !!c.outOfStock || yes(useSession().settings.AllowNegativeStock) })),
+        items: this.cart.map((c) => ({ productId: c.productId, unit: c.unit, qty: c.qty, price: c.price, itemDiscount: c.itemDiscount, notes: c.notes, priceEdited: !!c.priceEdited, freePrice: !!c.freePrice, priceNote: c.priceNote || '', outOfStock: !!c.outOfStock || yes(useSession().settings.AllowNegativeStock) })),
         approvals: Object.fromEntries(Object.entries(this.approvals || {}).map(([k, v]) => [k, v.token])),
-        discountReason: this.discountReason, quoteId: this.quoteId, custOrderId: this.custOrderId,
+        discountReason: this.discountReason, quoteId: this.quoteId, custOrderId: this.custOrderId, shopOrder: this.shopOrder,
         patientName: this.patientName, patientAddress: this.patientAddress, prescriberId: this.prescriberId, prescriberName: this.prescriberName, rxDate: this.rxDate,
         orderType: this.orderType, tableNumber: this.needsCounter ? this.tableNumber : '',
         customerId: this.customerId, customerName: this.customerName, customerMobile: this.customerMobile,

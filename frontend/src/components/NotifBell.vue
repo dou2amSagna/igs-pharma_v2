@@ -46,8 +46,8 @@ import { fmtDate, num, daysUntil } from '../utils/format.js';
 /** Notifications du serveur : icône, gravité (bad / warn / info) et rubrique, par type de message. */
 const TYPE = {
   RX_NO_PRESCRIBER: ['rx', 'bad', 'Caisse'], WATCHED_SALE: ['eye', 'warn', 'Caisse'], PRICE_OVERRIDE: ['tag', 'warn', 'Caisse'], DISCOUNT_GRANTED: ['tag', 'warn', 'Caisse'],
-  SALE_CANCELLED: ['x', 'bad', 'Caisse'], DRAWER_OPENED: ['drawer', 'warn', 'Caisse'], CASH_GAP: ['alert', 'bad', 'Caisse'],
-  CASH_SESSION_OPENED: ['play', 'info', 'Caisse'], CASH_SESSION_CLOSED: ['lock', 'info', 'Caisse'],
+  SALE_CANCELLED: ['x', 'bad', 'Caisse'], SALE_CORRECTED: ['edit', 'warn', 'Caisse'], DRAWER_OPENED: ['drawer', 'warn', 'Caisse'], CASH_GAP: ['alert', 'bad', 'Caisse'],
+  CASH_SESSION_OPENED: ['play', 'info', 'Caisse'], CASH_SESSION_CLOSED: ['lock', 'info', 'Caisse'], SHOP_ORDER: ['store', 'info', 'Boutique en ligne'],
   STOCK_CONTROL_GAP: ['alert', 'bad', 'Stock'], STOCK_ALERT: ['box', 'warn', 'Stock'], DELIVERY_CORRECTED: ['truck', 'warn', 'Achats'],
   MONTHLY_STATEMENT: ['chart', 'info', 'Finances'], IMPORT_FINISHED: ['upload', 'info', 'Système'], SYNC_CONFLICT: ['refresh', 'warn', 'Système'],
   STAFF_REQUEST: ['users', 'warn', 'Personnel'], STAFF_REQUEST_REPLY: ['chat', 'info', 'Personnel'], LEAVE_REQUEST: ['calendar', 'warn', 'Personnel'],
@@ -255,4 +255,8 @@ onBeforeUnmount(() => {
 .nbX:hover { color: var(--danger, #d64545); }
 .nbCount { font-size: 12px; min-width: 22px; text-align: center; border-radius: 99px; padding: 1px 7px; background: var(--softer); color: var(--ink); }
 .nbRow.bad .nbCount { background: var(--danger, #d64545); color: #fff; }
+/* téléphone et tablette : la cloche n'est pas au bord de l'écran, le menu se cale sur le bord droit de la fenêtre */
+@media (max-width: 900px) {
+  .nbMenu { position: fixed; top: 64px; right: 8px; left: auto; width: min(380px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 64px - 84px); }
+}
 </style>

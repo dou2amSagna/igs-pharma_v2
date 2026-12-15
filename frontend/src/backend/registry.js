@@ -9,6 +9,9 @@
 import { realId } from './mappers.js';
 
 const ROUTES = [];
+// rappels après une écriture réussie (POST, PUT, DELETE) : caches à vider (catalogue…)
+const MUTATION_HOOKS = [];
+export function onMutation(fn) { MUTATION_HOOKS.push(fn); }
 
 export class NotConnectedError extends Error {
   constructor(method, url) {
@@ -59,5 +62,6 @@ export async function dispatch(method, url, body) {
     throw new NotConnectedError(method, url);
   }
   const out = await hit.handler({ params: hit.params, query: hit.query, body: body || {}, path: hit.path });
+  if (method !== 'GET') MUTATION_HOOKS.forEach((fn) => { try { fn(method, hit.path); } catch (e) { /* cache seulement */ } });
   return { ok: true, ...(Array.isArray(out) ? { rows: out } : out || {}) };
 }

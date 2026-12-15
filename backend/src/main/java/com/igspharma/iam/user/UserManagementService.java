@@ -7,7 +7,9 @@ import com.igspharma.common.api.PageResponse;
 import com.igspharma.common.tenant.TenantContext;
 import com.igspharma.common.util.Tokens;
 import com.igspharma.config.AppProperties;
+import com.igspharma.iam.Permission;
 import com.igspharma.iam.PermissionRepository;
+import com.igspharma.iam.PermissionResolver;
 import com.igspharma.iam.RefreshToken;
 import com.igspharma.iam.RefreshTokenService;
 import com.igspharma.iam.Role;
@@ -55,6 +57,7 @@ public class UserManagementService {
     private final PasswordEncoder passwordEncoder;
     private final AuditService audit;
     private final AppProperties props;
+    private final PermissionResolver resolver;
 
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> search(String q, User.Status status, Pageable pageable) {
@@ -68,6 +71,9 @@ public class UserManagementService {
 
     @Transactional
     public CreatedUserResponse create(UserDtos.CreateUserRequest req) {
+        if (byPharmacy()) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Les comptes sont créés par l'équipe IGS : demandez-le au support");
+        }
         Tenant tenant = currentTenant();
         if (tenant.getMaxUsers() != null && users.count() >= tenant.getMaxUsers()) {
             throw new ApiException(ErrorCode.USER_LIMIT_REACHED);
@@ -117,12 +123,28 @@ public class UserManagementService {
     public UserResponse assignRoles(UUID id, Set<UUID> roleIds) {
         User u = load(id);
         Set<Role> newRoles = resolveRoles(roleIds);
-        boolean self = id.equals(TenantContext.actorId())
-                && TenantContext.get().actorType() == TenantContext.ActorType.USER;
-        boolean hadOwner = u.getRoles().stream().anyMatch(r -> TITULAIRE.equals(r.getCode()));
+        boolean self = id.equals(TenantContext.actorId()) && byPharmacy();
+        boolean hadOwner = isOwner(u);
         boolean keepsOwner = newRoles.stream().anyMatch(r -> TITULAIRE.equals(r.getCode()));
         if (self && hadOwner && !keepsOwner) {
             throw new ApiException(ErrorCode.SELF_LOCKOUT);
+        }
+        if (byPharmacy()) {
+            Actor a = actor();
+            if (self && !a.owner()) {
+                throw new ApiException(ErrorCode.FORBIDDEN, "Vous ne pouvez pas changer votre propre profil");
+            }
+            if (!a.owner()) {
+                if (hadOwner || keepsOwner) {
+                    throw new ApiException(ErrorCode.FORBIDDEN, "Seul le titulaire peut attribuer ou retirer le profil titulaire");
+                }
+                for (Role r : newRoles) {
+                    if (!a.permissions().containsAll(r.getPermissions())) {
+                        throw new ApiException(ErrorCode.FORBIDDEN, "Le profil « " + r.getName()
+                                + " » donne des droits que vous n'avez pas : demandez au titulaire");
+                    }
+                }
+            }
         }
         List<String> before = u.getRoles().stream().map(Role::getCode).sorted().toList();
         u.setRoles(newRoles);
@@ -135,6 +157,7 @@ public class UserManagementService {
     @Transactional
     public CreatedUserResponse resetPassword(UUID id) {
         User u = load(id);
+        guardOwnerTarget(u);
         String temp = Tokens.temporaryPassword();
         Instant expires = Instant.now().plus(props.security().tempPasswordTtl());
         u.setPasswordHash(passwordEncoder.encode(temp));
@@ -153,6 +176,7 @@ public class UserManagementService {
     @Transactional
     public UserResponse setStatus(UUID id, User.Status status) {
         User u = load(id);
+        guardOwnerTarget(u);
         if (status == User.Status.SUSPENDED && id.equals(TenantContext.actorId())) {
             throw new ApiException(ErrorCode.SELF_LOCKOUT, "Impossible de suspendre son propre compte");
         }
@@ -166,7 +190,13 @@ public class UserManagementService {
         return UserResponse.of(u);
     }
 
-    // ------------------------------------------------- console uniquement
+    // ------------------------------------------------- droits individuels (console, et titulaire dans sa pharmacie)
+
+    /** Catalogue des droits, pour l'écran Équipe et droits de la pharmacie. */
+    @Transactional(readOnly = true)
+    public List<Permission> permissionCatalog() {
+        return permissions.findAllByOrderBySortOrder();
+    }
 
     @Transactional(readOnly = true)
     public List<UserDtos.PermissionOverrideResponse> listOverrides(UUID userId) {
@@ -179,10 +209,11 @@ public class UserManagementService {
 
     @Transactional
     public UserDtos.PermissionOverrideResponse setOverride(UUID userId, UserDtos.PermissionOverrideRequest req) {
-        load(userId);
+        User u = load(userId);
         if (!permissions.existsById(req.permissionCode())) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Droit inconnu : " + req.permissionCode());
         }
+        guardOverride(u, req.permissionCode(), req.granted());
         UserPermissionOverride o = overrides.findByUserIdAndPermissionCode(userId, req.permissionCode())
                 .orElseGet(UserPermissionOverride::new);
         o.setUserId(userId);
@@ -201,8 +232,57 @@ public class UserManagementService {
         UserPermissionOverride o = overrides.findById(overrideId)
                 .filter(x -> x.getUserId().equals(userId))
                 .orElseThrow(() -> ApiException.notFound("Droit individuel"));
+        // revenir au profil rend un droit retiré : mêmes garde-fous qu'une attribution
+        guardOverride(load(userId), o.getPermissionCode(), !o.isGranted());
         overrides.delete(o);
         audit.record("USER_PERMISSION_OVERRIDE_REMOVED", "User", userId, Map.of("permission", o.getPermissionCode()));
+    }
+
+    // ------------------------------------------------- garde-fous (pharmacie)
+
+    /** Auteur de l'action, dans sa pharmacie : titulaire ou non, et ses droits effectifs. */
+    private record Actor(boolean owner, Set<String> permissions) {
+    }
+
+    /** Action faite depuis la pharmacie (et non par l'équipe IGS dans la console). */
+    private static boolean byPharmacy() {
+        return TenantContext.get().actorType() == TenantContext.ActorType.USER;
+    }
+
+    private static boolean isOwner(User u) {
+        return u.getRoles().stream().anyMatch(r -> TITULAIRE.equals(r.getCode()));
+    }
+
+    private Actor actor() {
+        User me = users.findById(TenantContext.actorId()).orElseThrow(() -> new ApiException(ErrorCode.FORBIDDEN));
+        return new Actor(isOwner(me), resolver.effective(me, PermissionResolver.Channel.WEB));
+    }
+
+    /** Un responsable délégué (droit « users:manage » sans être titulaire) ne touche pas au compte du titulaire. */
+    private void guardOwnerTarget(User target) {
+        if (byPharmacy() && isOwner(target) && !target.getId().equals(TenantContext.actorId()) && !actor().owner()) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Seul le titulaire peut modifier le compte du titulaire");
+        }
+    }
+
+    /**
+     * Droits individuels donnés depuis la pharmacie : jamais sur son propre compte ni sur un titulaire (il a toujours
+     * tous les droits de son profil) ; un responsable délégué n'accorde que des droits qu'il a lui-même.
+     */
+    private void guardOverride(User target, String permission, boolean granting) {
+        if (!byPharmacy()) {
+            return;
+        }
+        if (target.getId().equals(TenantContext.actorId())) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Vous ne pouvez pas modifier vos propres droits");
+        }
+        if (isOwner(target)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Le titulaire a toujours tous les droits de son profil");
+        }
+        Actor a = actor();
+        if (granting && !a.owner() && !a.permissions().contains(permission)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Vous ne pouvez accorder que des droits que vous avez vous-même");
+        }
     }
 
     // ------------------------------------------------- utilitaires

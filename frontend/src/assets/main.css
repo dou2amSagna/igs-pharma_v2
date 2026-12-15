@@ -166,17 +166,41 @@ img.appTile{padding:0!important;background:none!important;border:0!important}
 .tableWrap{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;box-shadow:var(--shadow-sm)}
 .tableTools{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .tableTools .tSearch{position:relative;flex:1;min-width:170px;max-width:330px}
-.tableTools .tSearch input{padding-left:36px}
+.tableTools .tSearch input{padding-left:36px;width:100%}
 .tableTools .tSearch .lead{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--muted);display:flex}
 .tableTools .spacer{flex:1}
 .tCount{font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap}
 .tScroll{overflow-x:auto}
 table.dt{width:100%;border-collapse:collapse;font-size:13px}
-table.dt th{background:var(--th-bg);text-align:left;padding:9.5px 12px;font-size:11.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);white-space:nowrap;cursor:pointer;user-select:none;border-bottom:1px solid var(--line)}
+table.dt th{background:var(--th-bg);text-align:left;padding:9.5px 12px;font-size:11.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);white-space:normal;cursor:pointer;user-select:none;border-bottom:1px solid var(--line)}
 table.dt th .sArr{font-size:9px;margin-left:4px}
 table.dt td{padding:9.5px 12px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:middle}
 table.dt tbody tr:hover{background:var(--hover)}
 table.dt td.num,table.dt th.num{text-align:right}
+table.dt.compact th{padding:7px 8px;font-size:10.5px;letter-spacing:.2px}
+table.dt.compact td{padding:6px 8px;font-size:12.5px}
+table.dt td.wrap{white-space:normal;min-width:140px}
+table.dt td.clip{overflow:hidden;text-overflow:ellipsis}
+/* pas de défilement horizontal : les tableaux simples passent le texte à la ligne (les montants restent sur une ligne) ;
+   s'ils ne tiennent toujours pas, chaque ligne devient une fiche « libellé : valeur » (classe stacked, utils/tableFit.js).
+   Les DataTable (classe fit) replient d'abord leurs colonnes en sous-ligne. */
+table.dt:not(.fit) td{white-space:normal}
+table.dt td.num,table.dt th.num{white-space:nowrap}
+table.stacked{min-width:0 !important}
+table.stacked thead{display:none}
+table.stacked,table.stacked tbody,table.stacked tfoot,table.stacked tr{display:block;width:100%}
+table.stacked tr{border-bottom:1px solid var(--line);padding:6px 0}
+table.stacked tbody tr:hover{background:none}
+table.stacked td,table.stacked tfoot th{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border:none !important;padding:3px 12px !important;white-space:normal !important;text-align:right !important;max-width:none !important;width:auto !important}
+table.stacked td::before,table.stacked tfoot th::before{content:attr(data-label);flex:none;max-width:45%;text-align:left;font-size:11px;font-weight:700;letter-spacing:.2px;text-transform:uppercase;color:var(--muted)}
+table.stacked td[data-label=""]::before,table.stacked td:not([data-label])::before{display:none}
+table.stacked td:not([data-label]),table.stacked td[data-label=""]{justify-content:flex-start;text-align:left !important}
+table.stacked td .rowBtns{justify-content:flex-end;flex-wrap:wrap}
+/* colonne principale d'une DataTable en fiche : libellé au-dessus, sous-ligne des colonnes repliées en dessous */
+table.stacked td.dtMain{display:block;text-align:left !important}
+table.stacked td.dtMain::before{display:block;max-width:none;margin-bottom:2px}
+table.stacked td>*{min-width:0}
+table.dt small.sub{color:var(--muted);font-size:11.5px;font-weight:400;white-space:normal}
 .pager{display:flex;align-items:center;gap:8px;padding:10px 14px;justify-content:flex-end;font-size:12.5px;color:var(--muted)}
 .pager button{border:1px solid var(--line2);background:var(--card);border-radius:8px;padding:5px 10px;color:var(--ink);font-weight:600}
 .pager button:disabled{opacity:.4}
@@ -440,6 +464,47 @@ table.dt td.num,table.dt th.num{text-align:right}
 button:focus-visible,a:focus-visible,[tabindex]:focus-visible,summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .skipLink{position:absolute;left:8px;top:-60px;z-index:999;background:var(--brand);color:var(--brand-ink);padding:10px 16px;border-radius:10px;font-weight:700;text-decoration:none}
 .skipLink:focus{top:8px}
+/* panneau de filtres à droite (comme IGS v2 : Produits et autres listes à filtres nombreux) */
+.pfBadge{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:99px;background:var(--brand);color:var(--brand-ink);font-size:11px;font-weight:800;margin-left:4px}
+.pfChips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.pfChip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);background:var(--softer);border-radius:99px;padding:3px 6px 3px 10px;font-size:12px;font-weight:600;color:var(--ink)}
+.pfChip button{border:0;background:none;cursor:pointer;color:var(--muted);font-size:14px;line-height:1;padding:0 3px}
+.pfChip button:hover{color:var(--danger)}
+.pfScrim{position:fixed;inset:0;background:var(--scrim);z-index:80;animation:pfFade .18s}
+.pfPanel{position:fixed;top:0;right:0;bottom:0;width:min(400px,92vw);background:var(--card);color:var(--ink);z-index:81;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;animation:pfIn .22s ease-out;outline:none}
+.pfHead{display:flex;align-items:center;justify-content:space-between;padding:18px 20px 8px}
+.pfHead h3{margin:0;font-size:20px;display:flex;align-items:center}
+.pfX{border:0;background:none;cursor:pointer;font-size:26px;color:var(--ink);line-height:1;padding:0 4px;border-radius:6px}
+.pfBody{overflow:auto;padding:4px 20px 20px;flex:1}
+.pfReset{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2);background:var(--card);border-radius:8px;padding:5px 10px;font-weight:700;font-size:13px;cursor:pointer;color:var(--ink);margin:6px 0 4px}
+.pfSec{font-size:16px;font-weight:700;color:var(--muted);margin:16px 0 6px}
+.pfRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;cursor:pointer;font-size:14.5px}
+.pfRow .pfL{display:flex;align-items:center;gap:9px;min-width:0}
+.pfRow .pfI{width:20px;text-align:center;flex:none;font-size:15px}
+.pfRow small{color:var(--muted);font-size:12px;font-weight:600}
+.pfRow .switch{flex:none}
+.pfRow .switch .tr{width:44px;height:24px}
+.pfRow .switch .tr::after{width:19px;height:19px}
+.pfRow .switch input:checked+.tr::after{left:22px}
+.pfAmt{display:flex;align-items:center;gap:6px;margin:0 0 6px 29px;font-size:13px;color:var(--muted)}
+.pfAmt input{width:110px;padding:5px 8px}
+.pfFoot{padding:12px 20px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);display:flex;gap:8px}
+.pfFoot .btn{flex:1;justify-content:center}
+.pfQty{display:grid;grid-template-columns:80px 1fr 80px;gap:8px;align-items:center;margin:6px 0 2px}
+.pfQty input{padding:6px 8px}
+.pfQty b{text-align:center;font-size:13px}
+.pfRange{position:relative;height:28px;margin:4px 0 6px}
+.pfRange input{position:absolute;left:0;right:0;top:6px;width:100%;pointer-events:none;-webkit-appearance:none;appearance:none;background:none;margin:0;border:0;padding:0}
+.pfRange input::-webkit-slider-thumb{pointer-events:auto;-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--card);border:1px solid var(--line2);box-shadow:var(--shadow-sm);cursor:pointer}
+.pfRange input::-moz-range-thumb{pointer-events:auto;width:22px;height:22px;border-radius:50%;background:var(--card);border:1px solid var(--line2);cursor:pointer}
+.pfRange .pfTrack{position:absolute;left:11px;right:11px;top:15px;height:3px;background:var(--line2);border-radius:3px}
+.pfRange .pfFill{position:absolute;top:0;bottom:0;background:var(--brand);border-radius:3px}
+.pfSel{width:100%;margin:4px 0 2px;box-sizing:border-box}
+.pfField{display:grid;gap:4px;margin:10px 0 0}
+.pfField>label{font-size:12.5px;font-weight:700;color:var(--muted)}
+.pfField .fRange{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+@keyframes pfIn{from{transform:translateX(100%)}to{transform:none}}
+@keyframes pfFade{from{opacity:0}}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 .main:focus{outline:none}
 .modal:focus{outline:none}

@@ -13,7 +13,8 @@ export function supplierFromJava(s) {
     SupplierID: s.id, SupplierCode: s.code, SupplierName: s.name, ContactPerson: '', Mobile: s.phone || '', WhatsApp: s.phone || '',
     Email: s.email || '', Address: s.address || '', PaymentTerms: s.paymentTermsDays ? s.paymentTermsDays + ' jours' : '',
     PaymentTermsDays: s.paymentTermsDays, LeadTimeDays: s.leadTimeDays, CustomerAccount: s.customerAccount || '', ExtranetURL: s.extranetUrl || '',
-    MinOrderAmount: s.minOrderAmount, Status: s.active ? 'Active' : 'Inactive', Notes: s.notes || '', GlobalSupplierID: s.globalSupplierId || ''
+    MinOrderAmount: s.minOrderAmount, Status: s.active ? 'Active' : 'Inactive', Notes: s.notes || '', GlobalSupplierID: s.globalSupplierId || '',
+    OrderFormat: s.orderFormat || 'CSV', ExchangeProfile: s.exchangeProfileVersion || null
   };
 }
 function supplierToJava(rec, e = {}) {
@@ -21,8 +22,10 @@ function supplierToJava(rec, e = {}) {
   const terms = parseInt(String(rec.PaymentTerms ?? '').replace(/\D/g, ''), 10);
   return {
     code: rec.SupplierCode || e.code || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 30) || 'FOURNISSEUR',
-    name, globalSupplierId: e.globalSupplierId || null, customerAccount: rec.CustomerAccount ?? e.customerAccount ?? null,
-    extranetUrl: rec.ExtranetURL ?? e.extranetUrl ?? null, phone: rec.Mobile || rec.WhatsApp || e.phone || null,
+    name, globalSupplierId: rec.GlobalSupplierID !== undefined ? (rec.GlobalSupplierID || null) : (e.globalSupplierId || null),
+    customerAccount: (rec.CustomerAccount ?? e.customerAccount ?? null) || null,
+    extranetUrl: rec.ExtranetURL !== undefined ? (String(rec.ExtranetURL || '').trim() || null) : (e.extranetUrl ?? null),
+    orderFormat: rec.OrderFormat || e.orderFormat || null, phone: rec.Mobile || rec.WhatsApp || e.phone || null,
     email: (rec.Email ?? e.email) || null, address: rec.Address ?? e.address ?? null, leadTimeDays: e.leadTimeDays ?? null,
     paymentTermsDays: Number.isFinite(terms) ? terms : (e.paymentTermsDays ?? null), minOrderAmount: e.minOrderAmount ?? null,
     active: rec.Status !== undefined ? rec.Status !== 'Inactive' : e.active !== false,
@@ -33,6 +36,11 @@ const list = (r) => (Array.isArray(r) ? r : (r && r.content) || []);
 export const allSuppliers = async () => list(await java.get('/purchasing/suppliers'));
 
 route('GET', '/modules/suppliers', async () => ({ rows: (await allSuppliers()).map(supplierFromJava) }));
+// grossistes du référentiel IGS (Laborex, Ubipharm, Sodipharm, Duopharm…) et leurs extranets : à lier au fournisseur
+route('GET', '/suppliers/reference', async () => ({
+  rows: (await java.get('/catalog/suppliers').catch(() => [])).filter((g) => g.active !== false)
+    .map((g) => ({ id: g.id, code: g.code, name: g.name, extranetUrl: g.extranetUrl || '' }))
+}));
 route('POST', '/modules/suppliers', async ({ body }) => {
   const e = body.SupplierID ? await java.get('/purchasing/suppliers/' + body.SupplierID) : {};
   const s = body.SupplierID ? await java.put('/purchasing/suppliers/' + body.SupplierID, supplierToJava(body, e)) : await java.post('/purchasing/suppliers', supplierToJava(body));
@@ -271,7 +279,7 @@ route('GET', '/suppliers/:id/ledger', async ({ params }) => {
 // Lecture et rapprochement par le serveur (sans profil préalable), contrôle à l'écran, puis BL validé (entrée de stock)
 // ou mise du stock à la quantité comptée (mode « count »).
 // produit non reconnu : fiche du catalogue de référence au même code (ref*), reprise si la fiche est créée
-const importLine = (l) => ({ code: l.code || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
+const importLine = (l) => ({ code: l.code || '', barcode: l.barcode || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
   productId: l.productId || '', productName: l.productName || '', score: l.score, factor: 1, lastCost: l.lastCost || 0,
   suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })),
   refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0 });
@@ -293,7 +301,7 @@ route('POST', '/supply/match', async ({ body }) => ({
  */
 route('POST', '/supply/import/products', async ({ body }) => {
   const list = await java.post('/purchasing/deliveries/import/products', { supplierId: body.supplierId || null,
-    lines: (body.lines || []).map((l) => ({ code: String(l.code || '').trim() || null, name: String(l.name || '').trim(),
+    lines: (body.lines || []).map((l) => ({ code: String(l.code || '').trim() || null, barcode: String(l.barcode || '').trim() || null, name: String(l.name || '').trim(),
       purchasePrice: Math.round(Number(l.purchasePrice) || 0), salePrice: Number(l.salePrice) > 0 ? Math.round(Number(l.salePrice)) : null,
       globalProductId: l.refId || null })) });
   return { products: list.map((p) => ({ productId: p.productId, name: p.name, purchasePrice: p.purchasePrice, salePrice: p.salePrice, created: p.created, fromReference: p.fromReference })) };

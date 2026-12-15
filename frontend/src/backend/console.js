@@ -290,15 +290,24 @@ route('GET', '/stats', async () => {
 });
 
 /* ------------------------------------------------------------- catalogue de référence */
+let refSuppliers = null;
 route('GET', '/catalog', async ({ query }) => {
-  const r = await c.get('/reference/products', { q: query.q || undefined, size: 200, page: Number(query.page) || 0 });
+  const [r, sups] = await Promise.all([
+    c.get('/reference/products', { q: query.q || undefined, size: 200, page: Number(query.page) || 0 }),
+    refSuppliers || c.get('/reference/suppliers').then((x) => { refSuppliers = x; return x; }).catch(() => [])
+  ]);
   const rows = (r.content || []).map((g) => ({
+    // code article de chaque grossiste (« CIP fournisseur ») : { idGrossiste: code }
+    Sup: Object.fromEntries((g.codes || []).filter((x) => x.codeType === 'SUPPLIER' && x.supplierId).map((x) => [x.supplierId, x.code])),
     RefID: g.id, Name: g.designation, Dci: g.dci || '', Dosage: g.dosage || '', Form: g.form || '', Lab: g.laboratory || '', Price: g.publicPriceBox || 0,
     Code: ((g.codes || []).find((x) => x.codeType === 'CIP') || {}).code || '', Barcode: ((g.codes || []).find((x) => x.codeType === 'EAN') || {}).code || '',
     List: { A: 'I', C: 'II', B: 'Stupéfiant' }[g.drugSchedule] || '', Status: g.status
   }));
-  return { rows, total: r.totalElements || rows.length };
+  return { rows, total: r.totalElements || rows.length, suppliers: (sups || []).map((s) => ({ id: s.id, code: s.code, name: s.name })) };
 });
+// codes article des grossistes : nombre par grossiste, synchronisation référentiel <-> pharmacies
+route('GET', '/catalog/supplier-codes', async () => ({ rows: await c.get('/reference/supplier-codes') }));
+route('POST', '/catalog/supplier-codes/sync', async ({ body }) => c.post('/reference/supplier-codes/sync?harvest=' + (body.harvest !== false) + '&prefill=' + (body.prefill !== false), {}));
 
 /* -------------------------------------------- classement du catalogue (référentiel) */
 // contrôle à blanc (apply false) puis enregistrement ; seuls les champs vides des articles sont remplis

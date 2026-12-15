@@ -11,6 +11,7 @@ import com.igspharma.config.AppProperties;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -64,6 +65,8 @@ public class WhatsAppService {
         m.put("PRICE_OVERRIDE", "Prix modifié à la caisse");
         m.put("DISCOUNT_GRANTED", "Remise accordée à la caisse");
         m.put("SALE_CANCELLED", "Vente annulée / avoir");
+        m.put("SALE_CORRECTED", "Vente corrigée après la clôture de la caisse");
+        m.put("SHOP_ORDER", "Nouvelle commande de la boutique en ligne");
         m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
         m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");
         m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");
@@ -128,6 +131,8 @@ public class WhatsAppService {
     private final ObjectMapper mapper;
     private final AuditService audit;
     private final PlatformWhatsAppConfig platform;
+    /** PDF joints aux messages de la file (reçu, rapport de clôture, résumé financier), produits au moment de l'envoi. */
+    private final ObjectProvider<WhatsAppAttachments> attachments;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     // ------------------------------------------------------------------ numéros
@@ -374,6 +379,15 @@ public class WhatsAppService {
 
     /** Ajoute un message à la file (dans la transaction de l'appelant). Retourne false si l'envoi automatique est coupé. */
     public boolean queue(String alertType, String toNumber, String toName, String body, String refType, String refId) {
+        return queue(alertType, toNumber, toName, body, refType, refId, null, null);
+    }
+
+    /**
+     * Comme {@link #queue(String, String, String, String, String, String)}, avec un PDF joint (voir
+     * {@link WhatsAppAttachments}) : le texte sert alors de légende au document.
+     */
+    public boolean queue(String alertType, String toNumber, String toName, String body, String refType, String refId,
+                         String docKind, String docRef) {
         String to = normPhone(toNumber);
         if (to == null || body == null || body.isBlank()) {
             return false;
@@ -387,11 +401,12 @@ public class WhatsAppService {
             return false;
         }
         jdbc.update("""
-                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id, account)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id, account,
+                                             doc_kind, doc_ref)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID(), TenantContext.requireTenantId(), alertType, to,
                 toName == null ? null : toName.substring(0, Math.min(160, toName.length())),
-                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId, e.source());
+                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId, e.source(), docKind, docRef);
         return true;
     }
 
@@ -504,8 +519,9 @@ public class WhatsAppService {
     public void sendPending() {
         TenantContext.run(TenantContext.system(null, null), () -> {
             List<Map<String, Object>> batch = jdbc.queryForList("""
-                    select id, tenant_id, to_number, body, attempts from whatsapp_outbox
-                    where status = 'PENDING' and attempts < ? order by created_at limit 30
+                    select o.id, o.tenant_id, t.code as tenant_code, o.to_number, o.body, o.attempts, o.doc_kind, o.doc_ref
+                    from whatsapp_outbox o join tenants t on t.id = o.tenant_id
+                    where o.status = 'PENDING' and o.attempts < ? order by o.created_at limit 30
                     """, MAX_ATTEMPTS);
             Map<UUID, Effective> conf = new LinkedHashMap<>();
             for (Map<String, Object> m : batch) {
@@ -520,7 +536,10 @@ public class WhatsAppService {
                             "WhatsApp Business désactivé ou non configuré", id);
                     continue;
                 }
-                SendResult s = deliver(e, (String) m.get("to_number"), (String) m.get("body"));
+                WhatsAppAttachments.Attachment doc = attachment(tenant, (String) m.get("tenant_code"),
+                        (String) m.get("doc_kind"), (String) m.get("doc_ref"));
+                SendResult s = doc == null ? deliver(e, (String) m.get("to_number"), (String) m.get("body"))
+                        : deliverDocument(e, (String) m.get("to_number"), (String) m.get("body"), doc);
                 if (s.ok()) {
                     jdbc.update("update whatsapp_outbox set status = 'SENT', via = ?, message_id = ?, sent_at = now(), attempts = attempts + 1 where id = ?",
                             s.via(), s.messageId(), id);
@@ -567,6 +586,81 @@ public class WhatsAppService {
         } catch (Exception ex) {
             return new SendResult(false, "error", null, null, ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
         }
+    }
+
+    /** PDF du message, produit dans le contexte de sa pharmacie ; null s'il n'y en a pas ou s'il est introuvable. */
+    private WhatsAppAttachments.Attachment attachment(UUID tenant, String tenantCode, String kind, String ref) {
+        WhatsAppAttachments provider = kind == null ? null : attachments.getIfAvailable();
+        if (provider == null) {
+            return null;
+        }
+        try {
+            return TenantContext.call(TenantContext.system(tenant, tenantCode), () -> provider.render(kind, ref));
+        } catch (Exception ex) {
+            // le message part quand même, en texte : mieux vaut l'alerte sans pièce jointe que pas d'alerte du tout
+            log.warn("PDF {} {} non produit pour WhatsApp : {}", kind, ref, ex.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Envoi d'un message avec PDF joint, le texte en légende. Modèle de document approuvé s'il est réglé (accepté à
+     * toute heure), sinon document libre (fenêtre de 24 h) ; hors fenêtre et sans modèle de document, l'alerte part
+     * comme un message ordinaire (modèle d'alerte), sans pièce jointe.
+     */
+    SendResult deliverDocument(Effective e, String to, String caption, WhatsAppAttachments.Attachment doc) {
+        String name = (doc.fileName() == null || doc.fileName().isBlank() ? "document.pdf" : doc.fileName()).replaceAll("[^\\w.\\- ]", "_");
+        String cap = caption == null ? "" : caption.substring(0, Math.min(1000, caption.length()));
+        try {
+            String mediaId = uploadPdf(e, doc.pdf(), name);
+            JsonNode out;
+            String via;
+            if (e.documentTemplate() != null) {
+                out = graph(e, "/messages", "POST", documentTemplateBody(e, to, mediaId, name, cap));
+                via = "doc-template";
+            } else {
+                try {
+                    out = graph(e, "/messages", "POST", documentBody(to, mediaId, name, cap));
+                    via = "document";
+                } catch (GraphException ge) {
+                    if (OUTSIDE_WINDOW.contains(ge.code)) {
+                        return deliver(e, to, cap);
+                    }
+                    throw ge;
+                }
+            }
+            String id = out.path("messages").path(0).path("id").asText(null);
+            return new SendResult(true, "sent", id, via, null);
+        } catch (GraphException ge) {
+            return new SendResult(false, "error", null, null, ge.getMessage() + (ge.code == null ? "" : " (code " + ge.code + ")"));
+        } catch (Exception ex) {
+            return new SendResult(false, "error", null, null, ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+        }
+    }
+
+    private String documentBody(String to, String mediaId, String name, String caption) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("messaging_product", "whatsapp");
+        m.put("recipient_type", "individual");
+        m.put("to", to);
+        m.put("type", "document");
+        m.put("document", Map.of("id", mediaId, "filename", name, "caption", caption));
+        return json(m);
+    }
+
+    /** Modèle approuvé à en-tête DOCUMENT et corps « {{1}} » (la légende). */
+    private String documentTemplateBody(Effective e, String to, String mediaId, String name, String caption) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("messaging_product", "whatsapp");
+        m.put("to", to);
+        m.put("type", "template");
+        m.put("template", Map.of("name", e.documentTemplate(), "language", Map.of("code", e.lang()),
+                "components", List.of(
+                        Map.of("type", "header", "parameters", List.of(Map.of("type", "document",
+                                "document", Map.of("id", mediaId, "filename", name)))),
+                        Map.of("type", "body", "parameters", List.of(Map.of("type", "text",
+                                "text", templateParam(caption.isBlank() ? name : caption)))))));
+        return json(m);
     }
 
     private String textBody(String to, String body) {

@@ -3,9 +3,9 @@ import { route } from '../registry.js';
 import { java } from '../http.js';
 import { dt, day, alias, realId } from '../mappers.js';
 import { knownProducts } from './pos.js';
-import { validateOrDiscard } from './purchases.js';
+import { validateOrDiscard, supplierFromJava } from './purchases.js';
 
-const ORDER_FR = { DRAFT: 'Brouillon', SENT: 'Envoyée', PARTIAL: 'Reçue en partie', RECEIVED: 'Reçue', CANCELLED: 'Annulée' };
+const ORDER_FR = { DRAFT: 'Brouillon', SENT: 'Envoyée', PARTIAL: 'Reçue partiellement', RECEIVED: 'Reçue', CANCELLED: 'Annulée' };
 const today = () => new Date().toISOString().slice(0, 10);
 
 route('GET', '/supply/suggest', async ({ query }) => {
@@ -39,8 +39,11 @@ route('GET', '/supply/orders', async () => ({ rows: (await java.all('/purchasing
 
 route('GET', '/supply/orders/:id', async ({ params }) => {
   const o = await java.get('/purchasing/orders/' + params.id);
+  const sup = o.supplierId ? await java.get('/purchasing/suppliers/' + o.supplierId).catch(() => null) : null;
   return {
     order: orderRow(o),
+    // fournisseur : WhatsApp, lien extranet et format de BC accepté (CSV, PDF ou les deux)
+    supplier: sup ? supplierFromJava(sup) : null,
     items: (o.lines || []).map((l) => ({ ItemID: l.id, ProductID: l.productId, ProductName: l.label, ProductCode: l.supplierCode || (knownProducts()[l.productId] || {}).ProductCode || '', Qty: l.quantity, ReceivedQty: l.receivedQty, UnitCost: l.unitPrice, Factor: 1, Reason: '' }))
   };
 });
@@ -58,6 +61,16 @@ route('POST', '/supply/orders/:id/status', async ({ params, body }) => {
   else if (body.status === 'Annulée') await java.post('/purchasing/orders/' + params.id + '/cancel', {});
   else throw new Error('Changement d\'état non pris en charge : ' + body.status);
   return {};
+});
+
+// contrôle avant export CSV : lignes sans code article chez le fournisseur ; profil d'échange manquant = message clair
+route('GET', '/supply/orders/:id/export-check', async ({ params }) => {
+  try {
+    const c = await java.get('/purchasing/orders/' + params.id + '/export/check');
+    return { ok: true, lines: c.lines, mapped: c.mapped, codeType: c.codeType, unmapped: (c.unmapped || []).map((l) => l.label) };
+  } catch (e) {
+    return { ok: false, message: e.message || 'Export CSV indisponible pour ce fournisseur.' };
+  }
 });
 
 // réception d'un bon de commande : BL lié à la commande, validé (entrée en stock)

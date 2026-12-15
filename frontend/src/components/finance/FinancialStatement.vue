@@ -25,7 +25,7 @@
         <p class="fHint">Évolution du CA TTC : {{ evo(st.evolution.previousPct) }} {{ st.period === 'YEAR' ? 'par rapport à l\'année précédente' : 'par rapport au mois précédent' }}<template v-if="st.period === 'MONTH'"> · {{ evo(st.evolution.lastYearPct) }} par rapport au même mois de l'année précédente</template>.</p>
         <div class="waRow">
           <input v-model="waTo" type="tel" placeholder="Numéro WhatsApp (ex. 77 123 45 67)" aria-label="Numéro WhatsApp">
-          <button class="btn wa sm" :disabled="!waTo || busy" @click="sendWa"><AppIcon name="whatsapp" :size="14" />Envoyer par WhatsApp</button>
+          <button class="btn wa sm" :disabled="!pdf || busy" @click="sendWa"><AppIcon name="whatsapp" :size="14" />Envoyer par WhatsApp</button>
         </div>
         <iframe v-if="pdfUrl" :src="pdfUrl" class="fsPdf" title="Résumé financier (PDF)"></iframe>
       </template>
@@ -39,7 +39,6 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import { java } from '../../api.js';
-import { call } from '../../backend/http.js';
 import { useSession } from '../../stores/session.js';
 import { useUi } from '../../stores/ui.js';
 import { money } from '../../utils/format.js';
@@ -84,26 +83,12 @@ function print() {
   const w = window.open(pdfUrl.value, '_blank');
   if (w) w.addEventListener('load', () => { try { w.print(); } catch (e) { /* le lecteur PDF imprime lui-même */ } });
 }
-async function sendWa() {
-  busy.value = true;
-  try {
-    const fd = new FormData();
-    fd.append('file', new File([pdf.value.blob], pdf.value.name, { type: 'application/pdf' }));
-    fd.append('to', waTo.value);
-    fd.append('caption', 'Résumé financier · ' + periodLabel(st.value) + ' · ' + (session.settings.BusinessName || ''));
-    fd.append('ref', 'statement-' + st.value.label);
-    const r = await call('POST', '/whatsapp/document', undefined, { form: fd, timeout: 120000 });
-    if (r && r.ok === false) throw new Error(r.error || 'Envoi refusé par WhatsApp');
-    ui.toast('Résumé financier envoyé par WhatsApp.');
-  } catch (e) {
-    // WhatsApp Business non configuré : ouverture de WhatsApp avec un texte, le PDF est téléchargé pour être joint
-    const s = st.value;
-    const txt = 'Résumé financier · ' + periodLabel(s) + '\nCA TTC : ' + m(s.ca.totalTtc) + '\nMarge nette : ' + m(s.margins.net) + ' (' + pc(s.margins.netPct) + ')\nDispensations : ' + s.dispensations.count + '\nTrésorerie : ' + m(s.treasury);
-    const n = String(waTo.value).replace(/\D/g, '');
-    download();
-    window.open('https://wa.me/' + (n.length === 9 ? '221' + n : n) + '?text=' + encodeURIComponent(txt), '_blank', 'noopener');
-    ui.toast((e && e.message ? e.message + ' : ' : '') + 'PDF téléchargé, joignez-le au message WhatsApp ouvert.', true);
-  } finally { busy.value = false; }
+/** WhatsApp : le PDF du résumé part en pièce jointe (envoi automatique si WhatsApp Business est configuré). */
+function sendWa() {
+  if (!pdf.value || !st.value) return;
+  const made = pdf.value;
+  ui.sendPdf({ title: 'Résumé financier par WhatsApp', make: () => made, phone: waTo.value,
+    caption: 'Résumé financier · ' + periodLabel(st.value) + ' · ' + (session.settings.BusinessName || ''), ref: 'statement-' + st.value.label });
 }
 watch([kind, month, year], load);
 onMounted(load);

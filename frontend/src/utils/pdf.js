@@ -2,7 +2,7 @@
 // Le même PDF sert au téléchargement, au partage WhatsApp et à la pièce jointe de l'e-mail.
 import QRCode from 'qrcode';
 import { money, num, fmtDate, lineGross, lineDiscount } from './format.js';
-import { billDoc, billStamp } from './invoiceDoc.js';
+import { billDoc, billStamp, quoteDoc } from './invoiceDoc.js';
 import { numberToWords } from './print.js';
 
 // Les polices standard des PDF ne gèrent pas les espaces fines insécables du format français.
@@ -10,6 +10,14 @@ const t = (v) => String(v ?? '').replace(/[  ]/g, ' ');
 
 export const DOC_LABEL = { receipt: 'Reçu', invoice: 'Facture' };
 export const pdfFileName = (bill, kind) => `${kind === 'invoice' ? 'Facture' : 'Recu'}_${bill.BillNo}.pdf`;
+
+/** Facture proforma (devis de la caisse) au même modèle A4 que la facture. */
+export async function makeQuotePdf(q, s) {
+  const { jsPDF } = await import('jspdf');
+  const imgs = { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL) };
+  const doc = invoicePdf(jsPDF, {}, [], s, imgs, quoteDoc(q));
+  return { blob: doc.output('blob'), name: ('Proforma_' + q.QuoteID).replace(/[^\w.-]+/g, '_') + '.pdf' };
+}
 
 export async function makeBillPdf(bill, items, s, kind) {
   const { jsPDF } = await import('jspdf');
@@ -127,8 +135,9 @@ function qrPdf(doc, text, x, y, size) {
   } catch (e) { /* QR facultatif */ }
 }
 
-function invoicePdf(jsPDF, b, items, s, imgs = {}) {
-  const D = billDoc(b, items);
+function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
+  const D = doc0 || billDoc(b, items);
+  const quote = D.kind === 'quote';
   const m = (v) => t(money(v, s));
   const C1 = hex(s.DocumentColor, '14B8A6'); const C2 = hex('#1B3A5C', '1B3A5C');
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -152,7 +161,7 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}) {
   doc.setFont('helvetica', 'bold').setFontSize(17).setTextColor(...C2).text(t(D.title), R, y + 6, { align: 'right' });
   y += 20;
   // références et client
-  const meta = [['Facture n°', D.no], ['Date', D.date], D.cashier ? ['Caissier', D.cashier] : null].filter(Boolean);
+  const meta = [[quote ? 'Proforma n°' : 'Facture n°', D.no], ['Date', D.date], D.until ? ['Valable jusqu\'au', D.until] : null, D.cashier ? ['Caissier', D.cashier] : null].filter(Boolean);
   doc.setFontSize(9.5);
   meta.forEach(([k, v], i) => { doc.setFont('helvetica', 'normal').setTextColor(107, 119, 133).text(t(k), L, y + i * 5.2); doc.setFont('helvetica', 'bold').setTextColor(29, 39, 51).text(t(v), L + 28, y + i * 5.2); });
   const cx = 110; const cliLines = [D.cli.phone ? 'Tél. ' + D.cli.phone : '', D.cli.address].filter(Boolean);
@@ -203,7 +212,7 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}) {
   const terms = doc.splitTextToSize(t(s.InvoiceTerms || 'Les médicaments délivrés ne sont ni repris ni échangés, sauf erreur de délivrance. Conservez cette facture pour votre assurance ou votre mutuelle.'), 92);
   doc.text(terms, L, y + 10);
   const qy = y + 12 + terms.length * 3.5;
-  qrPdf(doc, D.verify || [s.BusinessName, s.Address ? 'Adresse : ' + s.Address : '', s.Phone ? 'Tél : ' + s.Phone : '', 'Facture ' + D.no + ' du ' + D.date, 'Total : ' + money(D.total, s)].filter(Boolean).join('\n'), L, qy, 22);
+  qrPdf(doc, D.verify || [s.BusinessName, s.Address ? 'Adresse : ' + s.Address : '', s.Phone ? 'Tél : ' + s.Phone : '', (quote ? 'Proforma ' : 'Facture ') + D.no + ' du ' + D.date, 'Total : ' + money(D.total, s)].filter(Boolean).join('\n'), L, qy, 22);
   const ids = [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCCM ' + s.RCCM : ''].filter(Boolean).join(' · ');
   doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + 26, qy + 3);
   doc.setFont('helvetica', 'normal').setTextColor(85, 96, 108);
@@ -233,7 +242,7 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}) {
   let words = '';
   try { const w = numberToWords(Math.round(num(D.total))); words = w.charAt(0).toUpperCase() + w.slice(1); } catch (e) { words = n0(D.total); }
   const cur = (s.CurrencyCode || 'XOF') === 'XOF' ? 'francs CFA' : (s.CurrencyCode || '');
-  const wl = doc.splitTextToSize(t('Arrêtée la présente facture à la somme de : ' + words + ' ' + cur), R - L - 6);
+  const wl = doc.splitTextToSize(t('Arrêtée la présente ' + (quote ? 'facture proforma' : 'facture') + ' à la somme de : ' + words + ' ' + cur), R - L - 6);
   doc.setDrawColor(201, 210, 216).setLineWidth(0.3).setLineDashPattern([1.2, 1], 0).rect(L, y - 4, R - L, wl.length * 4 + 3.5);
   doc.setLineDashPattern([], 0).setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(29, 39, 51).text(wl, L + 3, y + 0.2);
   if (D.stamp) stampPdf(doc, D.stamp, 150, top > 75 ? top - 16 : Math.min(top + 6, 250), D.stamp.cls === 'void' ? String(D.reason || '').slice(0, 36) : D.stamp.cls === 'refund' && D.refund ? money(D.refund, s) : '');
@@ -381,4 +390,35 @@ export async function makeManualPdf(d, s) {
   if (pages > 1) for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(130); doc.text(t(d.no + ' · page ' + i + ' / ' + pages), R, 287, { align: 'right' }); }
   doc.setProperties({ title: T.l + ' ' + d.no, creator: 'IGS Pharma' });
   return { blob: doc.output('blob'), name: fileName(d) };
+}
+
+/* ---------- ticket 80 mm « libellé : valeur » : résumé et ticket de clôture de caisse (même contenu que l'impression) ---------- */
+export async function makeShiftTicketPdf(sum, s, opts = {}) {
+  const { jsPDF } = await import('jspdf');
+  const W = 80, L = 4, R = W - 4, LW = 40, VW = 32;
+  const probe = new jsPDF({ unit: 'mm', format: [W, 100] });
+  probe.setFont('helvetica', 'normal').setFontSize(8);
+  const lay = (sum.rows || []).map(([k, v]) => {
+    const a = probe.splitTextToSize(t(k), LW), b = probe.splitTextToSize(t(v ?? ''), VW);
+    return { a, b, h: Math.max(a.length, b.length) * 3.4 + 1.4 };
+  });
+  const H = 36 + lay.reduce((x, r) => x + r.h, 0) + (sum.closed ? 26 : 0) + 8;
+  const doc = new jsPDF({ unit: 'mm', format: [W, Math.max(H, 90)] });
+  let y = 8;
+  const center = (txt, size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size); doc.splitTextToSize(t(txt), W - 8).forEach((l) => { doc.text(l, W / 2, y, { align: 'center' }); y += size * 0.42; }); };
+  const line = () => { doc.setLineDashPattern([0.8, 0.8], 0).setLineWidth(0.2).line(L, y - 1.5, R, y - 1.5); y += 2.5; };
+  center(opts.title || (sum.closed ? 'TICKET DE CLÔTURE' : 'RÉSUMÉ DE CAISSE'), 11, true); y += 0.6;
+  center(s.BusinessName || 'Pharmacie', 9, true);
+  if (s.Address) center(s.Address, 7);
+  center((sum.id || '') + ' | ' + (sum.user || ''), 8);
+  y += 1; line();
+  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(29, 39, 51);
+  lay.forEach((r) => { doc.text(r.a, L, y); doc.setFont('helvetica', 'bold'); doc.text(r.b, R, y, { align: 'right' }); doc.setFont('helvetica', 'normal'); y += r.h; });
+  line();
+  if (sum.closed) {
+    y += 2; doc.setFontSize(7.5).text('Signature caissier', L, y); doc.text('Signature responsable', R, y, { align: 'right' });
+    y += 15; doc.setLineDashPattern([0.8, 0.8], 0).line(L, y, L + 30, y).line(R - 30, y, R, y); y += 6;
+  }
+  center('Édité le ' + new Date().toLocaleString('fr-FR'), 7);
+  return { blob: doc.output('blob'), name: ((sum.closed ? 'Cloture_' : 'Resume_caisse_') + (sum.id || '')).replace(/[^\w.-]+/g, '_') + '.pdf' };
 }

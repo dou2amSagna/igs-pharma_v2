@@ -197,9 +197,8 @@ async function exportPdf(how) {
     const res = await out.save(), name = (String(ps.outName || 'document signé').replace(/[\\/:*?"<>|]/g, '').trim() || 'document signé').replace(/(\.pdf)?$/i, '.pdf');
     const blob = new Blob([res], { type: 'application/pdf' });
     if (how === 'share') {
-      const file = new File([blob], name, { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: name }).catch((e) => { if (e && e.name !== 'AbortError') throw e; });
-      else ui.toast('Ce navigateur ne peut pas joindre un fichier : téléchargez le PDF puis glissez-le dans WhatsApp Web.', true);
+      // PDF joint au message WhatsApp (envoi automatique, partage du fichier ou téléchargement puis WhatsApp)
+      ui.sendPdf({ title: 'Document signé par WhatsApp', make: () => ({ blob, name }), caption: name.replace(/\.pdf$/i, ''), ref: 'signed-pdf' });
     } else { download(blob, name); ui.toast('PDF signé enregistré : « ' + name + ' ».'); }
   } catch (e) { ps.err = 'Enregistrement impossible : ' + (/encrypt/i.test(String(e && e.message)) ? 'document protégé (chiffré), il ne peut pas être modifié' : (e && e.message) || e) + '.'; }
   ps.busy = '';

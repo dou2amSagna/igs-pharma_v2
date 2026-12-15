@@ -51,9 +51,10 @@
   </div>
   <template v-if="tab === 'in'">
   <div v-if="!rows" class="skel" style="height:380px"></div>
-  <DataTable v-else :rows="rows" :columns="cols" export-name="Achats" empty-icon="cart">
-    <template #cell-PurchaseID="{ value }"><b>{{ value }}</b></template>
-    <template #cell-Total="{ value }"><b>{{ m(value) }}</b></template>
+  <DataTable v-else :rows="rows" :columns="cols" export-name="Achats" empty-icon="cart" compact>
+    <template #cell-PurchaseID="{ row, value }"><b>{{ value }}</b><br><small class="sub">{{ fmtDate(row.Date) }}<template v-if="row.CreatedBy"> · {{ row.CreatedBy }}</template></small></template>
+    <template #cell-SupplierName="{ row, value }">{{ value }}<br><small class="sub">{{ row.InvoiceNo ? 'facture ' + row.InvoiceNo : 'facture non renseignée' }}</small></template>
+    <template #cell-Total="{ row, value }"><b>{{ m(value) }}</b><br><small class="sub">HT {{ m(row.Subtotal) }} · TVA {{ m(row.TaxAmount) }}</small></template>
     <template #cell-PaidAmount="{ value }">{{ m(value) }}</template>
     <template #cell-PaymentStatus="{ value }"><StatusPill :status="value" /></template>
     <template #cell-InvoiceNo="{ value }"><span v-if="value">{{ value }}</span><span v-else class="fHint">non renseigné</span></template>
@@ -135,9 +136,10 @@
     <p v-if="detail.purchase.PendingLines" class="fHint" style="margin:8px 0">{{ detail.purchase.PendingLines }} ligne(s) en attente de complétion : elles n'entreront en stock qu'une fois la péremption renseignée (bouton Modifier).</p>
     <p v-if="session.canWrite('purchases') && detail.purchase.Validated" class="fHint" style="margin:8px 0">Erreur sur une ligne (article, code, quantité, gratuites, prix cession, TVA, prix public, lot, péremption) ? Bouton « Corriger » : le stock est ajusté, la facture non réglée suit, le titulaire est prévenu.</p>
     <p v-else-if="detail.purchase.Status === 'Cancelled'" class="fHint" style="margin:8px 0">Achat dans la corbeille : restaurez-le pour le corriger.</p>
-    <div class="tScroll"><table class="dt">
-      <thead><tr><th>Médicament</th><th>Code</th><th class="num">Qté</th><th class="num">Gratuites</th><th class="num">Qté stock</th><th class="num">Prix cession</th><th class="num">TVA %</th><th class="num">Prix public</th><th>Lot</th><th>Péremption</th><th>Livré</th><th class="num">Total HT</th><th></th></tr></thead>
-      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td>{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span><span v-if="it.NotDelivered" class="pill warn">avoir à réclamer</span></td><td>{{ it.RawCode || '—' }}</td><td class="num">{{ it.Qty }}</td><td class="num">{{ it.FreeQty || '' }}</td><td class="num">{{ it.NotDelivered ? 0 : it.StockQty }}</td><td class="num">{{ m(it.Rate) }}</td><td class="num">{{ it.TaxRate }}</td><td class="num">{{ it.SalePrice ? m(it.SalePrice) : '—' }}</td><td>{{ it.BatchNo }}</td><td>{{ fmtDate(it.ExpiryDate) || '—' }}</td><td>{{ it.NotDelivered ? 'Non' : 'Oui' }}</td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
+    <div class="tScroll"><table class="dt compact">
+      <thead><tr><th>Médicament</th><th class="num">Qté</th><th class="num">P. cession</th><th class="num">TVA</th><th class="num">P. public</th><th>Lot · péremption</th><th class="num">Total HT</th><th></th></tr></thead>
+      <tbody><tr v-for="it in detail.items" :key="it.PurchaseItemID"><td class="wrapCell">{{ it.ProductName }} <span v-if="it.Pending" class="pill warn">en attente, hors stock</span><span v-if="it.NotDelivered" class="pill warn">non livré : avoir à réclamer</span><br><small class="sub">code {{ it.RawCode || '—' }}</small></td>
+        <td class="num">{{ it.Qty }}<small v-if="it.FreeQty" class="sub"> + {{ it.FreeQty }} UG</small><br><small class="sub">stock {{ it.NotDelivered ? 0 : it.StockQty }}</small></td><td class="num">{{ m(it.Rate) }}</td><td class="num">{{ it.TaxRate }} %</td><td class="num">{{ it.SalePrice ? m(it.SalePrice) : '—' }}</td><td>{{ it.BatchNo || '—' }}<br><small class="sub">{{ fmtDate(it.ExpiryDate) || 'sans péremption' }}</small></td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
         <td><button v-if="session.canWrite('purchases') && detail.purchase.Validated" class="btn ghost sm" @click="startFix(it)"><AppIcon name="edit" :size="13" />Corriger</button></td></tr></tbody>
     </table></div>
   </AppModal>
@@ -199,8 +201,8 @@
       </div>
     </div>
     <div class="tScroll blWrap"><div class="blGrid blHead">
-      <span>Médicament</span><span>Code {{ supLabel }}</span><span class="r">Qté</span><span class="r">Gratuites</span><span class="r">Prix cession</span><span>TVA %</span>
-      <span class="r">Prix public</span><span>Lot</span><span>Péremption</span><span>Livré</span><span class="r">Total HT</span><span></span>
+      <span>Médicament</span><span :title="'Code de l\'article chez ' + supLabel">Code {{ supLabel }}</span><span class="r">Qté</span><span class="r" title="Unités gratuites">UG</span><span class="r" title="Prix cession HT">P. cession</span><span>TVA</span>
+      <span class="r" title="Prix public">P. public</span><span>Lot</span><span title="Péremption">Péremp.</span><span>Livré</span><span class="r">Total HT</span><span></span>
     </div>
     <template v-for="(ln, i) in form.lines" :key="i">
       <div class="blGrid" :class="{ off: ln.delivered === false }">
@@ -371,11 +373,13 @@ const invCols = [
   { key: 'PaidAmount', label: 'Payé', num: true, format: (v) => m(v) }, { key: 'Rest', label: 'Reste', num: true, format: (v) => m(v) },
   { key: 'Due', label: 'Échéance', format: fmtDate }, { key: 'State', label: 'Statut' }
 ];
+// colonnes resserrées : date et auteur sous le n° d'achat, facture sous le fournisseur, HT et TVA sous le TTC (masquées,
+// toujours cherchables, filtrables et exportées)
 const cols = [
-  { key: 'PurchaseID', label: 'Achat' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
-  { key: 'InvoiceNo', label: 'Facture' }, { key: 'Subtotal', label: 'Total HT', num: true, format: (v) => m(v) },
-  { key: 'TaxAmount', label: 'TVA', num: true, format: (v) => m(v) }, { key: 'Total', label: 'Total TTC', num: true }, { key: 'PaidAmount', label: 'Payé', num: true },
-  { key: 'PaymentStatus', label: 'Statut' }, { key: 'Status', label: 'Réception' }, { key: 'CreatedBy', label: 'Par' }
+  { key: 'PurchaseID', label: 'Achat' }, { key: 'Date', label: 'Date', format: fmtDate, hidden: true }, { key: 'SupplierName', label: 'Fournisseur', wrap: true },
+  { key: 'InvoiceNo', label: 'Facture', hidden: true }, { key: 'Subtotal', label: 'Total HT', num: true, format: (v) => m(v), hidden: true },
+  { key: 'TaxAmount', label: 'TVA', num: true, format: (v) => m(v), hidden: true }, { key: 'Total', label: 'Total TTC', num: true }, { key: 'PaidAmount', label: 'Payé', num: true },
+  { key: 'PaymentStatus', label: 'Statut' }, { key: 'Status', label: 'Réception' }, { key: 'CreatedBy', label: 'Par', hidden: true }
 ];
 /** Explication de l'état d'une péremption saisie (MM/AAAA, JJ/MM/AAAA…). */
 function expiryHint(v) {
@@ -836,8 +840,9 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .draftNote { margin-right: auto; }
 .scanBar input { flex: 1; border: 0; background: transparent; outline: none; min-width: 0; padding: 4px 0; }
 .blWrap { padding-bottom: 4px; }
-.blGrid { display: grid; grid-template-columns: minmax(200px, 2.2fr) 92px 64px 64px 92px 72px 92px 92px 92px 52px 100px 34px; gap: 6px; align-items: center; min-width: 1100px; margin-bottom: 6px; }
-.blGrid > input, .blGrid > select { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); color: var(--ink); font: inherit; }
+.blGrid { display: grid; grid-template-columns: minmax(170px, 2.4fr) minmax(64px, .8fr) 54px 48px minmax(70px, .9fr) 62px minmax(70px, .9fr) minmax(70px, .9fr) 84px 42px minmax(78px, .9fr) 28px; gap: 4px; align-items: center; min-width: 880px; margin-bottom: 5px; font-size: 13px; }
+.blHead > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blGrid > input, .blGrid > select { width: 100%; min-width: 0; padding: 6px 6px; font-size: 13px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); color: var(--ink); font: inherit; }
 .blGrid > input.r, .blGrid .r { text-align: right; }
 .blGrid > input[readonly] { background: var(--soft, rgba(0,0,0,.04)); }
 .blHead { font-size: 11.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .02em; margin-bottom: 4px; }
@@ -847,6 +852,7 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .livre { border: 1px solid; border-radius: 8px; padding: 6px 0; font-weight: 800; cursor: pointer; }
 .livre.yes { background: var(--ok-bg, #e8f5e9); color: var(--ok-ink, #1a7f37); }
 .livre.no { background: var(--bad-bg, #fdecea); color: var(--bad-ink, #c62828); }
-.blHint { margin: -2px 0 6px; min-width: 1100px; }
+.blHint { margin: -2px 0 6px; min-width: 880px; }
+td.wrapCell { white-space: normal; min-width: 180px; }
 .sumChip.warn { color: var(--warn-ink, #b26a00); border-color: currentColor; }
 </style>

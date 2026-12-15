@@ -91,6 +91,38 @@ route('GET', '/dashboard/today', async () => {
   };
 });
 
+// « Détails » de la page de vente, par caisse : le titulaire voit la journée, chaque équipe (matin, soir, garde) et chaque
+// session de caisse ; un vendeur ne voit que sa caisse (le serveur choisit : droit cash:validate ou profil sans caisse).
+const TEAM_LABEL = { MATIN: 'Matin', SOIR: 'Soir', GARDE: 'Garde', SANS_EQUIPE: 'Sans équipe' };
+const kpisOf = (k) => ({
+  sales: k.revenue || 0, grossSales: k.grossRevenue ?? k.revenue ?? 0, orders: k.sales || 0, avgBill: k.averageBasket || 0, grossMargin: k.grossMargin || 0,
+  discounts: k.discounts || 0, insurerPart: k.payerAmount || 0, itemsSold: k.itemsSold || 0,
+  voids: k.voided || 0, voidedAmount: k.voidedAmount || 0, refunds: k.refunds || 0, refundAmount: k.refundAmount || 0
+});
+route('GET', '/dashboard/activity', async ({ query }) => {
+  const a = await java.get('/dashboard/activity', { date: query.date || undefined, team: query.team || undefined, sessionId: query.sessionId || undefined });
+  const k = kpisOf(a.kpis || {});
+  const y = a.yesterday ? kpisOf(a.yesterday) : null;
+  return {
+    date: String(a.date || today()).slice(0, 10), scope: a.scope, team: a.team || '', teamLabel: TEAM_LABEL[a.team] || a.team || '',
+    sessionId: a.sessionId || '', sessionNumber: a.sessionNumber || '', fullView: !!a.fullView,
+    kpis: k,
+    yesterday: y ? { sales: y.sales, orders: y.orders, avgBill: y.avgBill, changePct: y.sales ? Math.round(((k.sales - y.sales) / y.sales) * 1000) / 10 : null } : null,
+    payments: (a.payments || []).filter((p) => p.received || p.refunded)
+      .map((p) => ({ method: p.method, label: PAY_FROM_JAVA[p.method] || p.method, value: Number(p.net) || 0, received: Number(p.received) || 0, refunded: Number(p.refunded) || 0 })),
+    sessions: (a.sessions || []).map((s) => ({ id: s.id, number: s.number, team: s.team || '', teamLabel: TEAM_LABEL[s.team] || 'Sans équipe', cashier: s.cashierName || '',
+      open: s.status === 'OPEN', openedAt: dt(s.openedAt), closedAt: s.closedAt ? dt(s.closedAt) : '', sales: s.sales || 0, revenue: s.revenue || 0, mine: !!s.mine })),
+    teams: Object.fromEntries(['MATIN', 'SOIR', 'GARDE'].map((t) => [t, (a.teams || {})[t] || 0])),
+    recent: (a.recent || []).map((s) => saleFromJava(s, knownProducts())).slice(0, 10)
+      .map(({ bill: b, items }) => ({
+        BillID: b.BillID, BillNo: b.BillNo, DateTime: b.DateTime, GrandTotal: b.GrandTotal, Status: b.Status, CustomerName: b.CustomerName,
+        Cashier: b.Cashier, PaymentMode: b.PaymentMode, PaymentDetail: b.PaymentDetail,
+        Lines: items.map((it) => ({ name: it.ProductName, qty: it.Qty, unit: it.UnitName, total: it.LineTotal, returned: it.ReturnedQty, edited: it.PriceEdited === 'YES' }))
+      })),
+    refreshedAt: new Date().toISOString()
+  };
+});
+
 /** Prix modifiés à la caisse (prix catalogue, prix vendu, écart, motif, vendeur) : tableau de bord et rapport. */
 export async function priceOverrides(from, to) {
   const rows = await java.get('/dashboard/price-overrides', { from, to });

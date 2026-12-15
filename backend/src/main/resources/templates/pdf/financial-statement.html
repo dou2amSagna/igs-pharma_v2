@@ -1,0 +1,97 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: A4; margin: 14mm 14mm 16mm 14mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #1f2937; }
+        h1 { font-size: 15pt; color: [[${h.color()}]]; margin: 0; }
+        h2 { font-size: 10.5pt; color: [[${h.color()}]]; border-bottom: 1px solid #d1d5db; padding-bottom: 3px; margin-top: 14px; }
+        .muted { color: #6b7280; }
+        table { width: 100%; border-collapse: collapse; }
+        td, th { padding: 3px 5px; }
+        th { text-align: left; background: #f3f4f6; font-size: 8.5pt; }
+        .right { text-align: right; }
+        .kpi td { border: 1px solid #e5e7eb; padding: 6px; width: 25%; }
+        .lines td { border-bottom: 1px solid #f0f1f3; }
+        .total td { font-weight: bold; border-top: 1px solid #9ca3af; }
+        .bad { color: #b91c1c; font-weight: bold; }
+    </style>
+</head>
+<body>
+<table>
+    <tr>
+        <td><img th:if="${h.logo() != null}" th:src="${h.logo()}" style="max-height: 16mm;"/></td>
+        <td class="right">
+            <h1>Résumé financier</h1>
+            <div th:text="${h.name()}"/>
+            <div><strong th:text="${periodLabel}"/></div>
+            <div class="muted" th:text="${'Édité le ' + f.dateTime(now)}"/>
+        </td>
+    </tr>
+</table>
+
+<table class="kpi" style="margin-top: 10px;">
+    <tr>
+        <td><div class="muted" th:text="${'CA TTC (' + h.currency() + ')'}"/><strong th:text="${f.money(ca.get('totalTtc'))}"/>
+            <div class="muted" th:text="${'HT ' + f.money(ca.get('totalHt')) + ' · TVA ' + f.money(ca.get('vat'))}"/></td>
+        <td><div class="muted">Marge nette</div>
+            <strong th:class="${margins.get('net') lt 0 ? 'bad' : ''}" th:text="${f.money(margins.get('net'))}"/>
+            <div class="muted" th:text="${f.text(margins.get('netPct')) + ' % du CA HT · brute ' + f.text(margins.get('grossPct')) + ' %'}"/></td>
+        <td><div class="muted">Dispensations</div><strong th:text="${f.text(disp.get('count'))}"/>
+            <div class="muted" th:text="${'panier moyen ' + f.money(disp.get('averageBasket'))}"/></td>
+        <td><div class="muted">Trésorerie</div>
+            <strong th:class="${treasury lt 0 ? 'bad' : ''}" th:text="${f.money(treasury)}"/>
+            <div class="muted" th:text="${'achats BL ' + f.money(rec.get('ttc'))}"/></td>
+    </tr>
+</table>
+<p class="muted" th:if="${evolution != null}" th:text="${evolution}"/>
+
+<h2>Chiffre d'affaires</h2>
+<table class="lines">
+    <tr><td>Ventes comptant</td><td class="right" th:text="${f.money(ca.get('cash'))}"/></tr>
+    <tr><td>Ventes à crédit / tiers payant</td><td class="right" th:text="${f.money(ca.get('deferred'))}"/></tr>
+    <tr><td>Avoirs</td><td class="right" th:text="${f.money(ca.get('creditNotes'))}"/></tr>
+    <tr><td>Exonéré de TVA (HT)</td><td class="right" th:text="${f.money(ca.get('exempt'))}"/></tr>
+    <tr><td>Taxable (HT)</td><td class="right" th:text="${f.money(ca.get('taxableHt'))}"/></tr>
+    <tr class="total"><td>Total TTC</td><td class="right" th:text="${f.money(ca.get('totalTtc'))}"/></tr>
+</table>
+
+<h2>Encaissements par mode</h2>
+<table class="lines">
+    <tr th:each="x : ${byMode}"><td th:text="${x.get('label')}"/><td class="right" th:text="${f.money(x.get('amount'))}"/></tr>
+    <tr th:if="${#lists.isEmpty(byMode)}"><td class="muted" colspan="2">Aucun encaissement.</td></tr>
+</table>
+
+<h2>Marges</h2>
+<table class="lines">
+    <tr><td>Valeur d'achat des produits vendus</td><td class="right" th:text="${f.money(margins.get('purchaseValue'))}"/></tr>
+    <tr><td>Marge brute</td><td class="right" th:text="${f.money(margins.get('gross')) + ' (' + f.text(margins.get('grossPct')) + ' %)'}"/></tr>
+    <tr><td>Dépenses</td><td class="right" th:text="${f.money(expenses.get('total'))}"/></tr>
+    <tr class="total"><td>Marge nette</td><td class="right" th:text="${f.money(margins.get('net')) + ' (' + f.text(margins.get('netPct')) + ' %)'}"/></tr>
+</table>
+
+<h2>Dépenses par catégorie</h2>
+<table class="lines">
+    <tr th:each="x : ${expenses.get('byCategory')}"><td th:text="${x.get('label')}"/><td class="right" th:text="${f.money(x.get('amount'))}"/></tr>
+    <tr th:if="${#lists.isEmpty(expenses.get('byCategory'))}"><td class="muted" colspan="2">Aucune dépense.</td></tr>
+</table>
+
+<h2>Achats et fournisseurs</h2>
+<table class="lines">
+    <tr><td th:text="${'Réceptions validées (' + f.text(rec.get('count')) + ')'}"/><td class="right" th:text="${f.money(rec.get('ttc'))}"/></tr>
+    <tr><td>Retours et réclamations</td><td class="right" th:text="${f.money(rec.get('claims'))}"/></tr>
+    <tr><td>Fournisseurs payés</td><td class="right" th:text="${f.money(rec.get('paidToSuppliers'))}"/></tr>
+</table>
+
+<h2>Trésorerie</h2>
+<table class="lines">
+    <tr><td>Ventes comptant</td><td class="right" th:text="${f.money(ca.get('cash'))}"/></tr>
+    <tr><td>Règlements de crédits et tiers payant</td><td class="right" th:text="${f.money(deferred.get('total'))}"/></tr>
+    <tr><td>Autres encaissements</td><td class="right" th:text="${f.money(other.get('total'))}"/></tr>
+    <tr><td>Dépenses</td><td class="right" th:text="${'− ' + f.money(expenses.get('total'))}"/></tr>
+    <tr><td>Fournisseurs payés</td><td class="right" th:text="${'− ' + f.money(suppliers.get('total'))}"/></tr>
+    <tr class="total"><td>Trésorerie de la période</td><td class="right" th:text="${f.money(treasury)}"/></tr>
+</table>
+</body>
+</html>

@@ -83,33 +83,49 @@ public class ProductCodeResolver {
     }
 
     /**
-     * Rapprochement d'une ligne de BL : code de l'article chez ce fournisseur (saisi par la pharmacie), code-barres / CIP
-     * de la pharmacie, codes du référentiel, code interne, désignation.
+     * Rapprochement d'une ligne de BL, dans cet ordre :
+     * <ol>
+     *     <li>code de l'article chez ce fournisseur (« CIP fournisseur ») : celui de la pharmacie, puis celui du référentiel
+     *     pour ce grossiste ;</li>
+     *     <li>code-barres universel (EAN / CIP de la boîte) : ceux de la pharmacie, puis ceux du référentiel ;</li>
+     *     <li>code interne de la pharmacie ;</li>
+     *     <li>désignation, en dernier recours.</li>
+     * </ol>
      */
     public Optional<Match> match(String rawCode, String rawLabel, UUID supplierId, UUID globalSupplierId) {
+        return match(rawCode, null, rawLabel, supplierId, globalSupplierId);
+    }
+
+    /** Même rapprochement avec un code-barres lu dans une colonne à part du BL (EAN, GTIN, gencod). */
+    public Optional<Match> match(String rawCode, String rawBarcode, String rawLabel, UUID supplierId, UUID globalSupplierId) {
         String code = rawCode == null ? null : rawCode.trim();
+        String ean = rawBarcode == null ? null : rawBarcode.replaceAll("\\s+", "");
         if (code != null && !code.isEmpty()) {
             Optional<Product> bySupplier = supplierCodes.productFor(supplierId, code).flatMap(products::findById);
             if (bySupplier.isPresent()) {
                 return Optional.of(new Match(bySupplier.get(), MatchMethod.SUPPLIER));
             }
-            Optional<ProductBarcode> own = barcodes.findByCode(code);
-            if (own.isPresent()) {
-                Optional<Product> p = products.findById(own.get().getProductId());
-                if (p.isPresent()) {
-                    return Optional.of(new Match(p.get(), own.get().getCodeType() == CodeType.CIP
-                            ? MatchMethod.CIP : MatchMethod.EAN));
+            if (globalSupplierId != null) {
+                for (GlobalProductCode g : globalCodes.findByCode(code)) {
+                    if (g.getCodeType() == CodeType.SUPPLIER && Objects.equals(g.getSupplierId(), globalSupplierId)) {
+                        Optional<Product> p = products.findByGlobalProductId(g.getGlobalProduct().getId());
+                        if (p.isPresent()) {
+                            return Optional.of(new Match(p.get(), MatchMethod.SUPPLIER));
+                        }
+                    }
                 }
             }
-            for (GlobalProductCode g : globalCodes.findByCode(code)) {
-                if (g.getCodeType() == CodeType.SUPPLIER && !Objects.equals(g.getSupplierId(), globalSupplierId)) {
-                    continue;
-                }
-                Optional<Product> p = products.findByGlobalProductId(g.getGlobalProduct().getId());
-                if (p.isPresent()) {
-                    return Optional.of(new Match(p.get(), MatchMethod.valueOf(g.getCodeType().name())));
-                }
+        }
+        for (String c : new String[]{ean, code}) {
+            if (c == null || c.isEmpty()) {
+                continue;
             }
+            Optional<Match> byBarcode = barcode(c);
+            if (byBarcode.isPresent()) {
+                return byBarcode;
+            }
+        }
+        if (code != null && !code.isEmpty()) {
             Optional<Product> internal = products.findByInternalCodeIgnoreCase(code);
             if (internal.isPresent()) {
                 return Optional.of(new Match(internal.get(), MatchMethod.INTERNAL));
@@ -123,6 +139,27 @@ public class ProductCodeResolver {
                     """, UUID.class, rawLabel.trim(), LABEL_SIMILARITY, rawLabel.trim());
             if (!ids.isEmpty()) {
                 return products.findById(ids.getFirst()).map(p -> new Match(p, MatchMethod.LABEL));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Code-barres universel (EAN, CIP) : fiches de la pharmacie, puis codes du référentiel liés à une de ses fiches. */
+    private Optional<Match> barcode(String code) {
+        Optional<ProductBarcode> own = barcodes.findByCode(code);
+        if (own.isPresent()) {
+            Optional<Product> p = products.findById(own.get().getProductId());
+            if (p.isPresent()) {
+                return Optional.of(new Match(p.get(), own.get().getCodeType() == CodeType.CIP ? MatchMethod.CIP : MatchMethod.EAN));
+            }
+        }
+        for (GlobalProductCode g : globalCodes.findByCode(code)) {
+            if (g.getCodeType() == CodeType.SUPPLIER) {
+                continue; // code d'un grossiste : traité plus haut, pour le seul fournisseur du BL
+            }
+            Optional<Product> p = products.findByGlobalProductId(g.getGlobalProduct().getId());
+            if (p.isPresent()) {
+                return Optional.of(new Match(p.get(), MatchMethod.valueOf(g.getCodeType().name())));
             }
         }
         return Optional.empty();
