@@ -97,6 +97,7 @@ const ALERT_HELP = {
   DISCOUNT_GRANTED: 'Remise accordée à la caisse : montant, pourcentage, vendeur et motif.',
   SALE_CANCELLED: 'Vente entière ou ligne annulée, avoir.',
   SALE_CORRECTED: 'Vente corrigée après la clôture de sa caisse (ligne ajoutée, retirée, quantité) : écart recalculé.',
+  SHOP_ORDER: 'Nouvelle commande d\'un client sur la boutique en ligne : produits, retrait ou livraison, paiement choisi.',
   RX_NO_PRESCRIBER: "Médicament de la liste I ou II délivré sans prescripteur (la vente n'est pas bloquée).",
   DRAWER_OPENED: 'Tiroir ouvert sans dispensation, avec le motif.',
   DELIVERY_CORRECTED: "Quantité, article ou code d'un BL corrigé après son enregistrement.",

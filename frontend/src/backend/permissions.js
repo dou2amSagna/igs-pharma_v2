@@ -12,6 +12,8 @@ const READ = {
   bills: ['pos:sell', 'finance:read'],
   quotes: ['pos:sell'],
   custorders: ['pos:sell'],
+  // boutique en ligne : commandes des clients (caisse) ; réglages et produits en ligne (shop:manage)
+  shop: ['shop:orders', 'shop:manage'],
   rxregister: ['rx:validate', 'report:regulatory'],
   dashboard: ['finance:read', 'stock:read'],
   reports: ['finance:read', 'report:regulatory'],
@@ -57,7 +59,7 @@ const READ = {
 
 const WRITE = {
   pos: ['pos:sell'], orders: ['pos:sell'], tables: ['pos:sell'], kot: ['pos:sell'], bills: ['pos:void'],
-  quotes: ['pos:sell'], custorders: ['pos:sell'], rxregister: ['rx:validate'],
+  quotes: ['pos:sell'], custorders: ['pos:sell'], shop: ['shop:manage'], rxregister: ['rx:validate'],
   products: ['catalog:write'], inventory: ['stock:adjust'], inventories: ['inventory:count'],
   purchases: ['purchase:manage'], suppliers: ['purchase:manage'], customers: ['pos:sell', 'credit:manage'],
   credits: ['credit:manage'], insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],

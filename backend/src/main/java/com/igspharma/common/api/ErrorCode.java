@@ -14,6 +14,8 @@ public enum ErrorCode {
     CONCURRENT_MODIFICATION(HttpStatus.CONFLICT, "La ressource a été modifiée entre-temps"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "Action non autorisée"),
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "Authentification requise"),
+    /** Trop d'essais depuis le même appareil (page publique : commandes, suivi de commande). */
+    TOO_MANY_REQUESTS(HttpStatus.TOO_MANY_REQUESTS, "Trop d'essais : réessayez plus tard"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Erreur interne"),
     BAD_FILE(HttpStatus.BAD_REQUEST, "Fichier illisible ou format non supporté"),
     /** Service extérieur (cartes, répartiteur Pharma ML) injoignable, en erreur ou qui refuse le message. */

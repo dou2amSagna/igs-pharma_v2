@@ -144,11 +144,13 @@ class CustomerOrderIT extends IntegrationTest {
         assertThat(done.status()).isEqualTo(CustomerOrder.Status.COLLECTED);
         assertThat(avoir(cid)).isZero();
 
-        // payer par l'avoir au-delà de ce qu'il reste : crédit, refusé au caissier sans validation
-        assertThatThrownBy(() -> as(cashier, () -> sales.complete(new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE,
+        // payer par l'avoir au-delà de ce qu'il reste : c'est un crédit ; depuis V39, le profil Caissier a le droit
+        // « Crédit clients » (sans plafond de profil) et vend à crédit sans validation
+        as(cashier, () -> sales.complete(new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE,
                 null, List.of(new SaleDtos.LineRequest(pid, null, SaleMode.BOX, 1, null, null, null)), null, null, cid, null,
                 null, null, null, null, List.of(new SaleDtos.PaymentRequest(PaymentMethod.CREDIT, 3000, null)), null, null,
-                null, null, null, null), cashier))).isInstanceOf(ApiException.class);
+                null, null, null, null), cashier));
+        assertThat(as(null, () -> accounts.balance(AccountType.CUSTOMER, cid))).isEqualTo(3000);
         assertThatThrownBy(() -> as(cashier, () -> orders.notified(o.id()))).isInstanceOf(ApiException.class);
     }
 

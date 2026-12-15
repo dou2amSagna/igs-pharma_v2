@@ -151,6 +151,12 @@ public class SaleService {
                 }
                 if (kind == SaleKind.VISA && r.unitPrice() != null) {
                     unitPrice = r.unitPrice();
+                } else if (r.unitPrice() != null && p.getAttributes() != null && Boolean.TRUE.equals(p.getAttributes().get("freePrice"))) {
+                    // article de service à prix libre (frais de livraison de la boutique en ligne) : pas un prix modifié
+                    if (r.unitPrice() < 0) {
+                        throw new ApiException(ErrorCode.VALIDATION_FAILED, "Prix invalide : " + p.getName());
+                    }
+                    unitPrice = r.unitPrice();
                 } else if (r.unitPrice() != null && r.unitPrice() != unitPrice) {
                     // prix modifié à la caisse : prix catalogue gardé sur la ligne, droit contrôlé à l'encaissement
                     l.setListPrice(unitPrice);

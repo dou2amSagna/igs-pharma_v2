@@ -132,7 +132,8 @@ const creditOver = computed(() => !!acc.value && (!acc.value.creditAllowed || cr
 const due = computed(() => t.value.patientShare);
 // le montant saisi dans le panier (« Montant encaissé ») est repris ici
 const recv = Number(pos.received);
-const lines = ref([{ mode: CASH_MODE, amount: pos.received !== '' && recv >= due.value ? recv : due.value, reference: '' }]);
+// commande de la boutique en ligne : le mode choisi par le client (Wave, Orange Money) est proposé
+const lines = ref([{ mode: pos.shopPay && pos.shopPay !== CASH_MODE ? pos.shopPay : CASH_MODE, amount: pos.received !== '' && recv >= due.value && !(pos.shopPay && pos.shopPay !== CASH_MODE) ? recv : due.value, reference: '' }]);
 const cashLine = computed(() => lines.value.find((l) => l.mode === CASH_MODE) || lines.value[0]);
 const cur = ref(0);
 const paid = computed(() => r2(lines.value.reduce((a, p) => a + num(p.amount), 0)));
