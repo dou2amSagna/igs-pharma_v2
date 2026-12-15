@@ -87,7 +87,7 @@ public class AccountService {
     }
 
     public record StatementLine(Instant date, AccountMovementType type, long amount, String method, String reference,
-                                UUID saleId, String comment, long runningBalance) {
+                                UUID saleId, String comment, long runningBalance, String userName) {
     }
 
     public record Statement(UUID accountId, String name, long balance, List<StatementLine> lines) {
@@ -144,18 +144,20 @@ public class AccountService {
         return movements.balance(type, id);
     }
 
-    /** Règlement d'un bon / moratoire. En espèces, il entre dans la session de caisse du vendeur. */
+    /**
+     * Règlement d'un bon / moratoire (remboursement d'un crédit client). En espèces, il entre dans la session de caisse
+     * du vendeur (obligatoire) ; par Wave, Orange Money, carte... il y est rattaché si une session est ouverte, pour
+     * apparaître au rapport de caisse.
+     */
     @Transactional
     public Statement pay(AccountType type, UUID accountId, PaymentRequest req, SellerContext seller) {
         if (req.method() == PaymentMethod.CREDIT || req.method() == PaymentMethod.THIRD_PARTY) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Mode de règlement invalide");
         }
         String name = type == AccountType.CUSTOMER ? loadCustomer(accountId).getName() : loadPayer(accountId).getName();
-        UUID sessionId = null;
-        if (req.method() == PaymentMethod.CASH) {
-            CashSession s = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN)
-                    .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
-            sessionId = s.getId();
+        UUID sessionId = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).map(CashSession::getId).orElse(null);
+        if (req.method() == PaymentMethod.CASH && sessionId == null) {
+            throw new ApiException(ErrorCode.CASH_SESSION_REQUIRED);
         }
         movement(type, accountId, AccountMovementType.PAYMENT, req.amount(), req.method().name(), req.reference(),
                 null, sessionId, req.comment());
@@ -172,7 +174,7 @@ public class AccountService {
         for (AccountMovement m : movements.findByAccountTypeAndAccountIdOrderByCreatedAt(type, accountId)) {
             running += signed(m);
             lines.add(new StatementLine(m.getCreatedAt(), m.getType(), m.getAmount(), m.getMethod(), m.getReference(),
-                    m.getSaleId(), m.getComment(), running));
+                    m.getSaleId(), m.getComment(), running, m.getUserName()));
         }
         return new Statement(accountId, name, running, lines);
     }

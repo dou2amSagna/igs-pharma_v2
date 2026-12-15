@@ -115,6 +115,35 @@ export function printDepositReceipt(r, s) {
   printHtml(html);
 }
 
+/** Reçu de remboursement d'un crédit client : montant versé, mode, reste dû. */
+export function printCreditReceipt(r, s) {
+  const m = (v) => money(v, s);
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Remboursement</title><style>${receiptCss(s.ReceiptPaperSize === 'A4' ? '3 inch' : s.ReceiptPaperSize || '3 inch')}</style></head><body>` +
+    `<div class="c biz"><h1>${esc(s.BusinessName)}</h1><p>${esc(s.Address || '')}</p><p>${esc(s.Phone || '')}</p></div><hr><div class="c"><b>REÇU DE REMBOURSEMENT</b></div>` +
+    `<p>${esc(fmtDate(r.at))}<br>Client : ${esc(r.customer)}${r.by ? '<br>Encaissé par : ' + esc(r.by) : ''}</p><hr><table>` +
+    `<tr><td>Dû avant</td><td class="num">${m(r.before)}</td></tr>` +
+    `<tr class="grand"><td>Versé (${esc(r.mode)}${r.reference ? ' · ' + esc(r.reference) : ''})</td><td class="num">${m(r.amount)}</td></tr>` +
+    `<tr class="grand"><td>Reste dû</td><td class="num">${m(r.after)}</td></tr></table><hr>` +
+    `<div class="c foot">${r.after > 0 ? 'Merci. Le reste peut être réglé en plusieurs fois.' : 'Merci. Votre crédit est entièrement remboursé.'}</div></body></html>`;
+  printHtml(html);
+}
+
+/** Relevé complet d'un crédit client : plafond, ventes à crédit restant à payer, historique des achats et remboursements. */
+export function printCreditStatement(d, s) {
+  const m = (v) => money(v, s);
+  const sign = (e) => (['PAYMENT', 'CREDIT'].includes(e.Kind) ? '-' : '');
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Relevé ${esc(d.customer.CustomerName)}</title><style>${A4CSS}</style></head><body>` +
+    head(s, 'RELEVÉ DE CRÉDIT', `<p><b>${esc(d.customer.CustomerName)}</b></p>${d.customer.Mobile ? '<p>' + esc(d.customer.Mobile) + '</p>' : ''}<p>Au ${esc(fmtDate(new Date().toISOString()))}</p>`) +
+    `<table style="width:55%"><tr><td>Crédit accordé (plafond)</td><td class="num">${d.creditLimit > 0 ? m(d.creditLimit) : 'aucun'}</td></tr>` +
+    `<tr class="grand"><td>Reste dû</td><td class="num">${m(d.debt)}</td></tr>${d.avoir ? `<tr><td>Avoir du client</td><td class="num">${m(d.avoir)}</td></tr>` : ''}</table>` +
+    (d.open.length ? '<h3 style="margin-top:16px">Ventes à crédit restant à payer</h3><table><thead><tr><th>Date</th><th>Vente</th><th class="num">Montant</th><th class="num">Reste</th></tr></thead><tbody>' +
+      d.open.map((o) => `<tr><td>${esc(fmtDate(o.DateTime))}</td><td>${esc(o.SaleNo || o.Notes)}</td><td class="num">${m(o.Amount)}</td><td class="num"><b>${m(o.Remaining)}</b></td></tr>`).join('') + '</tbody></table>' : '') +
+    '<h3 style="margin-top:16px">Historique</h3><table><thead><tr><th>Date</th><th>Opération</th><th>Mode</th><th>Détail</th><th class="num">Montant</th><th class="num">Solde</th></tr></thead><tbody>' +
+    d.entries.map((e) => `<tr><td>${esc(fmtDate(e.DateTime))}</td><td>${esc(e.KindLabel)}</td><td>${esc(e.PaymentMode)}</td><td>${esc(e.Notes)}</td><td class="num">${sign(e)}${m(e.Amount)}</td><td class="num">${m(e.Balance)}</td></tr>`).join('') +
+    '</tbody></table><p class="note">Les remboursements soldent d\'abord les ventes à crédit les plus anciennes.</p></body></html>';
+  printHtml(html);
+}
+
 /** Relevé du mois d'un client (crédit du personnel) : dû au début, achats à crédit, remboursements et retenues, dû à la fin. */
 export function printStatement(st, s) {
   const m = (v) => money(v, s);

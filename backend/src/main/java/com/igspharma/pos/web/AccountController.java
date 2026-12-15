@@ -2,6 +2,7 @@ package com.igspharma.pos.web;
 
 import com.igspharma.common.api.PageResponse;
 import com.igspharma.pos.AccountService;
+import com.igspharma.pos.CustomerCreditService;
 import com.igspharma.pos.SellerContext;
 import com.igspharma.pos.domain.PosEnums.AccountType;
 import com.igspharma.security.CurrentUser;
@@ -35,6 +36,7 @@ import java.util.UUID;
 public class AccountController {
 
     private final AccountService service;
+    private final CustomerCreditService credits;
 
     // -------------------------------------------------------------- clients
 
@@ -74,11 +76,27 @@ public class AccountController {
         return service.statement(AccountType.CUSTOMER, id);
     }
 
-    @Operation(summary = "Règlement d'un bon / moratoire (en espèces : entre dans la session de caisse)")
-    @PreAuthorize("hasAuthority('PERM_credit:manage')")
+    @Operation(summary = "Remboursement d'un crédit client / règlement d'un bon (en espèces : entre dans la session de caisse ; "
+            + "Wave, Orange Money... : rattaché à la session ouverte)")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_credit:manage')")
     @PostMapping("/customers/{id}/payments")
     public AccountService.Statement payCustomer(@PathVariable UUID id, @Valid @RequestBody AccountService.PaymentRequest req) {
         return service.pay(AccountType.CUSTOMER, id, req, SellerContext.current(null));
+    }
+
+    @Operation(summary = "Crédits clients : clients à crédit (plafond accordé) ou avec un solde, dettes, ancienneté, "
+            + "remboursements du mois")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_credit:manage')")
+    @GetMapping("/customer-credits")
+    public CustomerCreditService.CreditOverview customerCredits() {
+        return credits.overview();
+    }
+
+    @Operation(summary = "Crédit d'un client : ventes à crédit restant à payer (les plus anciennes remboursées d'abord) et relevé")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_credit:manage')")
+    @GetMapping("/customers/{id}/credit")
+    public CustomerCreditService.CreditDetail customerCredit(@PathVariable UUID id) {
+        return credits.detail(id);
     }
 
     // -------------------------------------------------------- tiers payants

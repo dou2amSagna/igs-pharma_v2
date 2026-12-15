@@ -125,11 +125,10 @@ check('Paiement combiné Wave + Orange Money', mixed.status === 201 && mixed.jso
 // ------------------------------------------------------------- 3. remises
 const disc = sale([line(doli.id, 'BOX', 2)], [{ method: 'CASH', amount: Math.round(total2 * 0.8) }], { discountPct: 20 });
 const d1 = await call('POST', '/api/v1/sales', { token: c, body: disc });
-check('Remise 20 % refusée au caissier (plafond 10 %)', d1.json?.code === 'DISCOUNT_LIMIT');
+// remise libre pour tout vendeur (plus de plafond ni de validation) ; le titulaire est prévenu
+check('Remise 20 % acceptée au caissier sans validation', d1.status === 201 && d1.json.discountTotal > 0 && !d1.json.discountApprovedBy, d1.json?.code || '');
 const discTok = await approval('pos:discount');
 check('Validation du titulaire par PIN', !!discTok);
-const d2 = await call('POST', '/api/v1/sales', { token: c, body: { ...disc, clientUuid: randomUUID(), approvals: { 'pos:discount': discTok } } });
-check('Remise acceptée avec la validation', d2.status === 201 && d2.json.discountApprovedBy, `validée par ${d2.json?.discountApprovedBy}`);
 
 // ---------------------------------------------------------- 4. ordonnance
 const rxProduct = (await call('GET', '/api/v1/catalog/products?q=' + encodeURIComponent('amoxicilline 500 mg gél'), { token: c })).json?.content?.[0];

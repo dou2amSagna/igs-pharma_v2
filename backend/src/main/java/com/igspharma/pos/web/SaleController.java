@@ -103,6 +103,15 @@ public class SaleController {
         return service.search(status, kind, sessionId, customerId, q, from, to, PageRequest.of(page, Math.min(size, 100)));
     }
 
+    @Operation(summary = "File de dispensation : ventes et avoirs des caisses en cours (toutes pour un responsable, "
+            + "sinon la sienne)")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_cash:validate','PERM_finance:read')")
+    @GetMapping("/open-sessions")
+    public SaleService.OpenSessionsBoard openSessions() {
+        SellerContext seller = SellerContext.current(null);
+        return service.openSessionsBoard(seller, seller.has("cash:validate") || seller.has("finance:read"));
+    }
+
     @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_finance:read')")
     @GetMapping("/{id}")
     public SaleDtos.SaleResponse get(@PathVariable UUID id) {

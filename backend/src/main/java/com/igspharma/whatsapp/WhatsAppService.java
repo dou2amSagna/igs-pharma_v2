@@ -62,6 +62,7 @@ public class WhatsAppService {
         m.put("CASH_GAP", "Écart de caisse à la clôture");
         m.put("STOCK_CONTROL_GAP", "Écart de stock constaté à la caisse");
         m.put("PRICE_OVERRIDE", "Prix modifié à la caisse");
+        m.put("DISCOUNT_GRANTED", "Remise accordée à la caisse");
         m.put("SALE_CANCELLED", "Vente annulée / avoir");
         m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
         m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");

@@ -12,6 +12,8 @@ public interface AccountMovementRepository extends JpaRepository<AccountMovement
 
     List<AccountMovement> findBySessionId(UUID sessionId);
 
+    List<AccountMovement> findByAccountTypeOrderByCreatedAt(PosEnums.AccountType type);
+
     List<AccountMovement> findBySaleId(UUID saleId);
 
     @Query("""

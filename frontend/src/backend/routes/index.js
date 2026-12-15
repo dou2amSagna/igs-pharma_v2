@@ -25,3 +25,4 @@ import './counters.js';
 import './hr.js';
 import './hrpay.js';
 import './accounting.js';
+import './dispensing.js';
