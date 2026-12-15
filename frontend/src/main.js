@@ -3,11 +3,14 @@ import { createPinia } from 'pinia';
 import App from './App.vue';
 import router from './router.js';
 import './assets/main.css';
+import { startTableFit } from './utils/tableFit.js';
 
 const app = createApp(App);
 app.use(createPinia());
 app.use(router);
 app.mount('#app');
+// tableaux sans défilement horizontal (fiches « libellé : valeur » quand ils ne tiennent pas)
+startTableFit();
 
 // Application disponible sans internet (caisse hors ligne) : uniquement la version compilée
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

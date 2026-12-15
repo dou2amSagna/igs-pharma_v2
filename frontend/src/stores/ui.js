@@ -1,11 +1,13 @@
 // Interface globale : notifications, écran de chargement, boîtes de dialogue (remplacent alert/confirm/prompt).
 import { defineStore } from 'pinia';
+import { markRaw } from 'vue';
 
 export const useUi = defineStore('ui', {
   state: () => ({
     toastMsg: '', toastErr: false, toastOn: false, _tm: null,
     loadingOn: false, loadingTxt: 'Traitement...', _loadCount: 0,
-    dialog: null // { kind: 'ask'|'prompt', title, message, buttons, fields, resolve }
+    dialog: null, // { kind: 'ask'|'prompt', title, message, buttons, fields, resolve }
+    waPdf: null // envoi d'un PDF par WhatsApp (fenêtre WaPdfModal) : { title, make, phone, caption, ref, resolve }
   }),
   actions: {
     toast(msg, isErr = false) {
@@ -45,6 +47,22 @@ export const useUi = defineStore('ui', {
       const d = this.dialog;
       this.dialog = null;
       if (d) d.resolve(value);
+    },
+    /**
+     * Envoi d'un document par WhatsApp, le PDF JOINT au message (jamais les données du document en texte) :
+     * envoi automatique par WhatsApp Business s'il est configuré, sinon partage du fichier (téléphone, tablette,
+     * WhatsApp installé) ou téléchargement puis ouverture de la conversation.
+     * opts : { title, make: () => Promise<{ blob, name }>, phone, caption (courte légende), ref }
+     * → Promise<{ via: 'api' | 'share' | 'download' } | null>
+     */
+    sendPdf(opts) {
+      if (this.waPdf) this.waPdf.resolve(null);
+      return new Promise((resolve) => { this.waPdf = markRaw({ ...opts, resolve }); });
+    },
+    closeWaPdf(result) {
+      const w = this.waPdf;
+      this.waPdf = null;
+      if (w) w.resolve(result || null);
     }
   }
 });

@@ -255,4 +255,8 @@ onBeforeUnmount(() => {
 .nbX:hover { color: var(--danger, #d64545); }
 .nbCount { font-size: 12px; min-width: 22px; text-align: center; border-radius: 99px; padding: 1px 7px; background: var(--softer); color: var(--ink); }
 .nbRow.bad .nbCount { background: var(--danger, #d64545); color: #fff; }
+/* téléphone et tablette : la cloche n'est pas au bord de l'écran, le menu se cale sur le bord droit de la fenêtre */
+@media (max-width: 900px) {
+  .nbMenu { position: fixed; top: 64px; right: 8px; left: auto; width: min(380px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 64px - 84px); }
+}
 </style>

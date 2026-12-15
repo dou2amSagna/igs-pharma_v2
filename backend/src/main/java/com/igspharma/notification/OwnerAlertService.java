@@ -61,6 +61,12 @@ public class OwnerAlertService {
      */
     public int alert(String type, String inAppTitle, String inAppBody, String link, String whatsappText, UUID skipUserId,
                      String refType, String refId) {
+        return alert(type, inAppTitle, inAppBody, link, whatsappText, skipUserId, refType, refId, null, null);
+    }
+
+    /** Comme ci-dessus, avec un PDF joint au message WhatsApp ({@code whatsappText} en est la légende). */
+    public int alert(String type, String inAppTitle, String inAppBody, String link, String whatsappText, UUID skipUserId,
+                     String refType, String refId, String docKind, String docRef) {
         int queued = 0;
         Set<String> numbers = new LinkedHashSet<>();
         for (User u : owners()) {
@@ -73,7 +79,7 @@ public class OwnerAlertService {
             String n = WhatsAppService.normPhone(u.getWhatsapp() != null && !u.getWhatsapp().isBlank() ? u.getWhatsapp() : u.getPhone());
             if (whatsappText != null && n != null && numbers.add(n)) {
                 try {
-                    if (whatsapp.queue(type, n, (u.getFirstName() + " " + u.getLastName()).trim(), whatsappText, refType, refId)) {
+                    if (whatsapp.queue(type, n, (u.getFirstName() + " " + u.getLastName()).trim(), whatsappText, refType, refId, docKind, docRef)) {
                         queued++;
                     }
                 } catch (RuntimeException e) {
@@ -83,7 +89,7 @@ public class OwnerAlertService {
         }
         if (whatsappText != null) {
             for (String n : whatsapp.extraNumbers()) {
-                if (numbers.add(n) && whatsapp.queue(type, n, null, whatsappText, refType, refId)) {
+                if (numbers.add(n) && whatsapp.queue(type, n, null, whatsappText, refType, refId, docKind, docRef)) {
                     queued++;
                 }
             }

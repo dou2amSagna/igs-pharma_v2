@@ -1,6 +1,9 @@
 package com.igspharma.iam.user;
 
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.api.PageResponse;
+import com.igspharma.iam.Permission;
 import com.igspharma.iam.User;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -9,8 +12,9 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,13 +22,17 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
 
-@Tag(name = "Utilisateurs (pharmacie)", description = "Le gérant crée ses utilisateurs et les affecte aux profils existants")
+/**
+ * Équipe de la pharmacie. Les comptes sont créés par l'équipe IGS (console) ; le titulaire affecte chaque personne à un
+ * profil, change son profil, lui accorde ou retire des droits individuels, la suspend ou réinitialise son mot de passe.
+ * Les droits changés s'appliquent à la prochaine connexion ou au prochain renouvellement de session (quelques minutes).
+ */
+@Tag(name = "Utilisateurs (pharmacie)", description = "Le titulaire affecte son équipe aux profils et ajuste les droits de chacun")
 @SecurityRequirement(name = "bearer")
 @RestController
 @RequestMapping("/api/v1")
@@ -48,11 +56,10 @@ public class UserController {
         return service.get(id);
     }
 
-    @Operation(summary = "Créer un utilisateur (mot de passe provisoire envoyé par email)")
+    @Operation(summary = "Création de compte : réservée à l'équipe IGS (console), refusée depuis la pharmacie")
     @PostMapping("/users")
-    @ResponseStatus(HttpStatus.CREATED)
-    public UserDtos.CreatedUserResponse create(@Valid @RequestBody UserDtos.CreateUserRequest req) {
-        return service.create(req);
+    public UserDtos.CreatedUserResponse create() {
+        throw new ApiException(ErrorCode.FORBIDDEN, "Les comptes sont créés par l'équipe IGS : demandez-le au support");
     }
 
     @PutMapping("/users/{id}")
@@ -82,7 +89,33 @@ public class UserController {
         return service.setStatus(id, User.Status.ACTIVE);
     }
 
-    @Operation(summary = "Profils disponibles (lecture seule : les droits sont gérés dans la console)")
+    @Operation(summary = "Catalogue des droits (libellés de l'écran Équipe et droits)")
+    @GetMapping("/permissions")
+    public List<Permission> permissions() {
+        return service.permissionCatalog();
+    }
+
+    @Operation(summary = "Droits individuels d'un utilisateur (accordés / retirés par rapport à son profil)")
+    @GetMapping("/users/{id}/permission-overrides")
+    public List<UserDtos.PermissionOverrideResponse> overrides(@PathVariable UUID id) {
+        return service.listOverrides(id);
+    }
+
+    @Operation(summary = "Accorder ou retirer un droit à un utilisateur")
+    @PostMapping("/users/{id}/permission-overrides")
+    public UserDtos.PermissionOverrideResponse setOverride(@PathVariable UUID id,
+                                                           @Valid @RequestBody UserDtos.PermissionOverrideRequest req) {
+        return service.setOverride(id, req);
+    }
+
+    @Operation(summary = "Revenir au droit du profil")
+    @DeleteMapping("/users/{id}/permission-overrides/{overrideId}")
+    public ResponseEntity<Void> removeOverride(@PathVariable UUID id, @PathVariable UUID overrideId) {
+        service.removeOverride(id, overrideId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @Operation(summary = "Profils disponibles (leurs droits sont réglés par l'équipe IGS dans la console)")
     @GetMapping("/roles")
     public List<UserDtos.RoleResponse> roles() {
         return roles.list();

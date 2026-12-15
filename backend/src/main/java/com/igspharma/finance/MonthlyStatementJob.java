@@ -2,6 +2,7 @@ package com.igspharma.finance;
 
 import com.igspharma.common.tenant.TenantContext;
 import com.igspharma.notification.OwnerAlertService;
+import com.igspharma.whatsapp.WhatsAppAttachments;
 import com.igspharma.whatsapp.WhatsAppService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,8 +22,8 @@ import java.util.UUID;
 
 /**
  * Le 1er de chaque mois au matin : résumé financier du mois écoulé envoyé au(x) titulaire(s) (notification dans
- * l'application et WhatsApp, alerte « MONTHLY_STATEMENT » désactivable dans Administration › WhatsApp). Le PDF complet
- * reste dans Finances › Résumé financier. Un mois n'est envoyé qu'une fois par pharmacie.
+ * l'application et WhatsApp avec le PDF du résumé joint, alerte « MONTHLY_STATEMENT » désactivable dans Administration ›
+ * WhatsApp). Le même PDF reste dans Finances › Résumé financier. Un mois n'est envoyé qu'une fois par pharmacie.
  */
 @Slf4j
 @Component
@@ -62,31 +63,22 @@ public class MonthlyStatementJob {
         Map<String, Object> st = statements.statement(month, null);
         Map<?, ?> ca = (Map<?, ?>) st.get("ca");
         Map<?, ?> margins = (Map<?, ?>) st.get("margins");
-        Map<?, ?> disp = (Map<?, ?>) st.get("dispensations");
         Map<?, ?> evo = (Map<?, ?>) st.get("evolution");
-        Map<?, ?> rec = (Map<?, ?>) st.get("receptions");
         String label = month.getMonth().getDisplayName(TextStyle.FULL, Locale.FRENCH) + " " + month.getYear();
         Object prevPct = evo == null ? null : evo.get("previousPct");
-        String text = "📊 " + ownerAlerts.pharmacyName() + "\nRésumé financier · " + label
-                + "\nCA TTC : " + money(ca.get("totalTtc")) + (prevPct == null ? "" : " (" + signed(prevPct) + " % sur le mois précédent)")
-                + "\nMarge nette : " + money(margins.get("net")) + " (" + pct(margins.get("netPct")) + " du CA HT)"
-                + "\nDispensations : " + disp.get("count") + " · panier moyen " + money(disp.get("averageBasket"))
-                + "\nAchats (BL) : " + money(rec == null ? 0 : rec.get("ttc"))
-                + "\nTrésorerie : " + money(st.get("treasury"))
-                + "\nLe détail et le PDF : Finances › Résumé financier.";
+        // le résumé complet part en PDF joint (le même que Finances › Résumé financier) ; le message en est la légende
+        String text = "📊 " + ownerAlerts.pharmacyName() + " · Résumé financier " + label
+                + "\nCA TTC " + money(ca.get("totalTtc")) + (prevPct == null ? "" : " (" + signed(prevPct) + " %)")
+                + " · marge nette " + money(margins.get("net")) + "\nRésumé complet en PDF ci-joint.";
         ownerAlerts.alert("MONTHLY_STATEMENT", "Résumé financier · " + label,
                 "CA TTC " + money(ca.get("totalTtc")) + " · marge nette " + money(margins.get("net")), "/finance?tab=statement",
-                text, null, "Tenant", tenant.toString());
+                text, null, "Tenant", tenant.toString(), WhatsAppAttachments.STATEMENT, month.toString());
         return true;
     }
 
     private static String money(Object v) {
         long n = v instanceof Number x ? x.longValue() : 0;
         return String.format(Locale.FRANCE, "%,d", n).replace(' ', ' ').replace(' ', ' ') + " F";
-    }
-
-    private static String pct(Object v) {
-        return (v == null ? "0" : v.toString().replace('.', ',')) + " %";
     }
 
     private static String signed(Object v) {

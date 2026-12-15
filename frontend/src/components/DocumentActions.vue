@@ -31,7 +31,8 @@ import { useUi } from '../stores/ui.js';
 import DocPreview from './DocPreview.vue';
 import { printHtml } from '../utils/print.js';
 import { saleDocHtml, billStamp } from '../utils/invoiceDoc.js';
-import { shareWhatsApp, emailBill, downloadBillPdf } from '../utils/share.js';
+import { billCaption, emailBill, downloadBillPdf } from '../utils/share.js';
+import { makeBillPdf } from '../utils/pdf.js';
 
 const props = defineProps({ bill: { type: Object, required: true }, items: { type: Array, required: true }, payments: { type: Array, default: () => [] } });
 const session = useSession();
@@ -56,16 +57,16 @@ async function pdf() {
   if (name) ui.toast(name + ' téléchargé.');
 }
 
-async function whatsapp() {
-  let phone = props.bill.Mobile || customer.value.WhatsApp || customer.value.Mobile || '';
-  // le numéro n'est utile que si le téléphone ne sait pas partager un fichier (ordinateur)
-  const canShareFiles = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'x.pdf', { type: 'application/pdf' })] }));
-  if (!canShareFiles) {
-    phone = await ui.prompt('Envoyer ' + label.value + ' par WhatsApp', 'Numéro WhatsApp du client (avec l\'indicatif, ex. 221771234567)', phone, { okLabel: 'Ouvrir WhatsApp', hint: 'Le PDF va être téléchargé : glissez-le dans la conversation WhatsApp qui s\'ouvre.' });
-    if (phone === null) return;
-  }
-  const r = await ui.run('Préparation du PDF...', () => shareWhatsApp(props.bill, props.items, s.value, kind.value, phone));
-  if (r === 'fallback') ui.toast('PDF téléchargé : joignez-le dans la conversation WhatsApp.');
+/** WhatsApp : le PDF du reçu ou de la facture part en pièce jointe, avec une courte légende (pas le détail en texte). */
+function whatsapp() {
+  const kd = kind.value;
+  ui.sendPdf({
+    title: (kd === 'invoice' ? 'Facture ' : 'Reçu ') + props.bill.BillNo + ' par WhatsApp',
+    make: () => makeBillPdf(props.bill, props.items, s.value, kd),
+    phone: props.bill.Mobile || customer.value.WhatsApp || customer.value.Mobile || '',
+    caption: billCaption(props.bill, s.value, kd),
+    ref: 'bill-' + props.bill.BillNo
+  });
 }
 
 async function email() {

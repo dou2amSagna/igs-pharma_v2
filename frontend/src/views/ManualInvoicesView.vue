@@ -3,7 +3,7 @@
     <template v-if="doc">
       <button class="btn secondary" :disabled="!!busy" @click="printDoc"><AppIcon name="print" :size="15" />Imprimer</button>
       <button class="btn secondary" :disabled="!!busy" @click="downloadPdf"><AppIcon name="download" :size="15" />{{ busy === 'pdf' ? 'Préparation…' : 'PDF' }}</button>
-      <button class="btn primary waBtn" :disabled="!!busy" @click="waOpen = true"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
+      <button class="btn primary waBtn" :disabled="!!busy" @click="sendWa"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
     </template>
   </PageHead>
 
@@ -118,11 +118,6 @@
     </div>
   </div>
 
-  <AppModal v-if="waOpen && doc" title="Envoyer par WhatsApp" icon="whatsapp" size="sm" @close="waOpen = false">
-    <div class="field"><label for="fiWaTo">Numéro WhatsApp du destinataire</label><input id="fiWaTo" v-model="waTo" type="tel" placeholder="77 123 45 67" @keydown.enter.prevent="sendWa"></div>
-    <p class="fHint">Avec WhatsApp Business configuré (Administration → WhatsApp, ou compte IGS), le PDF part directement. Sinon WhatsApp s'ouvre avec le message et le PDF est téléchargé pour être joint.</p>
-    <template #footer><button class="btn primary" :disabled="!!busy || !waDigits" @click="sendWa"><AppIcon name="whatsapp" :size="15" />{{ busy === 'wa' ? 'Envoi…' : 'Envoyer' }}</button></template>
-  </AppModal>
 </template>
 
 <script setup>
@@ -151,8 +146,6 @@ const doc = ref(null);
 const newType = ref('FM');
 const q = ref('');
 const busy = ref('');
-const waOpen = ref(false);
-const waTo = ref('');
 
 const T = computed(() => fiType(doc.value?.type));
 const C = computed(() => calcDoc(doc.value || { lines: [] }));
@@ -163,7 +156,6 @@ const rows = computed(() => {
 });
 const productNames = computed(() => [...new Set(pos.products.map((p) => p.ProductName))].slice(0, 3000));
 const clientNames = computed(() => [...new Set([...pos.customers.map((c) => c.CustomerName), ...pos.insurers.map((i) => i.InsurerName || i.Name || i.name)].filter(Boolean))].slice(0, 1500));
-const waDigits = computed(() => String(waTo.value || '').replace(/\D/g, ''));
 const stCls = (st) => ({ paid: st === 'Payée', sent: st === 'Émise', void: st === 'Annulée' });
 const lineNo = (i) => doc.value.lines.slice(0, i + 1).filter((l) => !l.title).length;
 
@@ -283,41 +275,15 @@ async function downloadPdf() {
   busy.value = 'pdf';
   try { const r = await buildPdf(); download(r.blob, r.name); } catch (e) { ui.error(e); } finally { busy.value = ''; }
 }
+/** WhatsApp : le PDF du document part en pièce jointe, avec une courte légende (fenêtre commune WaPdfModal). */
 async function sendWa() {
-  if (!check() || !waDigits.value) return;
-  busy.value = 'wa';
-  const text = waText(doc.value, s.value);
-  try {
-    const r = await buildPdf();
-    let sent = false;
-    try {
-      const { java, call } = await import('../backend/http.js');
-      const st = await java.get('/whatsapp/status');
-      if (st && st.automatic) {
-        const fd = new FormData();
-        fd.append('file', new File([r.blob], r.name, { type: 'application/pdf' }));
-        fd.append('to', waDigits.value);
-        fd.append('caption', text.replace(/\*/g, ''));
-        fd.append('ref', 'manual-' + doc.value.no);
-        const res = await call('POST', '/whatsapp/document', undefined, { form: fd, timeout: 120000 });
-        if (res && res.ok === false) throw new Error(res.error || 'Envoi refusé par WhatsApp');
-        sent = true;
-        ui.toast(T.value.l + ' ' + doc.value.no + ' envoyée par WhatsApp.');
-      }
-    } catch (e) { ui.toast((e && e.message ? e.message + ' : ' : '') + 'envoi par wa.me.', true); }
-    if (!sent) {
-      download(r.blob, r.name);
-      const d = waDigits.value;
-      window.open('https://wa.me/' + (d.length === 9 ? '221' + d : d) + '?text=' + encodeURIComponent(text + '\n(PDF joint)'), '_blank', 'noopener');
-      ui.toast('PDF téléchargé : glissez-le dans la discussion WhatsApp qui vient de s\'ouvrir.');
-    }
-    if (doc.value.status === 'Brouillon') doc.value.status = 'Émise';
-    if (!doc.value.client.phone) doc.value.client.phone = waTo.value;
-    saveLocal(true);
-    waOpen.value = false;
-  } catch (e) { ui.error(e); } finally { busy.value = ''; }
+  if (!check()) return;
+  const d = doc.value;
+  const r = await ui.sendPdf({ title: T.value.l + ' ' + d.no + ' par WhatsApp', make: () => buildPdf(), phone: d.client.phone || '', caption: waText(d, s.value), ref: 'manual-' + d.no });
+  if (!r) return;
+  if (d.status === 'Brouillon') d.status = 'Émise';
+  saveLocal(true);
 }
-watch(waOpen, (v) => { if (v && doc.value) waTo.value = doc.value.client.phone || ''; });
 
 onMounted(async () => {
   docs.value = loadDocs(tenantKey.value);

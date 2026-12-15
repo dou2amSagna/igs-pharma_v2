@@ -5,6 +5,8 @@
         <span class="lead" aria-hidden="true"><AppIcon name="search" :size="15" /></span>
         <input v-model="q" type="search" :placeholder="searchPlaceholder" :aria-label="searchPlaceholder.replace(/\.+$/, '') + ' dans le tableau'" @input="page = 1">
       </div>
+      <!-- bouton de filtres propre à la page (panneau de droite géré par la page) -->
+      <slot name="lead" />
       <button v-if="filterable" type="button" class="btn sm" :class="activeFilters.length ? 'primary' : 'secondary'" :aria-expanded="fOpen" title="Filtrer sur plusieurs colonnes à la fois" @click="fOpen = !fOpen"><AppIcon name="filter" :size="14" />Filtres<span v-if="activeFilters.length" class="fBadge">{{ activeFilters.length }}</span></button>
       <span class="tCount" role="status" aria-live="polite">{{ filtered.length }} enregistrement{{ filtered.length > 1 ? 's' : '' }}<template v-if="filtered.length !== rows.length"> sur {{ rows.length }}</template></span>
       <span class="spacer"></span>
@@ -13,9 +15,10 @@
       <button v-if="exportName" class="btn secondary sm" title="Exporter les lignes affichées en CSV (séparateur ;)" @click="exportCsvFile"><AppIcon name="download" :size="14" />CSV</button>
       <button v-if="exportName" class="btn secondary sm" title="Lignes affichées en PDF : imprimer, ou « Enregistrer au format PDF » dans la fenêtre d'impression" @click="exportPdf"><AppIcon name="print" :size="14" />PDF</button>
     </div>
-    <!-- filtres multicritères : chaque critère rempli s'ajoute aux autres (et à la recherche) -->
-    <div v-if="filterable && fOpen" class="fPanel">
-      <div v-for="d in filterDefs" :key="d.key" class="fItem">
+    <!-- filtres multicritères, dans le panneau de droite : chaque critère rempli s'ajoute aux autres (et à la recherche) -->
+    <FilterDrawer v-if="filterable" :open="fOpen" :title="'Filtres' + (exportTitle ? ' · ' + exportTitle : '')" :count="filtered.length" noun="ligne(s)"
+                  :active="activeFilters.length" @close="fOpen = false" @reset="resetFilters">
+      <div v-for="d in filterDefs" :key="d.key" class="pfField">
         <label :for="uid + d.key">{{ d.label }}</label>
         <div v-if="d.kind === 'num'" class="fRange">
           <input :id="uid + d.key" v-model="fv[d.key + ':min']" type="number" step="any" placeholder="min" @input="page = 1">
@@ -31,20 +34,17 @@
         </select>
         <input v-else :id="uid + d.key" v-model="fv[d.key]" type="text" placeholder="contient..." @input="page = 1">
       </div>
-      <div class="fFoot">
-        <button type="button" class="btn ghost sm" :disabled="!activeFilters.length" @click="resetFilters"><AppIcon name="x" :size="13" />Réinitialiser</button>
-      </div>
-    </div>
+    </FilterDrawer>
     <div v-if="activeFilters.length" class="fChips">
       <span v-for="a in activeFilters" :key="a.id" class="fChip">{{ a.text }}<button type="button" :aria-label="'Retirer le filtre ' + a.text" @click="clearFilter(a)">×</button></span>
       <button type="button" class="fClear" @click="resetFilters">Tout effacer</button>
     </div>
-    <div class="tScroll" tabindex="0" :aria-label="caption || 'Tableau'" role="region">
-      <table class="dt" :class="{ compact }">
+    <div ref="scroller" class="tScroll" tabindex="0" :aria-label="caption || 'Tableau'" role="region">
+      <table class="dt fit" :class="{ compact, stacked: stack }">
         <caption v-if="caption" class="srOnly">{{ caption }}</caption>
         <thead>
           <tr>
-            <th v-for="c in shownColumns" :key="c.key" :class="{ num: c.num }" :style="c.width ? { width: c.width } : null" scope="col"
+            <th v-for="c in visibleColumns" :key="c.key" :class="{ num: c.num }" :style="c.width ? { width: c.width } : null" scope="col"
                 :aria-sort="sortKey === c.key ? (dir > 0 ? 'ascending' : 'descending') : 'none'">
               <button type="button" class="thSort" :title="'Trier par ' + c.label" @click="toggleSort(c.key)">{{ c.label }}<span v-if="sortKey === c.key" class="sArr" aria-hidden="true">{{ dir > 0 ? '▲' : '▼' }}</span></button>
             </th>
@@ -53,16 +53,21 @@
         </thead>
         <tbody>
           <tr v-if="!pageRows.length">
-            <td :colspan="shownColumns.length + ($slots.actions ? 1 : 0)">
+            <td :colspan="visibleColumns.length + ($slots.actions ? 1 : 0)">
               <div class="empty"><div class="eIc"><AppIcon :name="emptyIcon" :size="34" /></div>{{ emptyText }}</div>
             </td>
           </tr>
           <tr v-for="(r, i) in pageRows" :key="rowKey ? r[rowKey] : i">
-            <td v-for="c in shownColumns" :key="c.key" :class="{ num: c.num, wrap: c.wrap, clip: c.clip }"
-                :style="c.clip ? { maxWidth: c.clip } : null" :title="c.clip ? tipOf(c, r) : undefined">
+            <td v-for="c in visibleColumns" :key="c.key" :class="{ num: c.num, wrap: c.wrap || (c.key === mainKey && foldedColumns.length), clip: c.clip, dtMain: c.key === mainKey }"
+                :style="c.clip ? { maxWidth: c.clip } : null" :title="c.clip ? tipOf(c, r) : undefined" :data-label="c.label">
               <slot :name="'cell-' + c.key" :row="r" :value="r[c.key]">{{ c.format ? c.format(r[c.key], r) : display(r[c.key]) }}</slot>
+              <!-- colonnes qui ne tiennent pas à cette largeur : en sous-ligne de la colonne principale -->
+              <div v-if="c.key === mainKey && foldedColumns.length" class="dtFold">
+                <span v-for="fc in foldedColumns" :key="fc.key" class="dtFi"><i>{{ fc.label }}</i>
+                  <slot :name="'cell-' + fc.key" :row="r" :value="r[fc.key]">{{ fc.format ? fc.format(r[fc.key], r) : display(r[fc.key]) }}</slot></span>
+              </div>
             </td>
-            <td v-if="$slots.actions"><div class="rowBtns"><slot name="actions" :row="r" /></div></td>
+            <td v-if="$slots.actions" data-label="Actions"><div class="rowBtns"><slot name="actions" :row="r" /></div></td>
           </tr>
         </tbody>
       </table>
@@ -83,9 +88,10 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, toRaw, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, toRaw, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { fold, searchWords, matchesAll, collator } from '../utils/search.js';
 import AppIcon from './AppIcon.vue';
+import FilterDrawer from './FilterDrawer.vue';
 import { exportRows, exportCsv } from '../utils/excel.js';
 import { printList } from '../utils/print.js';
 import { useSession } from '../stores/session.js';
@@ -94,6 +100,10 @@ import { useUi } from '../stores/ui.js';
 // columns : [{ key, label, num?, format?(valeur, ligne), hidden?, wrap?, clip?, width? }] ; cellules personnalisables via
 // le slot #cell-<clé>. hidden : colonne non affichée mais cherchable et exportée ; wrap : texte sur plusieurs lignes ;
 // clip : largeur maximale (ex. '220px'), texte coupé avec infobulle ; width : largeur de la colonne.
+// Pas de barre de défilement horizontale : quand le tableau ne tient pas, les colonnes passent une à une en sous-ligne de
+// la colonne principale (main: true, sinon la première colonne à plusieurs lignes, sinon la première colonne de texte),
+// en commençant par la plus à droite ; fold: n replie une colonne plus tôt, keep: true ne la replie jamais.
+// Si le tableau ne tient toujours pas (téléphone), chaque ligne s'affiche en fiche « libellé : valeur ».
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   columns: { type: Array, required: true },
@@ -118,6 +128,61 @@ const props = defineProps({
 });
 
 const shownColumns = computed(() => props.columns.filter((c) => !c.hidden));
+
+/* ---------- ajustement à la largeur : colonnes repliées en sous-ligne, puis fiches ---------- */
+const scroller = ref(null);
+const folded = ref([]);
+const stack = ref(false);
+const mainKey = computed(() => {
+  const cols = shownColumns.value;
+  const c = cols.find((x) => x.main) || cols.find((x) => x.wrap) || cols.find((x) => !x.num && x.key !== 'ImageURL' && !(x.width && parseInt(x.width, 10) < 60)) || cols[0];
+  return c ? c.key : '';
+});
+const visibleColumns = computed(() => shownColumns.value.filter((c) => !folded.value.includes(c.key)));
+const foldedColumns = computed(() => shownColumns.value.filter((c) => folded.value.includes(c.key)));
+/** Prochaine colonne à replier : fold le plus élevé d'abord, puis la plus à droite. */
+function nextFold() {
+  const cand = shownColumns.value.map((c, i) => ({ c, i })).filter(({ c }) => c.key !== mainKey.value && !c.keep && !folded.value.includes(c.key));
+  cand.sort((a, b) => (b.c.fold || 0) - (a.c.fold || 0) || b.i - a.i);
+  return cand.length ? cand[0].c.key : null;
+}
+const overflows = () => { const el = scroller.value; return !!el && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1; };
+let fitting = false;
+let lastWidth = 0;
+async function fit(reset) {
+  if (fitting) return;
+  fitting = true;
+  try {
+    if (reset) { folded.value = []; stack.value = false; }
+    await nextTick();
+    for (let i = 0; i < 40 && overflows() && !stack.value; i++) {
+      const k = nextFold();
+      if (k) folded.value = [...folded.value, k];
+      else stack.value = true;
+      await nextTick();
+    }
+  } finally { fitting = false; }
+}
+let ro = null;
+let raf = 0;
+onMounted(() => {
+  fit(true);
+  if (typeof ResizeObserver === 'undefined' || !scroller.value) return;
+  ro = new ResizeObserver(() => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => {
+      const w = scroller.value ? scroller.value.clientWidth : 0;
+      if (!w) return;
+      // plus large : on redéplie tout et on recalcule ; plus étroit : on replie ce qui dépasse
+      const grew = w > lastWidth + 24;
+      lastWidth = w;
+      fit(grew && (folded.value.length > 0 || stack.value));
+    });
+  });
+  ro.observe(scroller.value);
+});
+onBeforeUnmount(() => { if (ro) ro.disconnect(); cancelAnimationFrame(raf); });
+watch(() => props.columns, () => fit(true));
 const tipOf = (c, r) => { const v = shown(c, r); return v === null || v === undefined || typeof v === 'object' ? undefined : String(v); };
 
 /* ---------- lignes par page : 10, 20, 50 ou 100, mémorisé par tableau sur ce poste ---------- */
@@ -277,6 +342,8 @@ const filtered = computed(() => {
 });
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / perPage.value)));
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * perPage.value, page.value * perPage.value));
+// nouvelles lignes affichées (page, recherche, données) : des valeurs plus longues peuvent ne plus tenir
+watch(pageRows, () => fit(false));
 const rangeText = computed(() => {
   const n = filtered.value.length;
   if (!n) return '0 ligne';
@@ -328,13 +395,13 @@ function exportCsvFile() {
 </script>
 
 <style scoped>
+.dtFold { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 3px; font-size: 11.5px; color: var(--muted); font-weight: 500; white-space: normal; }
+.dtFi { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.dtFold :deep(*) { white-space: normal; max-width: 100%; }
+.dtFi > i { font-style: normal; font-weight: 700; font-size: 10.5px; text-transform: uppercase; letter-spacing: .2px; }
+.dtFi > i::after { content: ' :'; }
+.dtFi :deep(.pill) { font-size: 10.5px; padding: 1px 6px; }
 .fBadge { margin-left: 5px; background: #fff; color: var(--brand); border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 800; }
-.fPanel { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; padding: 10px 12px; margin: 0 0 8px; border: 1px solid var(--line2); border-radius: 12px; background: var(--softer); }
-.fItem { display: grid; gap: 3px; min-width: 0; }
-.fItem label { font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fItem input, .fItem select { min-width: 0; padding: 6px 8px; font-size: 12.5px; }
-.fRange { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-.fFoot { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
 .fChips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 0 0 8px; }
 .fChip { display: inline-flex; align-items: center; gap: 4px; background: var(--softer); border: 1px solid var(--line2); color: var(--ink); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; font-weight: 600; }
 .fChip button { border: none; background: none; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 4px; border-radius: 50%; }

@@ -188,9 +188,9 @@ async function out(how) {
       const blob = (await makePdf()).output('blob');
       if (how === 'pdf') download(blob, fileName('pdf'));
       else if (how === 'share') {
-        const file = new File([blob], fileName('pdf'), { type: 'application/pdf' });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: file.name }).catch(() => {});
-        else ui.toast('Ce navigateur ne peut pas joindre un fichier : téléchargez le PDF puis glissez-le dans WhatsApp Web.', true);
+        // PDF joint au message WhatsApp (envoi automatique, partage du fichier ou téléchargement puis WhatsApp)
+        const name = fileName('pdf');
+        ui.sendPdf({ title: 'Lettre par WhatsApp', make: () => ({ blob, name }), caption: name.replace(/\.pdf$/i, '').replace(/_/g, ' '), ref: 'letter' });
       } else if (how === 'sign') { pdfHandoff.file = new File([blob], fileName('pdf'), { type: 'application/pdf' }); router.push('/pdf-sign'); }
       else {
         const url = URL.createObjectURL(blob), f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0'; f.src = url; document.body.appendChild(f);

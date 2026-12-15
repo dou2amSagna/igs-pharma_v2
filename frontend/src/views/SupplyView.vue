@@ -234,11 +234,10 @@ import DataTable from '../components/DataTable.vue';
 import ProductModal from '../components/ProductModal.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
-import { api, download } from '../api.js';
+import { api, download, fetchBlob } from '../api.js';
 import { money, num, fmtNum, fmtDate, todayStr } from '../utils/format.js';
 import { exportObjects, readFirstSheet } from '../utils/excel.js';
 import { printHtml } from '../utils/print.js';
-import { whatsappLink } from '../utils/support.js';
 
 const TABS = { prep: 'Préparer une commande', orders: 'Bons de commande', import: 'Importer (CSV, Excel, PDF)', ai: 'Réglages IA' };
 const PRIO = { Rupture: 'warn', Urgent: 'warn', 'Sous le seuil': '', 'À prévoir': 'ok' };
@@ -333,10 +332,6 @@ async function doReceive() {
   const r = await ui.run('Réception...', () => api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/receive', { invoiceNo: recv.invoiceNo, date: recv.date, storeMode: recv.storeMode, lines }));
   if (r) { ui.toast('Réception ' + r.purchaseId + ' enregistrée : stock mis à jour.'); openOrder(ord.value.order.OrderID); loadOrders(); }
 }
-function orderText() {
-  const o = ord.value;
-  return [`Bon de commande ${o.order.OrderID} — ${session.settings.BusinessName}`, `Date : ${fmtDate(o.order.CreatedAt)}`, '', ...o.items.map((i) => `• ${i.ProductName}${i.ProductCode ? ' (' + i.ProductCode + ')' : ''} : ${i.Qty}`), '', `${o.items.length} ligne(s). Merci de confirmer la disponibilité et le délai.`].join('\n');
-}
 // lien extranet du fournisseur (http/https seulement)
 const extUrl = computed(() => {
   const u = String((ord.value && ord.value.supplier && ord.value.supplier.ExtranetURL) || '').trim();
@@ -369,7 +364,14 @@ async function exportBc(kind) {
   const ok = await ui.run('Export CSV...', async () => { await download('/purchasing/orders/' + id + '/export.csv?allowPartial=true', base + '.csv'); return true; });
   if (ok) { ui.toast('BC exporté : déposez le fichier sur l\'extranet du fournisseur.'); openOrder(o.order.OrderID); loadOrders(); }
 }
-function sendWhatsApp() { const s = ord.value.supplier || {}; window.open(whatsappLink(s.WhatsApp || s.Mobile || '', orderText()), '_blank', 'noopener'); }
+/** WhatsApp au fournisseur : le PDF du bon de commande part en pièce jointe (pas la liste recopiée en texte). */
+async function sendWhatsApp() {
+  const o = ord.value, sup = o.supplier || {};
+  if (o.order.Status === 'Brouillon') await saveDraft();
+  const base = (o.order.OrderID + '-' + (sup.SupplierCode || sup.SupplierName || 'fournisseur')).replace(/[^\w.-]+/g, '_');
+  ui.sendPdf({ title: 'Bon de commande ' + o.order.OrderID + ' par WhatsApp', make: async () => ({ blob: await fetchBlob('/purchasing/orders/' + o.order.OrderUUID + '/pdf'), name: base + '.pdf' }),
+    phone: sup.WhatsApp || sup.Mobile || '', caption: 'Bon de commande ' + o.order.OrderID + ' · ' + (session.settings.BusinessName || 'Pharmacie') + ' (' + o.items.length + ' article(s))', ref: 'bc-' + o.order.OrderID });
+}
 function printOrder() {
   const o = ord.value, s = session.settings, esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(o.order.OrderID)}</title><style>@page{size:A4;margin:14mm}body{font-family:Arial;font-size:12px}h1{color:#1B475D;margin:0}table{width:100%;border-collapse:collapse;margin-top:14px}th,td{border:1px solid #bbb;padding:6px;text-align:left}th{background:#EAF0EF}.n{text-align:right}</style></head><body>

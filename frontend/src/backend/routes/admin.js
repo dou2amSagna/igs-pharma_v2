@@ -43,6 +43,7 @@ function userRow(u) {
     UserID: alias(u.username, u.id), UserUUID: u.id, Name: [u.firstName, u.lastName].filter(Boolean).join(' '), FirstName: u.firstName, LastName: u.lastName, Username: u.username,
     Email: u.email || '', Phone: u.phone || '', WhatsApp: u.whatsapp || '', Team: u.team || '', JobTitle: u.jobTitle || '', Matricule: u.matricule || '',
     Role: role ? role.name : '', RoleID: role ? role.id : '', Profile: role ? role.code : '', Roles: (u.roles || []).map((r) => r.name).join(', '),
+    RoleIDs: (u.roles || []).map((r) => r.id), Owner: (u.roles || []).some((r) => r.code === 'TITULAIRE'),
     Status: STATUS[u.status] || u.status, LastLogin: dt(u.lastLoginAt), CreatedAt: dt(u.createdAt), AvatarURL: u.avatarMediaId ? '/api/v1/media/' + u.avatarMediaId + '/content' : '',
     MustChangePassword: u.mustChangePassword ? 'YES' : 'NO', OpenShift: false, SeesPayroll: 'NO', ManagesStaff: 'NO', CanCash: 'NO'
   };
@@ -50,8 +51,36 @@ function userRow(u) {
 const splitName = (name) => { const p = String(name || '').trim().split(/\s+/); return p.length > 1 ? { firstName: p.slice(0, -1).join(' '), lastName: p[p.length - 1] } : { firstName: p[0] || '', lastName: p[0] || '' }; };
 
 route('GET', '/users', async () => {
+  rolesCache = null;
   const [users, rs] = await Promise.all([java.all('/users', {}, 100, 5), roles()]);
-  return { rows: users.map(userRow), roles: rs.map((r) => r.name) };
+  // droits individuels de chacun (badge « Droits » de l'écran Équipe et droits)
+  const ov = await Promise.all(users.map((u) => java.get('/users/' + u.id + '/permission-overrides').catch(() => [])));
+  return {
+    rows: users.map((u, i) => ({ ...userRow(u), Overrides: list(ov[i]) })),
+    roles: rs.map((r) => r.name),
+    roleList: rs.map((r) => ({ id: r.id, code: r.code, name: r.name, permissions: r.permissions || [] }))
+  };
+});
+
+/* ---------------------------------------------- équipe et droits (le titulaire ; comptes créés par l'équipe IGS) */
+let catalogCache = null;
+route('GET', '/users/rights/catalog', async () => {
+  if (!catalogCache) catalogCache = list(await java.get('/permissions'));
+  return { rows: catalogCache };
+});
+route('GET', '/users/:id/rights', async ({ params }) => ({ rows: list(await java.get('/users/' + realId(params.id) + '/permission-overrides')) }));
+// changer le profil : les droits du nouveau profil s'appliquent à la prochaine connexion de la personne
+route('PUT', '/users/:id/role', async ({ params, body }) => {
+  const u = await java.put('/users/' + realId(params.id) + '/roles', { roleIds: [body.RoleID] });
+  return userRow(u);
+});
+// accorder (granted: true) ou retirer (false) un droit par rapport au profil
+route('POST', '/users/:id/rights', async ({ params, body }) =>
+  java.post('/users/' + realId(params.id) + '/permission-overrides', { permissionCode: body.code, granted: !!body.granted }));
+// revenir au droit du profil
+route('DELETE', '/users/:id/rights/:oid', async ({ params }) => {
+  await java.del('/users/' + realId(params.id) + '/permission-overrides/' + params.oid);
+  return {};
 });
 
 route('POST', '/users', async ({ body }) => {
@@ -66,10 +95,7 @@ route('POST', '/users', async ({ body }) => {
     if (body.Status === 'Inactive') await java.post('/users/' + uid + '/suspend', {}).catch(() => {});
     return { id: uid, mode: 'updated' };
   }
-  if (!role) throw new Error('Choisissez le profil de l\'utilisateur.');
-  const r = await java.post('/users', { username: String(body.Username).trim(), ...info, roleIds: [role.id] });
-  await showTemporary(r.user.username, r);
-  return { id: r.user.id, mode: 'created' };
+  throw new Error('Les comptes sont créés par l\'équipe IGS : utilisez « Demander un compte ».');
 });
 
 // réinitialisation : le serveur génère un mot de passe provisoire (le mot de passe saisi n'est pas utilisé)

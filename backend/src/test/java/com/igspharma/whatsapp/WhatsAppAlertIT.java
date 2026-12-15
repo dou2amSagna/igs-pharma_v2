@@ -83,10 +83,15 @@ class WhatsAppAlertIT extends IntegrationTest {
         graph = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), GRAPH_PORT), 0);
         graph.createContext("/", ex -> {
             byte[] in = ex.getRequestBody().readAllBytes();
-            JsonNode body = in.length == 0 ? null : JSON.readTree(in);
+            String type = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type"));
+            // envoi d'un PDF (multipart) : le corps n'est pas du JSON, on n'en garde que la taille
+            JsonNode body = in.length == 0 ? null : type.startsWith("multipart/")
+                    ? JSON.createObjectNode().put("multipartBytes", in.length) : JSON.readTree(in);
             CALLS.add(new GraphCall(ex.getRequestMethod(), ex.getRequestURI().getPath(),
                     ex.getRequestHeaders().getFirst("Authorization"), body));
-            byte[] out = ("{\"messaging_product\":\"whatsapp\",\"messages\":[{\"id\":\"wamid.TEST-" + SEQ.incrementAndGet() + "\"}]}")
+            byte[] out = (ex.getRequestURI().getPath().endsWith("/media")
+                    ? "{\"id\":\"media-TEST-" + SEQ.incrementAndGet() + "\"}"
+                    : "{\"messaging_product\":\"whatsapp\",\"messages\":[{\"id\":\"wamid.TEST-" + SEQ.incrementAndGet() + "\"}]}")
                     .getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, out.length);
@@ -251,16 +256,28 @@ class WhatsAppAlertIT extends IntegrationTest {
             assertThat(c.body().path("text").path("body").asText()).contains("ouverte par");
         });
 
-        // Clôture : rapport (ventes, espèces attendues et comptées, écart) envoyé de la même façon
+        // Clôture : le rapport de caisse part en PDF joint (envoyé à Meta puis cité dans un message « document »),
+        // le texte n'en est que la légende
         CALLS.clear();
         close(assistant, opened.id());
         whatsapp.sendPending();
         assertThat(outbox(opened.id())).filteredOn(r -> "CASH_SESSION_CLOSED".equals(r.get("alert_type"))
                 && OWNER_NUMBER.equals(r.get("to_number"))).singleElement().satisfies(r -> {
-            assertThat((String) r.get("body")).contains("clôturée par").contains("Recette nette espèces");
-            assertThat(r.get("status")).isEqualTo("SENT");
+            assertThat((String) r.get("body")).contains("clôturée par").contains("Recette nette espèces").contains("PDF");
+            assertThat(r.get("status")).as("erreur : %s", r.get("last_error")).isEqualTo("SENT");
+            assertThat(r.get("via")).isEqualTo("document");
         });
-        assertThat(CALLS).anySatisfy(c -> assertThat(c.body().path("text").path("body").asText()).contains("clôturée par"));
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.path()).isEqualTo("/v21.0/" + PHONE_ID + "/media");
+            assertThat(c.body().path("multipartBytes").asInt()).isGreaterThan(1000);
+        });
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.body().path("type").asText()).isEqualTo("document");
+            assertThat(c.body().path("to").asText()).isEqualTo(OWNER_NUMBER);
+            assertThat(c.body().path("document").path("id").asText()).startsWith("media-TEST-");
+            assertThat(c.body().path("document").path("filename").asText()).startsWith("Cloture_caisse_").endsWith(".pdf");
+            assertThat(c.body().path("document").path("caption").asText()).contains("clôturée par");
+        });
     }
 
     @Test

@@ -122,8 +122,8 @@ async function out(how) {
     const file = new File([blob], name, { type: 'application/pdf' });
     if (how === 'pdf') download(blob, name);
     else if (how === 'share') {
-      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: name }).catch(() => {});
-      else ui.toast('Ce navigateur ne peut pas joindre un fichier : téléchargez le PDF puis glissez-le dans WhatsApp Web.', true);
+      // PDF joint au message WhatsApp (envoi automatique, partage du fichier ou téléchargement puis WhatsApp)
+      ui.sendPdf({ title: 'Document scanné par WhatsApp', make: () => ({ blob, name }), caption: name.replace(/\.pdf$/i, ''), ref: 'scan' });
     } else if (how === 'sign') { pdfHandoff.file = file; router.push('/pdf-sign'); }
   } catch (e) { ui.toast('PDF impossible : ' + e.message, true); }
   sc.busy = '';

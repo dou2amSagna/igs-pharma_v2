@@ -82,10 +82,19 @@ check('Liste des utilisateurs', users.status === 200 && users.json?.totalElement
 const roles = await call('GET', '/api/v1/roles', { token: t2 });
 check('Profils copiés des modèles', roles.status === 200 && roles.json?.length === 7, `${roles.json?.length} profils`);
 const caissierRole = roles.json?.find((r) => r.code === 'CAISSIER');
-const newUser = await call('POST', '/api/v1/users', {
-  token: t2, body: { username: 'caissier1', firstName: 'Moussa', lastName: 'Fall', roleIds: [caissierRole?.id] },
+// les comptes sont créés par l'équipe IGS (console) ; le titulaire les affecte aux profils et ajuste leurs droits
+const refused = await call('POST', '/api/v1/users', {
+  token: t2, body: { username: 'caissier0', firstName: 'Moussa', lastName: 'Fall', roleIds: [caissierRole?.id] },
 });
-check('Création caissier par le gérant', newUser.status === 201 && !!newUser.json?.temporaryPassword);
+check('Le titulaire ne crée pas de compte', refused.status === 403 || refused.status === 405, `HTTP ${refused.status}`);
+const newUser = await call('POST', `/api/console/v1/tenants/${created.json?.tenant?.id}/users`, {
+  token: ct, body: { username: 'caissier1', firstName: 'Moussa', lastName: 'Fall', roleIds: [caissierRole?.id] },
+});
+check('Création du caissier par l\'équipe IGS', newUser.status === 201 && !!newUser.json?.temporaryPassword);
+const grant = await call('POST', `/api/v1/users/${newUser.json?.user?.id}/permission-overrides`, {
+  token: t2, body: { permissionCode: 'finance:read', granted: true },
+});
+check('Droit individuel accordé par le titulaire', grant.status === 200 && grant.json?.granted === true, `HTTP ${grant.status}`);
 const den = await call('GET', '/api/v1/settings/cash-denominations', { token: t2 });
 check('Coupures XOF', den.status === 200 && den.json?.length === 14, `${den.json?.length}`);
 const forbidden = await call('PUT', `/api/console/v1/tenants/${created.json?.tenant?.id}/roles/${caissierRole?.id}/permissions`,

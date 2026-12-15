@@ -34,6 +34,9 @@
       <button class="btn primary" @click="submitForm"><AppIcon name="check" :size="15" />{{ d.okLabel }}</button>
     </template>
   </AppModal>
+
+  <!-- envoi d'un document par WhatsApp, PDF joint (ui.sendPdf) -->
+  <WaPdfModal />
 </template>
 
 <script setup>
@@ -41,6 +44,7 @@ import { computed, ref, watch, nextTick } from 'vue';
 import { useUi } from '../stores/ui.js';
 import AppIcon from './AppIcon.vue';
 import AppModal from './AppModal.vue';
+import WaPdfModal from './WaPdfModal.vue';
 
 const ui = useUi();
 const d = computed(() => ui.dialog);

@@ -98,4 +98,11 @@ function bind(el, stream) {
 .cbBtn.off { background: #f0b429; }
 .cbBtn.hang { background: #d64545; margin-left: auto; }
 .cbTime { font-variant-numeric: tabular-nums; opacity: .85; font-size: 13px; }
+/* téléphone : appel entrant en haut sur toute la largeur, fenêtre d'appel au-dessus des onglets du bas */
+@media (max-width: 600px) {
+  .callRing { left: 8px; right: 8px; top: 8px; min-width: 0; }
+  .callBox, .callBox:not(.video), .callBox.min { left: 8px; right: 8px; width: auto; bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .callBox.video .cbStage { min-height: 200px; }
+  .cbSelf { width: 84px; height: 64px; }
+}
 </style>

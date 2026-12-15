@@ -56,6 +56,12 @@ export const api = {
 export { java };
 
 /** Téléchargement authentifié d'un fichier du backend Java (chemin /api/v1/...). */
+/** Fichier du backend Java en mémoire (PDF à joindre à un message WhatsApp, par exemple). */
+export async function fetchBlob(path) {
+  const res = await call('GET', path, undefined, { raw: true, timeout: 120000 });
+  return res.blob();
+}
+
 export async function download(path, fileName) {
   const res = await call('GET', path, undefined, { raw: true });
   const blob = await res.blob();
