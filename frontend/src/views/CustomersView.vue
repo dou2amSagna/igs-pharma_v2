@@ -1,13 +1,19 @@
 <template>
-  <PageHead title="Clients" sub="Patients réguliers et programme de fidélité.">
+  <PageHead title="Clients" sub="Patients réguliers, clients IPM (tiers payant) et clients à crédit.">
+    <button v-if="session.has('credits')" class="btn secondary" @click="router.push('/customer-credits')"><AppIcon name="wallet" :size="15" />Crédits clients</button>
     <button v-if="session.canWrite('customers')" class="btn primary" @click="edit = { Status: 'Active', LoyaltyPoints: 0 }"><AppIcon name="plus" :size="15" />Nouveau client</button>
     <button class="btn secondary" @click="bdays = true"><AppIcon name="gift" :size="15" />Anniversaires</button>
   </PageHead>
+  <div v-if="rows" class="rowFlex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
+    <button v-for="(l, k) in KINDS" :key="k" class="btn sm" :class="kind === k ? 'primary' : 'secondary'" @click="kind = k">{{ l }} <small>({{ rows.filter(KIND_TEST[k]).length }})</small></button>
+  </div>
   <div v-if="!rows" class="skel" style="height:380px"></div>
-  <DataTable v-else :rows="rows" :columns="cols" export-name="Clients" empty-icon="users">
+  <DataTable v-else :rows="shownRows" :columns="cols" export-name="Clients" empty-icon="users">
     <template #cell-CustomerName="{ value }"><b>{{ value }}</b></template>
     <template #cell-InsurerName="{ row }"><span v-if="row.InsurerName">{{ row.InsurerName }}<br><small style="color:var(--muted)">{{ row.MemberNo }}</small></span></template>
     <template #cell-LoyaltyPoints="{ value }"><span class="pill lime">{{ fmtNum(value) }}</span></template>
+    <template #cell-CreditLimit="{ value }"><span v-if="value > 0">{{ m(value) }}</span></template>
+    <template #cell-Balance="{ value }"><b v-if="value > 0" style="color:var(--danger)">{{ m(value) }}</b><span v-else-if="value < 0" class="pill ok">avoir {{ m(-value) }}</span></template>
     <template #cell-Status="{ value }"><StatusPill :status="value" /></template>
     <template #actions="{ row }">
       <button class="rowBtn" title="Historique" @click="history(row)"><AppIcon name="clock" :size="14" /></button>
@@ -65,7 +71,7 @@
       <button v-if="session.canWrite('customers') && acc.balances.avoir > 0" class="btn secondary sm" @click="accAction('cash-back')"><AppIcon name="minus" :size="13" />Rendre l'argent</button>
       <button v-if="session.canWrite('customers') && acc.balances.debt > 0" class="btn secondary sm" @click="accAction('credit-payment')"><AppIcon name="wallet" :size="13" />Rembourser le crédit</button>
       <button v-if="owner && acc.customer.IsStaff === 'YES' && acc.balances.debt > 0" class="btn secondary sm" @click="accAction('salary-deduction')"><AppIcon name="users" :size="13" />Retenue sur salaire</button>
-      <button v-if="owner" class="btn primary sm" @click="grantCredit"><AppIcon name="shield" :size="13" />Accorder un crédit</button>
+      <button v-if="owner || session.canWrite('credits')" class="btn primary sm" @click="grantCredit"><AppIcon name="shield" :size="13" />Accorder un crédit</button>
       <button class="btn ghost sm" @click="statement"><AppIcon name="print" :size="13" />Relevé du mois</button>
     </div>
     <p class="fHint">« Verser un acompte », « Rendre l'argent » et les remboursements de crédit passent par votre caisse ouverte.</p>
@@ -84,6 +90,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
@@ -97,6 +104,12 @@ import { money, fmtNum, fmtDate, num, CASH_MODE } from '../utils/format.js';
 import { printDepositReceipt, printStatement } from '../utils/print.js';
 
 const session = useSession();
+const router = useRouter();
+// clients IPM (rattachés à un tiers payant), clients réguliers, clients à crédit (crédit accordé) et débiteurs
+const KINDS = { all: 'Tous', ipm: 'Avec IPM / assurance', regular: 'Clients réguliers', credit: 'Crédit accordé', debtors: 'Débiteurs' };
+const KIND_TEST = { all: () => true, ipm: (c) => !!c.InsurerID, regular: (c) => !c.InsurerID, credit: (c) => num(c.CreditLimit) > 0, debtors: (c) => num(c.Balance) > 0 };
+const kind = ref('all');
+const shownRows = computed(() => (rows.value || []).filter(KIND_TEST[kind.value]));
 const pos = usePos();
 const ui = useUi();
 const m = (v) => money(v, session.settings);
@@ -143,7 +156,8 @@ async function statement() {
 const digits = (s) => String(s || '').replace(/[^0-9]/g, '');
 const cols = [
   { key: 'CustomerID', label: 'ID' }, { key: 'CustomerName', label: 'Client' }, { key: 'Mobile', label: 'Téléphone' },
-  { key: 'InsurerName', label: 'Tiers payant' }, { key: 'DateOfBirth', label: 'Naissance', format: fmtDate }, { key: 'LoyaltyPoints', label: 'Points', num: true }, { key: 'Status', label: 'Statut' }
+  { key: 'InsurerName', label: 'Tiers payant' }, { key: 'CreditLimit', label: 'Crédit accordé', num: true }, { key: 'Balance', label: 'Reste dû', num: true },
+  { key: 'DateOfBirth', label: 'Naissance', format: fmtDate }, { key: 'LoyaltyPoints', label: 'Points', num: true }, { key: 'Status', label: 'Statut' }
 ];
 const birthdays = computed(() => { const mo = new Date().getMonth() + 1; return (rows.value || []).filter((c) => c.DateOfBirth && Number(String(c.DateOfBirth).split('-')[1]) === mo); });
 const insurers = ref([]);

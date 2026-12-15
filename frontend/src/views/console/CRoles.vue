@@ -14,8 +14,8 @@
         <div class="cxRowBtns"><button v-if="!cur.systemRole" class="cxBtn danger sm" @click="remove">Supprimer</button>
           <button class="cxBtn primary sm" :disabled="!dirty" @click="savePerms">Enregistrer les droits</button></div></div>
       <div class="cxForm" style="margin-bottom:12px">
-        <div class="field"><label>Remise maximale (%)</label><input v-model="lim.maxDiscountPct" type="number" min="0" max="100" placeholder="sans plafond"></div>
-        <div class="field"><label>Crédit client maximal (FCFA)</label><input v-model="lim.maxCreditAmount" type="number" min="0" placeholder="sans plafond"></div>
+        <!-- remise : libre pour tous les vendeurs depuis V39 (le titulaire est prévenu de chaque remise), plus de plafond par profil -->
+        <div class="field"><label title="Vente à crédit au-delà du crédit accordé au client, sans PIN d'un responsable">Crédit client maximal au-delà du plafond du client (FCFA)</label><input v-model="lim.maxCreditAmount" type="number" min="0" placeholder="sans plafond"></div>
         <div class="field"><label>Ventes hors ligne maximales (FCFA)</label><input v-model="lim.maxOfflineAmount" type="number" min="0" placeholder="sans plafond"></div>
         <div class="field" style="align-self:end"><button class="cxBtn sm" @click="saveLimits">Enregistrer les plafonds</button></div>
       </div>

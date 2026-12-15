@@ -44,10 +44,13 @@
     </div>
 
     <!-- Avoir du client (acompte d'une commande, avoir gardé) et crédit -->
-    <div v-if="acc && (acc.balances.avoir > 0 || acc.creditAllowed)" class="hint" style="margin-bottom:10px">
+    <div v-if="acc && (acc.balances.avoir > 0 || acc.creditAllowed || acc.balances.debt > 0 || creditChosen)" class="hint" style="margin-bottom:10px">
       <span v-if="acc.balances.avoir > 0">Avoir du client : <b>{{ m(acc.balances.avoir) }}</b> (déjà proposé ci-dessous ; rien n'entre en caisse pour cette part). </span>
-      <span v-if="acc.creditAllowed">Crédit possible : <b>{{ m(creditLeft) }}</b> (plafond {{ m(acc.customer.CreditLimit) }}, dette {{ m(acc.balances.debt) }}).</span>
+      <span v-if="acc.creditAllowed">Crédit possible : <b>{{ m(creditLeft) }}</b> (crédit accordé {{ m(acc.customer.CreditLimit) }}, dette {{ m(acc.balances.debt) }}).</span>
+      <span v-else-if="acc.balances.debt > 0">Dette en cours : <b>{{ m(acc.balances.debt) }}</b>. </span>
+      <span v-if="creditChosen && creditOver" style="color:var(--warn-ink)"> {{ acc.creditAllowed ? 'Au-delà du crédit accordé' : 'Aucun crédit accordé à ce client' }} : un responsable valide la vente à crédit avec son PIN.</span>
     </div>
+    <div v-else-if="creditChosen && !pos.customerId" class="hint" style="margin-bottom:10px;color:var(--warn-ink)">Vente à crédit : choisissez d'abord le client enregistré dans le panier (la dette est mise sur son compte).</div>
 
     <!-- modes de paiement avec leur icône : un appui choisit le mode de la ligne en cours -->
     <div class="modeTiles">
@@ -116,10 +119,15 @@ const modes = computed(() => {
   let list = session.listOpts('Payment Mode', [CASH_MODE, 'Wave', 'Orange Money', 'Carte bancaire', 'Autre']);
   if (s.value.CardPaymentEnabled === 'NO') list = list.filter((x) => x !== 'Carte bancaire');
   if (acc.value && acc.value.balances.avoir > 0) list = [...list, AVOIR];
-  if (acc.value && acc.value.creditAllowed) list = [...list, CREDIT];
+  // vente à crédit (client enregistré) : toujours proposée en ligne, sauf si le crédit client est désactivé dans les Paramètres
+  if (off.online && s.value.CustomerCreditEnabled !== 'NO') list = [...list, CREDIT];
   return list;
 });
 const creditLeft = computed(() => (acc.value ? Math.max(0, r2(num(acc.value.customer.CreditLimit) - acc.value.balances.debt)) : 0));
+const creditAmount = computed(() => lines.value.filter((l) => l.mode === CREDIT).reduce((a, l) => a + num(l.amount), 0));
+const creditChosen = computed(() => creditAmount.value > 0);
+// hors du crédit accordé : le serveur demande la validation d'un responsable (PIN) si le vendeur n'a pas le droit
+const creditOver = computed(() => !!acc.value && (!acc.value.creditAllowed || creditAmount.value > creditLeft.value + 0.001));
 // part patient : ce qu'il reste à payer après la part de l'assureur
 const due = computed(() => t.value.patientShare);
 // le montant saisi dans le panier (« Montant encaissé ») est repris ici
@@ -196,8 +204,8 @@ async function confirm() {
   }
   const av = lines.value.filter((l) => l.mode === AVOIR).reduce((a, l) => a + num(l.amount), 0);
   if (acc.value && av > acc.value.balances.avoir + 0.001) { ui.toast('Avoir du client insuffisant : ' + m(acc.value.balances.avoir) + '.', true); return; }
-  const cr = lines.value.filter((l) => l.mode === CREDIT).reduce((a, l) => a + num(l.amount), 0);
-  if (cr > creditLeft.value + 0.001) { ui.toast('Plafond de crédit dépassé : ' + m(creditLeft.value) + ' possible(s).', true); return; }
+  // vente à crédit : client enregistré obligatoire ; au-delà du crédit accordé, le serveur demande le PIN d'un responsable
+  if (creditAmount.value > 0 && !pos.customerId) { ui.toast('Vente à crédit : choisissez d\'abord le client enregistré dans le panier.', true); return; }
   // vente en ligne sans caisse ouverte : la vente serait refusée, on propose d'ouvrir la caisse
   if (!pos.openShift && off.online) {
     const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
@@ -232,7 +240,9 @@ async function confirm() {
       }
       const perm = approvalNeeded(e);
       if (!perm) { ui.error(e); break; }
-      const a = await askApproval(perm, e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.' : '');
+      const why = e.code === 'APPROVAL_INVALID' ? 'La validation précédente a expiré : à refaire.'
+        : perm === 'credit:manage' ? (acc.value && acc.value.creditAllowed ? 'Vente à crédit au-delà du crédit accordé à ce client.' : 'Vente à crédit à un client sans crédit accordé.') : '';
+      const a = await askApproval(perm, why);
       if (!a) break;
       pos.setApproval(perm, a.token, a.by);
     } finally {

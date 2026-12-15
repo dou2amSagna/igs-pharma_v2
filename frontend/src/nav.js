@@ -31,6 +31,7 @@ export const NAV = [
   { path: 'suppliers', module: 'suppliers', label: 'Fournisseurs', icon: 'truck', component: () => import('./views/SuppliersView.vue') },
   { sec: 'Clients & finances' },
   { path: 'customers', module: 'customers', label: 'Clients', icon: 'users', component: () => import('./views/CustomersView.vue') },
+  { path: 'customer-credits', module: 'credits', label: 'Crédits clients', icon: 'wallet', component: () => import('./views/CustomerCreditsView.vue') },
   { path: 'insurance', module: 'insurance', label: 'Tiers payant (IPM)', icon: 'shield', component: () => import('./views/InsuranceView.vue') },
   { path: 'finance', module: 'finance', label: 'Finances', icon: 'chart', component: () => import('./views/FinanceView.vue') },
   { path: 'expenses', module: 'expenses', label: 'Dépenses', icon: 'wallet', component: () => import('./views/ExpensesView.vue') },

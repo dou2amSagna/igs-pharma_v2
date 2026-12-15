@@ -13,6 +13,8 @@ import java.util.UUID;
 public interface CashSessionRepository extends JpaRepository<CashSession, UUID> {
     Optional<CashSession> findByCashierIdAndStatus(UUID cashierId, PosEnums.SessionStatus status);
 
+    java.util.List<CashSession> findByStatusOrderByOpenedAt(PosEnums.SessionStatus status);
+
     @Query("""
             select s from CashSession s
             where (:status is null or s.status = :status)

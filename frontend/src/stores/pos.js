@@ -16,7 +16,7 @@ const emptyCart = () => ({
   received: '',
   // remise (motif), ordonnancier, proforma / commande client d'origine
   discountReason: '', patientName: '', patientAddress: '', prescriberId: '', prescriberName: '', rxDate: '', quoteId: '', custOrderId: '',
-  // validations d'un responsable (PIN) pour cette vente, ex. remise au-delà du plafond : { 'pos:discount': { token, by } }
+  // validations d'un responsable (PIN) pour cette vente, ex. vente à crédit au-delà du crédit accordé : { 'credit:manage': { token, by } }
   approvals: {}
 });
 const lineKey = (productId, unit) => productId + '|' + (unit || 'box');

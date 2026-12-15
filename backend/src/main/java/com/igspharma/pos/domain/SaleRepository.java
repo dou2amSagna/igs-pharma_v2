@@ -16,6 +16,8 @@ public interface SaleRepository extends JpaRepository<Sale, UUID> {
 
     List<Sale> findBySessionId(UUID sessionId);
 
+    List<Sale> findBySessionIdIn(java.util.Collection<UUID> sessionIds);
+
     List<Sale> findByStatusOrderByCreatedAtDesc(PosEnums.SaleStatus status);
 
     @Query("""

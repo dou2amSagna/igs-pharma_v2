@@ -94,6 +94,7 @@ const ALERT_HELP = {
   CASH_GAP: "Écart entre le compté et l'attendu au-delà du seuil (Caisse et stock).",
   STOCK_CONTROL_GAP: 'Contrôle de stock à la caisse qui ne correspond pas au logiciel.',
   PRICE_OVERRIDE: 'Prix changé à la caisse, avec le motif.',
+  DISCOUNT_GRANTED: 'Remise accordée à la caisse : montant, pourcentage, vendeur et motif.',
   SALE_CANCELLED: 'Vente entière ou ligne annulée, avoir.',
   RX_NO_PRESCRIBER: "Médicament de la liste I ou II délivré sans prescripteur (la vente n'est pas bloquée).",
   DRAWER_OPENED: 'Tiroir ouvert sans dispensation, avec le motif.',

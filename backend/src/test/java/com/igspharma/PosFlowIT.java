@@ -18,6 +18,7 @@ import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
 import com.igspharma.pos.AccountService;
 import com.igspharma.pos.CashSessionService;
+import com.igspharma.pos.CustomerCreditService;
 import com.igspharma.pos.ReadingService;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SaleService;
@@ -68,6 +69,7 @@ class PosFlowIT extends IntegrationTest {
     @Autowired SaleService sales;
     @Autowired CashSessionService sessions;
     @Autowired AccountService accounts;
+    @Autowired CustomerCreditService credits;
     @Autowired ReadingService readings;
     @Autowired PosDocumentService documents;
     @Autowired PlatformTransactionManager txManager;
@@ -177,18 +179,17 @@ class PosFlowIT extends IntegrationTest {
                 List.of(pay(PaymentMethod.WAVE, 4000)), null), cashier)))
                 .extracting("code").isEqualTo(ErrorCode.PAYMENT_MISMATCH);
 
-        // 3) Remise au-delà du plafond caissier (10 %) : refusée sans validation, acceptée avec celle du titulaire
+        // 3) Remise libre pour tout vendeur (plus de plafond ni de validation) ; le titulaire est prévenu de chaque remise
         var discounted = new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null,
                 List.of(line(pid, SaleMode.BOX, 2)), new BigDecimal("20"), null, null, null, null, null, null, null,
                 List.of(pay(PaymentMethod.ORANGE_MONEY, 7200)), null, null, null, null, null, null);
-        assertThatThrownBy(() -> as(cashier, () -> sales.complete(discounted, cashier)))
-                .extracting("code").isEqualTo(ErrorCode.DISCOUNT_LIMIT);
-        var withApproval = new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null, discounted.lines(),
-                new BigDecimal("20"), null, null, null, null, null, null, null, discounted.payments(), null, null,
-                null, null, Map.of(SaleService.PERM_DISCOUNT, approval(owner, SaleService.PERM_DISCOUNT)), null);
-        var s3 = as(cashier, () -> sales.complete(withApproval, cashier));
+        long notifBeforeDiscount = as(owner, () -> notificationRepo.countByUserIdAndReadAtIsNull(owner.userId()));
+        var s3 = as(cashier, () -> sales.complete(discounted, cashier));
         assertThat(s3.discountTotal()).isEqualTo(1800);
-        assertThat(s3.discountApprovedBy()).isEqualTo(owner.name());
+        assertThat(s3.discountApprovedBy()).isNull();
+        assertThat(as(owner, () -> notificationRepo.countByUserIdAndReadAtIsNull(owner.userId())))
+                .as("remise accordée : le titulaire est prévenu").isEqualTo(notifBeforeDiscount + 1);
+        assertThat(SaleService.discountReason("Client fidèle — Motif de remise : Fidélité — autre note")).isEqualTo("Fidélité");
 
         // 4) Médicament sur ordonnance : vérification obligatoire
         assertThatThrownBy(() -> as(cashier, () -> sales.complete(sale(List.of(line(rxId, SaleMode.BOX, 1)),
@@ -439,12 +440,41 @@ class PosFlowIT extends IntegrationTest {
         assertThat(as(owner, () -> accounts.balance(AccountType.CUSTOMER, customer.id()))).isEqualTo(before + 9000);
         assertThat(as(owner, () -> sales.get(quote.id())).status()).isEqualTo(SaleStatus.CONVERTED);
 
-        // Plafond de 50 000 dépassé : validation requise même pour le titulaire
+        // Plafond de 50 000 dépassé : un vendeur sans le droit « Crédit clients » fait valider par un responsable (PIN, comme
+        // à la caisse). Vendeur bâti sur la session ouverte du titulaire (sans laisser de caisse ouverte au caissier de démo).
+        Set<String> noCredit = new HashSet<>(owner.permissions());
+        noCredit.remove(SaleService.PERM_CREDIT);
+        SellerContext cashier = new SellerContext(owner.userId(), owner.name(), noCredit, "WEB", null);
+        as(null, () -> stock.receive(new StockDtos.ReceiptRequest(pid, "L2", LocalDate.now().plusYears(1), 10, 0, null,
+                null, MovementType.RECEIPT, null, null)));
         var tooMuch = new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null, List.of(line(pid, SaleMode.BOX, 10)),
                 null, null, customer.id(), null, null, null, null, null, List.of(pay(PaymentMethod.CREDIT, 45_000)), null,
                 null, null, null, null, null);
-        assertThatThrownBy(() -> as(owner, () -> sales.complete(tooMuch, owner)))
-                .extracting("code").isEqualTo(ErrorCode.CREDIT_LIMIT);
+        assertThatThrownBy(() -> as(cashier, () -> sales.complete(tooMuch, cashier)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.APPROVAL_REQUIRED);
+                    assertThat(e.details()).containsEntry("permission", SaleService.PERM_CREDIT);
+                });
+        var approved = new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null, tooMuch.lines(), null, null,
+                customer.id(), null, null, null, null, null, tooMuch.payments(), null, null, null, null,
+                Map.of(SaleService.PERM_CREDIT, approval(owner, SaleService.PERM_CREDIT)), null);
+        var big = as(cashier, () -> sales.complete(approved, cashier));
+        assertThat(as(owner, () -> accounts.balance(AccountType.CUSTOMER, customer.id()))).isEqualTo(before + 54_000);
+
+        // Suivi des crédits : la dette est visible, ventes à crédit restant à payer dans l'ordre (la plus ancienne d'abord)
+        var row = as(owner, () -> credits.overview()).rows().stream().filter(r -> r.customerId().equals(customer.id())).findFirst().orElseThrow();
+        assertThat(row.debt()).isEqualTo(Math.max(0, before + 54_000));
+        var detail = as(owner, () -> credits.detail(customer.id()));
+        assertThat(detail.openCredits()).extracting(CustomerCreditService.OpenCredit::saleNumber).contains(big.number());
+        assertThat(detail.openCredits().stream().mapToLong(CustomerCreditService.OpenCredit::remaining).sum()).isEqualTo(detail.debt());
+
+        // Remboursements petit à petit : espèces dans la caisse du caissier, puis Wave ; le dernier règlement solde la grosse vente
+        as(cashier, () -> accounts.pay(AccountType.CUSTOMER, customer.id(),
+                new AccountService.PaymentRequest(20_000, PaymentMethod.CASH, null, "Premier versement"), cashier));
+        var afterWave = as(cashier, () -> accounts.pay(AccountType.CUSTOMER, customer.id(),
+                new AccountService.PaymentRequest(25_000, PaymentMethod.WAVE, "W-1", "Second versement"), cashier));
+        assertThat(afterWave.balance()).isEqualTo(before + 9000);
+        assertThat(afterWave.lines()).anyMatch(l -> "W-1".equals(l.reference()) && cashier.name().equals(l.userName()));
 
         // Règlement du bon en espèces
         var st = as(owner, () -> accounts.pay(AccountType.CUSTOMER, customer.id(),

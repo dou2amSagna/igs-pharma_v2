@@ -44,7 +44,7 @@ function accountOf(c, st) {
   const balance = Number(st ? st.balance : c.balance) || 0;
   const entries = (st ? st.lines : []).slice().reverse().map((l, i) => ({
     EntryID: i, DateTime: dt(l.date), Kind: l.type, KindLabel: KIND_FR[l.type] || l.type, Amount: Number(l.amount) || 0,
-    PaymentMode: PAY_FR[l.method] || l.method || '', Notes: [l.comment, l.reference].filter(Boolean).join(' — '), Username: '', Balance: l.runningBalance
+    PaymentMode: PAY_FR[l.method] || l.method || '', Notes: [l.comment, l.reference].filter(Boolean).join(' — '), Username: l.userName || '', Balance: l.runningBalance
   }));
   return {
     customer: customerFromJava(c),
@@ -69,8 +69,10 @@ route('POST', '/customers/:id/credit-payment', async ({ params, body }) => {
 
 route('POST', '/customers/:id/credit-limit', async ({ params, body }) => {
   const c = await java.get('/customers/' + params.id);
-  await java.put('/customers/' + params.id, customerToJava({ CreditLimit: Number(body.limit) || 0 }, c));
-  return {};
+  await java.put('/customers/' + params.id, customerToJava({ CreditLimit: Math.max(0, Math.round(Number(body.limit) || 0)) }, c));
+  // compte à jour (la fenêtre « Compte client » le réaffiche)
+  const [c2, st] = await Promise.all([java.get('/customers/' + params.id), java.get('/customers/' + params.id + '/statement').catch(() => null)]);
+  return accountOf(c2, st);
 });
 
 route('GET', '/customers/:id/statement', async ({ params, query }) => {
@@ -91,6 +93,49 @@ route('GET', '/customers/:id/history', async ({ params }) => {
   const [c, sales] = await Promise.all([java.get('/customers/' + params.id), java.all('/sales', { customerId: params.id, status: 'COMPLETED' }, 100, 5)]);
   const bills = sales.map((s) => saleFromJava(s, knownProducts()).bill);
   return { customer: customerFromJava(c), bills, totals: { visits: bills.length, spend: bills.reduce((a, b) => a + b.GrandTotal, 0) } };
+});
+
+/* ------------------------------------------------------------- crédits clients */
+const creditRow = (r) => ({
+  CustomerID: r.customerId, CustomerName: r.name, Mobile: r.phone || '', WhatsApp: r.whatsapp || r.phone || '', Active: r.active,
+  CreditLimit: r.creditLimit, Debt: r.debt, Avoir: r.avoir, Available: r.available, Charged: r.charged, Paid: r.paid,
+  CreditSales: r.creditSales, LastCharge: r.lastChargeAt ? dt(r.lastChargeAt) : '', LastPayment: r.lastPaymentAt ? dt(r.lastPaymentAt) : '',
+  DebtSince: r.debtSince ? dt(r.debtSince) : '', Overdue: r.overdue, Insurer: r.insurer || '',
+  OverLimit: r.creditLimit > 0 && r.debt > r.creditLimit
+});
+
+route('GET', '/customer-credits', async () => {
+  const o = await java.get('/customer-credits');
+  return {
+    totals: { debt: o.totalDebt, avoir: o.totalAvoir, debtors: o.debtors, creditClients: o.creditClients, limits: o.totalLimits,
+      overdue: o.overdue, overdueClients: o.overdueClients, paidThisMonth: o.paidThisMonth, overdueDays: o.overdueDays },
+    rows: o.rows.map(creditRow)
+  };
+});
+
+async function creditDetail(id) {
+  const d = await java.get('/customers/' + id + '/credit');
+  const lines = (d.statement && d.statement.lines) || [];
+  return {
+    customer: customerFromJava(d.customer), debt: d.debt, avoir: d.avoir, available: d.available, creditLimit: d.customer.creditLimit,
+    debtSince: d.debtSince ? dt(d.debtSince) : '', insurer: d.insurer || '',
+    open: (d.openCredits || []).map((o) => ({ SaleID: o.saleId || '', SaleNo: o.saleNumber || '', DateTime: dt(o.date), Amount: o.amount, Remaining: o.remaining, Notes: o.comment || '' })),
+    entries: lines.slice().reverse().map((l, i) => ({
+      EntryID: i, DateTime: dt(l.date), Kind: l.type, KindLabel: KIND_FR[l.type] || l.type, Amount: Number(l.amount) || 0,
+      PaymentMode: PAY_FR[l.method] || (l.method === 'CREDIT' ? 'Crédit client' : l.method) || '', Notes: [l.comment, l.reference].filter(Boolean).join(' — '),
+      Username: l.userName || '', Balance: l.runningBalance
+    }))
+  };
+}
+
+route('GET', '/customers/:id/credit', async ({ params }) => creditDetail(params.id));
+
+// remboursement (partiel ou total) : espèces dans la caisse ouverte ; Wave, OM... rattachés à la caisse ouverte
+route('POST', '/customers/:id/credit-repayment', async ({ params, body }) => {
+  const amount = Math.round(Number(body.amount));
+  if (!(amount > 0)) throw new Error('Montant du remboursement invalide.');
+  await java.post('/customers/' + params.id + '/payments', { amount, method: payMethod(body.mode || 'Espèces'), reference: body.reference || null, comment: body.notes || 'Remboursement du crédit' });
+  return creditDetail(params.id);
 });
 
 /* ------------------------------------------------------------- tiers payants */

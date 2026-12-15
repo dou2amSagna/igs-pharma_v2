@@ -21,6 +21,8 @@ const READ = {
   purchases: ['purchase:manage'],
   suppliers: ['purchase:manage'],
   customers: ['pos:sell', 'credit:manage'],
+  // crédits clients : toute caisse voit les dettes et encaisse les remboursements ; accorder un crédit = credit:manage
+  credits: ['pos:sell', 'credit:manage'],
   insurance: ['credit:manage', 'finance:read'],
   finance: ['finance:read'],
   expenses: ['finance:write'],
@@ -58,7 +60,7 @@ const WRITE = {
   quotes: ['pos:sell'], custorders: ['pos:sell'], rxregister: ['rx:validate'],
   products: ['catalog:write'], inventory: ['stock:adjust'], inventories: ['inventory:count'],
   purchases: ['purchase:manage'], suppliers: ['purchase:manage'], customers: ['pos:sell', 'credit:manage'],
-  insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
+  credits: ['credit:manage'], insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
   shifts: ['cash:session'], me: [], messages: [], cards: [], documents: [], position: ['settings:write', 'rx:validate'], admindocs: ['settings:write', 'rx:validate'], pharmaml: ['purchase:manage'], mailreg: ['settings:write', 'hr:manage', 'finance:write'], requests: ['purchase:manage', 'stock:adjust'], hr: ['hr:manage'], hrstaff: ['hr:manage'], clock: ['attendance:self'],
   importexport: ['import:run'], users: ['users:manage'], lists: ['settings:write'], settings: ['settings:write'],
   offline: ['device:manage'], supervision: ['supervision:access'], depots: ['depot:manage', 'depot:operate']

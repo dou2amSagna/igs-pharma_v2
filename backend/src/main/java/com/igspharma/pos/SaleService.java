@@ -269,20 +269,9 @@ public class SaleService {
         Draft d = compute(req, kind);
         Map<String, String> tokens = req.approvals() == null ? Map.of() : req.approvals();
 
-        // Remise : droit + plafond du profil, sinon validation d'un responsable
+        // Remise : libre pour tout vendeur, sans plafond ni validation ; le titulaire est prévenu de chaque remise
+        // (notification + WhatsApp selon ses réglages, après l'enregistrement de la vente)
         String discountApprover = null;
-        if (d.discountTotal() > 0) {
-            BigDecimal pct = BigDecimal.valueOf(d.discountTotal()).multiply(BigDecimal.valueOf(100))
-                    .divide(BigDecimal.valueOf(d.subtotal()), 2, RoundingMode.HALF_UP);
-            BigDecimal max = maxDiscountPct(seller.userId());
-            if (!seller.has(PERM_DISCOUNT) || (max != null && pct.compareTo(max) > 0)) {
-                if (tokens.get(PERM_DISCOUNT) == null) {
-                    throw new ApiException(ErrorCode.DISCOUNT_LIMIT, ErrorCode.DISCOUNT_LIMIT.defaultMessage(),
-                            GlobalExceptionHandler.details("discountPct", pct, "maxPct", max));
-                }
-                discountApprover = approvals.require(tokens.get(PERM_DISCOUNT), PERM_DISCOUNT).approverId();
-            }
-        }
         // Prix modifié à la caisse : droit « Modifier les prix », sinon validation d'un responsable (PIN)
         List<SaleLine> repriced = d.lines().stream().filter(l -> l.getListPrice() != null).toList();
         // prix modifié à la caisse : réservé au droit « Modifier les prix » (pas de validation par PIN), le titulaire est prévenu
@@ -334,16 +323,18 @@ public class SaleService {
                 throw new ApiException(ErrorCode.CUSTOMER_REQUIRED);
             }
             long newBalance = accounts.balance(AccountType.CUSTOMER, d.customer().getId()) + credit;
-            Long roleMax = maxCredit(seller.userId());
-            boolean overLimit = newBalance > d.customer().getCreditLimit() || (roleMax != null && credit > roleMax);
             // paiement par l'avoir du client (acompte, avoir gardé) : sans validation tant qu'il ne crée pas de dette
             boolean onlyAvoir = newBalance <= 0;
-            if (!onlyAvoir && (!seller.has(PERM_CREDIT) || overLimit)) {
-                if (tokens.get(PERM_CREDIT) == null) {
-                    throw new ApiException(ErrorCode.CREDIT_LIMIT, ErrorCode.CREDIT_LIMIT.defaultMessage(),
-                            GlobalExceptionHandler.details("balanceAfter", newBalance, "limit", d.customer().getCreditLimit()));
+            // client à qui un crédit est accordé (plafond > 0) : toute caisse lui vend à crédit dans la limite du plafond.
+            // Client sans crédit accordé ou plafond dépassé : un responsable (droit « Crédit clients ») le fait lui-même,
+            // dans la limite de son profil, sinon il le valide avec son PIN.
+            long limit = d.customer().getCreditLimit();
+            boolean withinLimit = limit > 0 && newBalance <= limit;
+            if (!onlyAvoir && !withinLimit) {
+                Long roleMax = seller.has(PERM_CREDIT) ? maxCredit(seller.userId()) : Long.valueOf(0);
+                if (!seller.has(PERM_CREDIT) || (roleMax != null && credit > roleMax)) {
+                    approvals.require(tokens.get(PERM_CREDIT), PERM_CREDIT);
                 }
-                approvals.require(tokens.get(PERM_CREDIT), PERM_CREDIT);
             }
         }
         long change = 0;
@@ -468,6 +459,9 @@ public class SaleService {
             notifyNoPrescriber(s, d, req.prescription(), seller);
         }
         notifyWatched(s, d, seller);
+        if (s.getDiscountTotal() > 0) {
+            notifyDiscount(s, d, req, seller);
+        }
         notifyCustomerReceipt(s, d, saved);
         return toResponse(s, d.lines(), saved);
     }
@@ -557,6 +551,34 @@ public class SaleService {
         ownerAlerts.alert("PRICE_OVERRIDE", "Prix modifié en caisse · " + s.getNumber(), body, "/dashboard#prix-modifies",
                 "✏️ " + ownerAlerts.pharmacyName() + "\nPrix modifié en caisse (" + s.getNumber() + ") par " + seller.name()
                         + "\n" + detail, seller.userId(), "Sale", s.getId().toString());
+    }
+
+    /** Remise accordée à la caisse : toujours signalée au titulaire (sauf s'il l'a faite lui-même). */
+    private void notifyDiscount(Sale s, Draft d, SaleRequest req, SellerContext seller) {
+        BigDecimal pct = d.subtotal() == 0 ? BigDecimal.ZERO : BigDecimal.valueOf(d.discountTotal()).multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(d.subtotal()), 1, RoundingMode.HALF_UP);
+        String reason = discountReason(req.notes());
+        String what = money(s.getDiscountTotal()) + " (" + pct.stripTrailingZeros().toPlainString() + " %) sur " + money(d.subtotal())
+                + (s.getCustomerName() == null || s.getCustomerName().isBlank() ? "" : " · client " + s.getCustomerName())
+                + (reason == null ? "" : " · motif : " + reason);
+        ownerAlerts.alert("DISCOUNT_GRANTED", "Remise accordée · " + s.getNumber(), seller.name() + " · " + what, "/audit",
+                "🏷️ " + ownerAlerts.pharmacyName() + "\nRemise accordée (" + s.getNumber() + ") par " + seller.name() + "\n" + what
+                        + "\nTotal encaissé : " + money(s.getTotal()), seller.userId(), "Sale", s.getId().toString());
+    }
+
+    /** Motif de remise saisi à la caisse (ajouté aux notes de la vente : « Motif de remise : ... »). */
+    public static String discountReason(String notes) {
+        if (notes == null) {
+            return null;
+        }
+        int i = notes.indexOf("Motif de remise : ");
+        if (i < 0) {
+            return null;
+        }
+        String r = notes.substring(i + "Motif de remise : ".length());
+        int end = r.indexOf(" — ");
+        r = (end < 0 ? r : r.substring(0, end)).trim();
+        return r.isEmpty() ? null : r;
     }
 
     // ===================================================== attente / proforma
@@ -893,6 +915,45 @@ public class SaleService {
         return creditNotes.findBySaleId(saleId).stream().map(c -> toCreditNote(c, s.getNumber())).toList();
     }
 
+    /** Session de caisse en cours, pour la file de dispensation. */
+    public record OpenSession(UUID id, String number, String team, UUID cashierId, String cashierName, Instant openedAt,
+                              boolean mine) {
+    }
+
+    /** File de dispensation : ventes (avec leurs lignes) et avoirs des caisses en cours, sans les factures closes. */
+    public record OpenSessionsBoard(List<OpenSession> sessions, List<SaleResponse> sales,
+                                    List<SaleDtos.CreditNoteResponse> creditNotes, Instant at) {
+    }
+
+    /**
+     * Ventes des sessions de caisse ouvertes : toutes les caisses en cours pour un responsable (contrôle des caisses
+     * ou finances), sinon la sienne seulement.
+     */
+    @Transactional(readOnly = true)
+    public OpenSessionsBoard openSessionsBoard(SellerContext seller, boolean allSessions) {
+        List<CashSession> open = allSessions ? sessions.findByStatusOrderByOpenedAt(SessionStatus.OPEN)
+                : sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).map(List::of).orElse(List.of());
+        List<OpenSession> out = open.stream().map(cs -> new OpenSession(cs.getId(), cs.getNumber(), cs.getTeam(), cs.getCashierId(),
+                cs.getCashierName(), cs.getOpenedAt(), cs.getCashierId() != null && cs.getCashierId().equals(seller.userId()))).toList();
+        if (open.isEmpty()) {
+            return new OpenSessionsBoard(out, List.of(), List.of(), Instant.now());
+        }
+        List<Sale> list = sales.findBySessionIdIn(open.stream().map(CashSession::getId).toList()).stream()
+                .filter(s -> s.getStatus() == SaleStatus.COMPLETED || s.getStatus() == SaleStatus.VOIDED)
+                .sorted(java.util.Comparator.comparing((Sale s) -> s.getCompletedAt() == null ? s.getCreatedAt() : s.getCompletedAt()).reversed())
+                .toList();
+        List<UUID> ids = list.stream().map(Sale::getId).toList();
+        Map<UUID, List<SaleLine>> ls = ids.isEmpty() ? Map.of()
+                : lines.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SaleLine::getSaleId));
+        Map<UUID, List<SalePayment>> ps = ids.isEmpty() ? Map.of()
+                : payments.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SalePayment::getSaleId));
+        Map<UUID, String> numbersById = list.stream().collect(Collectors.toMap(Sale::getId, Sale::getNumber));
+        List<SaleDtos.CreditNoteResponse> notes = ids.isEmpty() ? List.of()
+                : creditNotes.findBySaleIdIn(ids).stream().map(c -> toCreditNote(c, numbersById.get(c.getSaleId()))).toList();
+        return new OpenSessionsBoard(out, list.stream().map(s -> toResponse(s, ls.getOrDefault(s.getId(), List.of()),
+                ps.getOrDefault(s.getId(), List.of()))).toList(), notes, Instant.now());
+    }
+
     /** Compte rendu de la journée par équipe (ventes encaissées, hors annulations). */
     @Transactional(readOnly = true)
     public SaleDtos.DailySummary daily(LocalDate date) {
@@ -974,22 +1035,6 @@ public class SaleService {
         p.setAmount(amount);
         p.setReference(reference);
         return payments.save(p);
-    }
-
-    /** Plafond de remise : le plus favorable des profils ; null = sans plafond. */
-    private BigDecimal maxDiscountPct(UUID userId) {
-        User u = users.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
-        BigDecimal max = BigDecimal.ZERO;
-        for (Role r : u.getRoles()) {
-            if (!r.getPermissions().contains(PERM_DISCOUNT)) {
-                continue;
-            }
-            if (r.getMaxDiscountPct() == null) {
-                return null;
-            }
-            max = max.max(r.getMaxDiscountPct());
-        }
-        return max;
     }
 
     private Long maxCredit(UUID userId) {
