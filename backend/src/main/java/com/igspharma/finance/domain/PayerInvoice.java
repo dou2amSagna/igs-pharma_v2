@@ -39,4 +39,16 @@ public class PayerInvoice extends TenantAuditedEntity {
     private PayerInvoiceStatus status = PayerInvoiceStatus.DRAFT;
     private Instant sentAt;
     private String notes;
+    /** Règlement direct des ventes choisies (bordereau créé et réglé d'un coup, page Tiers payant). */
+    @Column(nullable = false)
+    private boolean settlement;
+    private LocalDate settleDate;
+    private String settleMethod;
+    private String settleReference;
+    /** Part de l'organisme sur les ventes réglées. */
+    private Long settleExpected;
+    /** Montant effectivement reçu. */
+    private Long settleAmount;
+    private String settledBy;
+    private Instant settledAt;
 }

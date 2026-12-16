@@ -49,6 +49,10 @@ public class SaleLine extends TenantScoped {
     private Long listPrice;
     /** Motif de la modification du prix. */
     private String priceNote;
+    /** Promotion appliquée (prix promo) ; pas de clé étrangère : une promotion supprimée garde ses ventes. */
+    private UUID promotionId;
+    /** Prix normal de l'article quand la ligne est vendue au prix promo. */
+    private Long promoBasePrice;
     @Column(nullable = false)
     private long discountAmount;
     @Column(nullable = false)

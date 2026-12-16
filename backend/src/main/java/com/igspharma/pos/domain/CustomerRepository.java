@@ -17,4 +17,14 @@ public interface CustomerRepository extends JpaRepository<Customer, UUID> {
               and (:active is null or c.active = :active)
             """)
     Page<Customer> search(@Param("q") String q, @Param("active") Boolean active, Pageable pageable);
+
+    /** Client dont le WhatsApp ou le téléphone finit par ces 9 chiffres (numéro saisi avec ou sans indicatif). */
+    @Query(value = """
+            select * from customers
+            where right(regexp_replace(coalesce(whatsapp, ''), '[^0-9]', '', 'g'), 9) = :digits
+               or right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 9) = :digits
+            order by active desc, name
+            limit 1
+            """, nativeQuery = true)
+    java.util.Optional<Customer> findByPhoneDigits(@Param("digits") String digits);
 }

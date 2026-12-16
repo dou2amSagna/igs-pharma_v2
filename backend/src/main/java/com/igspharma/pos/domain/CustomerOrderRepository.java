@@ -10,4 +10,11 @@ public interface CustomerOrderRepository extends JpaRepository<CustomerOrder, UU
     List<CustomerOrder> findTop500ByOrderByCreatedAtDesc();
 
     List<CustomerOrder> findTop500ByStatusInOrderByCreatedAtDesc(Collection<CustomerOrder.Status> statuses);
+
+    List<CustomerOrder> findTop500ByKindOrderByCreatedAtDesc(CustomerOrder.Kind kind);
+
+    List<CustomerOrder> findTop500ByKindAndStatusInOrderByCreatedAtDesc(CustomerOrder.Kind kind,
+                                                                        Collection<CustomerOrder.Status> statuses);
+
+    List<CustomerOrder> findByStatusIn(Collection<CustomerOrder.Status> statuses);
 }

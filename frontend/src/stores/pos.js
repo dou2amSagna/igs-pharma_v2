@@ -22,6 +22,8 @@ const emptyCart = () => ({
   approvals: {}
 });
 const lineKey = (productId, unit) => productId + '|' + (unit || 'box');
+/** Promotion de la ligne (prix normal barré, % de remise) : prix normal ramené au conditionnement vendu. */
+const promoOf = (p, pk) => (p && p.Promo ? { ...p.Promo, base: pk && pk.perBox > 1 ? Math.round(p.Promo.base / pk.perBox) : p.Promo.base } : null);
 
 export const usePos = defineStore('pos', {
   state: () => ({
@@ -117,7 +119,8 @@ export const usePos = defineStore('pos', {
         if (!(price >= 0)) { ui.toast('Prix invalide.', true); return; }
       }
       this.cart.push({ key, unit: u, unitName: retail ? pk.name : '', step, stockQty: step, outOfStock, drugList: p.DrugList || '',
-        productId: p.ProductID, name: p.ProductName, category: p.Category, productType: p.ProductType, prescriptionRequired: p.PrescriptionRequired, price, listPrice: price, priceEdited: false, reimbursable: p.Reimbursable !== 'NO', qty: 1, taxRate: p.TaxRate, itemDiscount: 0, notes: '' });
+        productId: p.ProductID, name: p.ProductName, category: p.Category, productType: p.ProductType, prescriptionRequired: p.PrescriptionRequired, price, listPrice: price, priceEdited: false, reimbursable: p.Reimbursable !== 'NO', qty: 1, taxRate: p.TaxRate, itemDiscount: 0, notes: '',
+        promo: promoOf(p, pk) });
     },
     setQty(key, delta) {
       const i = this.cart.findIndex((c) => c.key === key);
@@ -212,7 +215,8 @@ export const usePos = defineStore('pos', {
         const listPrice = ui.price || price;
         return { key: lineKey(p.ProductID || it.productId || it.ProductID, unit), unit, unitName: unit !== 'box' ? ui.name : '', step, stockQty: Math.round(qty * step * 1000000) / 1000000, outOfStock: (it.OutOfStock || '') === 'YES', drugList: p.DrugList || '',
           productId: p.ProductID || it.productId || it.ProductID, name: p.ProductName || it.name || it.ProductName, category: p.Category, productType: p.ProductType, prescriptionRequired: p.PrescriptionRequired || 'NO',
-          qty, price, listPrice, priceEdited: it.PriceEdited === 'YES' || Math.abs(price - listPrice) > 0.001, priceNote: it.PriceNote || it.priceNote || '', reimbursable: p.Reimbursable !== 'NO', itemDiscount: num(it.itemDiscount ?? it.ItemDiscount), taxRate: p.TaxRate, notes: it.Notes || '' };
+          qty, price, listPrice, priceEdited: it.PriceEdited === 'YES' || Math.abs(price - listPrice) > 0.001, priceNote: it.PriceNote || it.priceNote || '', reimbursable: p.Reimbursable !== 'NO', itemDiscount: num(it.itemDiscount ?? it.ItemDiscount), taxRate: p.TaxRate, notes: it.Notes || '',
+          promo: Math.abs(price - listPrice) > 0.001 ? null : promoOf(p, ui) };
       });
     },
     /** Proforma → panier (le devis est marqué « Transformée » à l'encaissement). */

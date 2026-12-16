@@ -46,6 +46,7 @@ public class PublicShopService {
     private final OwnerAlertService ownerAlerts;
     private final AuditService audit;
     private final PlatformTransactionManager txManager;
+    private final com.igspharma.catalog.PromotionService promotions;
 
     private final Map<String, Deque<Long>> hits = new ConcurrentHashMap<>();
 
@@ -72,6 +73,8 @@ public class PublicShopService {
         o.put("map", t.getLatitude() != null && t.getLongitude() != null
                 ? "https://www.google.com/maps/dir/?api=1&destination=" + t.getLatitude() + "," + t.getLongitude() : "");
         o.put("name", t.getName());
+        // promotions en cours ouvertes à la boutique : le meilleur des deux prix (prix boutique ou promotion)
+        Map<UUID, com.igspharma.catalog.PromotionService.PromoPrice> promos = promotions.activeAll();
         List<Map<String, Object>> items = jdbc.query("""
                 select p.id, p.name, c.name, p.shop_description, p.sale_price_box, p.shop_promo_price, %s as stock,
                        p.image_media_id is not null, extract(epoch from p.updated_at)::bigint
@@ -82,14 +85,19 @@ public class PublicShopService {
             long price = rs.getLong(5);
             Long promo = (Long) rs.getObject(6);
             boolean onPromo = promo != null && promo > 0 && promo < price;
+            long best = onPromo ? promo : price;
+            var pm = promos.get(rs.getObject(1, UUID.class));
+            if (pm != null && pm.shop() && pm.price() < best) {
+                best = pm.price();
+            }
             double q = rs.getDouble(7);
             Map<String, Object> p = new LinkedHashMap<>();
             p.put("id", rs.getObject(1, UUID.class));
             p.put("name", ShopConfig.text(rs.getString(2), 120, ""));
             p.put("cat", ShopConfig.text(rs.getString(3), 60, ""));
             p.put("desc", ShopConfig.text(rs.getString(4), 120, ""));
-            p.put("price", onPromo ? promo : price);
-            p.put("was", onPromo ? price : 0);
+            p.put("price", best);
+            p.put("was", best < price ? price : 0);
             p.put("av", q >= 6 ? "ok" : q >= 1 ? "low" : "out");
             p.put("img", rs.getBoolean(8) ? base + "/photo/" + rs.getObject(1, UUID.class) + "?v=" + rs.getLong(9) : "");
             return p;

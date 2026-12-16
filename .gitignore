@@ -27,3 +27,6 @@ docs/
 
 # Données réelles des reprises (pharmacies clientes, mots de passe provisoires) : jamais dans Git
 /migration */
+
+# Copie de travail du template du collaborateur (ex-dossier fullstackbon) : hors du dépôt
+/templateIGSPhama_v2/

@@ -25,4 +25,11 @@ public class Shelf extends TenantAuditedEntity {
     private Location location = Location.SALES_FLOOR;
     @Column(nullable = false)
     private boolean active = true;
+    /** Meuble : RAYON, VITRINE, COMPTOIR (derrière le comptoir), FRIGO, RESERVE, COFFRE (armoire fermée). */
+    @Column(nullable = false)
+    private String kind = "RAYON";
+    /** Couleur de la colonne et de l'étiquette (#RRGGBB). */
+    private String color;
+    /** Ordre d'affichage (classement par rayon, listes de comptage). */
+    private Integer sortOrder;
 }

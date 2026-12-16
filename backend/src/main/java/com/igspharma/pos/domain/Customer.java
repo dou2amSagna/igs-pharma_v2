@@ -30,4 +30,8 @@ public class Customer extends TenantAuditedEntity {
     @Column(nullable = false)
     private boolean active = true;
     private String notes;
+    /** Le client a demandé à ne plus recevoir de vœux ni d'annonces (STOP). */
+    @Column(nullable = false)
+    private boolean marketingOptOut;
+    private java.time.Instant optOutAt;
 }

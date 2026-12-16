@@ -5,10 +5,14 @@
   </PageHead>
 
   <div class="tabs">
+    <button :class="{ on: tab === 'settle' }" @click="tab = 'settle'">Relevé et règlements</button>
     <button :class="{ on: tab === 'receivables' }" @click="tab = 'receivables'">Créances</button>
     <button :class="{ on: tab === 'claims' }" @click="tab = 'claims'">Bordereaux</button>
     <button :class="{ on: tab === 'insurers' }" @click="tab = 'insurers'">Assureurs</button>
   </div>
+
+  <!-- Relevé entre deux dates, règlement direct des ventes, facture et demande Wave -->
+  <PayerSettlementTab v-if="tab === 'settle'" />
 
   <!-- Créances -->
   <template v-if="tab === 'receivables'">
@@ -125,6 +129,7 @@ import AppModal from '../components/AppModal.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
 import PayerMailModal from '../components/PayerMailModal.vue';
+import PayerSettlementTab from '../components/finance/PayerSettlementTab.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -142,7 +147,7 @@ const CLAIM_ST = { Sent: 'Envoyé', Partial: 'Réglé en partie', Paid: 'Réglé
 const insPill = (v) => (v === 'Paid' ? 'ok' : v === 'Cancelled' ? 'bad' : 'warn');
 const types = ['IPM', 'Assurance', 'Mutuelle', 'Entreprise', 'Autre'];
 
-const tab = ref('receivables');
+const tab = ref('settle');
 const insurers = ref([]);
 const summary = ref([]);
 const rec = ref(null);
@@ -235,7 +240,7 @@ function mailClaim(c) {
 }
 function onMailSent() { if (tab.value === 'claims') loadClaims(); if (cl.value) openClaim(cl.value.claim.ClaimUUID || cl.value.claim.ClaimID); }
 
-onMounted(() => { loadIns(); loadRec(); });
+onMounted(() => { loadIns(); });
 </script>
 
 <style scoped>
