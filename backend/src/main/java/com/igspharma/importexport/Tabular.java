@@ -4,6 +4,7 @@ import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
+import org.apache.commons.csv.DuplicateHeaderMode;
 import org.apache.commons.csv.CSVPrinter;
 import org.apache.commons.csv.CSVRecord;
 import org.apache.poi.ss.usermodel.Cell;
@@ -77,11 +78,13 @@ public final class Tabular {
     }
 
     static List<Map<String, String>> readCsv(byte[] content) {
-        Charset charset = isUtf8(content) ? StandardCharsets.UTF_8 : Charset.forName("windows-1252");
+        Charset charset = charsetOf(content);
         String firstLine = new String(content, 0, Math.min(content.length, 4096), charset).split("\\R", 2)[0];
         char delimiter = detectDelimiter(firstLine);
+        // en-têtes répétés (« CIP/EAN13 » cinq fois dans le BL valorisé Ubipharm) : la première colonne de ce nom compte
         CSVFormat format = CSVFormat.DEFAULT.builder().setDelimiter(delimiter).setHeader().setSkipHeaderRecord(true)
-                .setIgnoreEmptyLines(true).setTrim(true).setAllowMissingColumnNames(true).build();
+                .setIgnoreEmptyLines(true).setTrim(true).setAllowMissingColumnNames(true)
+                .setDuplicateHeaderMode(DuplicateHeaderMode.ALLOW_ALL).build();
         try (Reader reader = new InputStreamReader(new ByteArrayInputStream(content), charset);
              CSVParser parser = format.parse(reader)) {
             List<String> headers = parser.getHeaderNames().stream().map(Tabular::normalize).toList();
@@ -93,7 +96,7 @@ public final class Tabular {
                 Map<String, String> row = new LinkedHashMap<>();
                 for (int i = 0; i < headers.size() && i < record.size(); i++) {
                     if (!headers.get(i).isEmpty()) {
-                        row.put(headers.get(i), record.get(i));
+                        row.putIfAbsent(headers.get(i), record.get(i));
                     }
                 }
                 rows.add(row);
@@ -101,6 +104,74 @@ public final class Tabular {
             return rows;
         } catch (IOException | IllegalArgumentException e) {
             throw new ApiException(ErrorCode.BAD_FILE, "CSV illisible : " + e.getMessage());
+        }
+    }
+
+    /** Texte d'un fichier : UTF-8 s'il est valide (marque BOM retirée), sinon Windows-1252 (fichiers des extranets). */
+    public static String decode(byte[] content) {
+        String s = new String(content, charsetOf(content));
+        return s.startsWith("\uFEFF") ? s.substring(1) : s;
+    }
+
+    private static Charset charsetOf(byte[] content) {
+        return isUtf8(content) ? StandardCharsets.UTF_8 : Charset.forName("windows-1252");
+    }
+
+    /**
+     * Lignes brutes d'un fichier CSV / texte (séparateur détecté) ou Excel, sans en-tête : cellules dans l'ordre des
+     * colonnes, espaces de bord retirés. Sert aux fichiers des extranets sans ligne d'en-tête.
+     */
+    public static List<List<String>> readRaw(byte[] content, String filename) {
+        String f = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+        if (f.endsWith(".xlsx") || f.endsWith(".xls")) {
+            return readRawXlsx(content);
+        }
+        String text = decode(content);
+        char delimiter = detectDelimiter(text.split("\\R", 2)[0]);
+        CSVFormat format = CSVFormat.DEFAULT.builder().setDelimiter(delimiter).setIgnoreEmptyLines(true).setTrim(true)
+                .build();
+        try (CSVParser parser = format.parse(new java.io.StringReader(text))) {
+            List<List<String>> rows = new ArrayList<>();
+            for (CSVRecord record : parser) {
+                if (rows.size() >= MAX_ROWS) {
+                    throw new ApiException(ErrorCode.BAD_FILE, "Fichier trop long (" + MAX_ROWS + " lignes maximum)");
+                }
+                rows.add(record.toList());
+            }
+            return rows;
+        } catch (IOException | IllegalArgumentException | java.io.UncheckedIOException e) {
+            throw new ApiException(ErrorCode.BAD_FILE, "CSV illisible : " + e.getMessage());
+        }
+    }
+
+    private static List<List<String>> readRawXlsx(byte[] content) {
+        DataFormatter formatter = new DataFormatter(Locale.ROOT);
+        try (InputStream in = new ByteArrayInputStream(content); Workbook wb = WorkbookFactory.create(in)) {
+            Sheet sheet = wb.getSheetAt(0);
+            List<List<String>> rows = new ArrayList<>();
+            for (int r = sheet.getFirstRowNum(); r <= sheet.getLastRowNum() && r >= 0; r++) {
+                Row row = sheet.getRow(r);
+                if (row == null || row.getLastCellNum() <= 0) {
+                    continue;
+                }
+                if (rows.size() >= MAX_ROWS) {
+                    throw new ApiException(ErrorCode.BAD_FILE, "Fichier trop long (" + MAX_ROWS + " lignes maximum)");
+                }
+                List<String> cells = new ArrayList<>();
+                for (int c = 0; c < row.getLastCellNum(); c++) {
+                    Cell cell = row.getCell(c);
+                    cells.add(cell == null ? "" : formatter.formatCellValue(cell).trim());
+                }
+                if (cells.stream().anyMatch(v -> !v.isEmpty())) {
+                    rows.add(cells);
+                }
+            }
+            return rows;
+        } catch (IOException | RuntimeException e) {
+            if (e instanceof ApiException api) {
+                throw api;
+            }
+            throw new ApiException(ErrorCode.BAD_FILE, "Fichier Excel illisible");
         }
     }
 

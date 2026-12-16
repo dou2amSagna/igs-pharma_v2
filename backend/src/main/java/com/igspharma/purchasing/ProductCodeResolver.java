@@ -96,6 +96,20 @@ public class ProductCodeResolver {
         return match(rawCode, null, rawLabel, supplierId, globalSupplierId);
     }
 
+    /**
+     * Premier des codes d'une ligne de BL qui reconnaît un produit (code lu, code-barres, autres codes du fichier,
+     * équivalents CIP 7 / CIP 13), puis la désignation.
+     */
+    public Optional<Match> matchAny(List<String> codes, String rawLabel, UUID supplierId, UUID globalSupplierId) {
+        for (String c : codes) {
+            Optional<Match> m = match(c, null, null, supplierId, globalSupplierId);
+            if (m.isPresent()) {
+                return m;
+            }
+        }
+        return match(null, null, rawLabel, supplierId, globalSupplierId);
+    }
+
     /** Même rapprochement avec un code-barres lu dans une colonne à part du BL (EAN, GTIN, gencod). */
     public Optional<Match> match(String rawCode, String rawBarcode, String rawLabel, UUID supplierId, UUID globalSupplierId) {
         String code = rawCode == null ? null : rawCode.trim();

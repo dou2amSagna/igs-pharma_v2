@@ -12,7 +12,6 @@ import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.api.GlobalExceptionHandler;
 import com.igspharma.common.api.PageResponse;
 import com.igspharma.common.tenant.TenantContext;
-import com.igspharma.importexport.Tabular;
 import com.igspharma.media.MediaService;
 import com.igspharma.pos.DocumentNumberService;
 import com.igspharma.purchasing.PurchasingDtos.DeliveryLineRequest;
@@ -41,9 +40,6 @@ import com.igspharma.reference.domain.GlobalProductCodeRepository;
 import com.igspharma.stock.StockService;
 import com.igspharma.stock.domain.Batch;
 import lombok.RequiredArgsConstructor;
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -60,7 +56,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -149,23 +144,33 @@ public class DeliveryService {
             throw new ApiException(ErrorCode.BAD_FILE);
         }
         String name = file.getOriginalFilename() == null ? "bl" : file.getOriginalFilename().toLowerCase();
-        boolean pdf = name.endsWith(".pdf") || "application/pdf".equals(file.getContentType());
-        ExchangeFormats.ParsedDelivery parsed;
-        if (pdf) {
-            ExchangeConfig.DeliveryPdf f = Optional.ofNullable(profile.getConfig().deliveryPdf()).orElseThrow(() ->
-                    new ApiException(ErrorCode.EXCHANGE_PROFILE_MISSING, "Le profil de " + s.getName() + " ne lit pas les BL PDF"));
-            parsed = ExchangeFormats.parseText(pdfText(content), f);
-        } else {
-            ExchangeConfig.DeliveryCsv f = Optional.ofNullable(profile.getConfig().deliveryCsv()).orElseThrow(() ->
-                    new ApiException(ErrorCode.EXCHANGE_PROFILE_MISSING, "Le profil de " + s.getName() + " ne lit pas les BL CSV"));
-            parsed = ExchangeFormats.parseRows(Tabular.read(content, name), f);
+        if ("application/pdf".equals(file.getContentType()) && !name.endsWith(".pdf")) {
+            name = name + ".pdf";
         }
-        Delivery d = header(s, order, parsed.reference(), LocalDate.now(), pdf ? DeliverySource.PDF : DeliverySource.CSV,
-                profile.getVersion());
+        ExchangeFormats.Source src = new ExchangeFormats.Source(content, name);
+        boolean pdf = src.pdf();
+        ExchangeConfig config = profile.getConfig();
+        if (config.deliveryFormats().stream().noneMatch(f -> pdf ? f.pdf() : !f.pdf())) {
+            throw new ApiException(ErrorCode.EXCHANGE_PROFILE_MISSING, "Le profil de " + s.getName() + " ne lit pas les BL "
+                    + (pdf ? "PDF" : "CSV"));
+        }
+        // formats du profil essayés dans l'ordre : BL, facture, BL valorisé… reconnus par leur signature
+        ExchangeFormats.ParsedDelivery parsed = ExchangeFormats.read(config, src).orElseThrow(() ->
+                new ApiException(ErrorCode.FILE_UNREADABLE, "Le fichier ne correspond à aucun format connu de "
+                        + s.getName() + " : " + config.deliveryFormats().stream().map(ExchangeConfig.DeliveryFormat::name)
+                        .toList()));
+        // quantité négative : ligne d'avoir (retour accepté par le grossiste), pas une entrée en stock
+        List<ExchangeFormats.ParsedLine> received = parsed.lines().stream().filter(p -> p.quantity() >= 0).toList();
+        if (received.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Document d'avoir (quantités négatives) : il se saisit "
+                    + "en retour fournisseur, pas en réception");
+        }
+        Delivery d = header(s, order, parsed.reference(), parsed.date() == null ? LocalDate.now() : parsed.date(),
+                pdf ? DeliverySource.PDF : DeliverySource.CSV, profile.getVersion());
         deliveries.save(d);
         d.setSourceMediaId(media.store(file, "DELIVERY", d.getId().toString(), false).id());
         int no = 1;
-        for (ExchangeFormats.ParsedLine p : parsed.lines()) {
+        for (ExchangeFormats.ParsedLine p : received) {
             DeliveryLine l = newLine(d, no++);
             l.setRawCode(p.code());
             l.setRawLabel(p.label());
@@ -173,7 +178,7 @@ public class DeliveryService {
             l.setFreeQuantity(Math.max(0, p.freeQuantity()));
             l.setLotNumber(p.lot());
             l.setExpiryDate(p.expiry());
-            resolver.match(p.code(), p.label(), s.getId(), s.getGlobalSupplierId()).ifPresent(m -> {
+            resolver.matchAny(p.codes(), p.label(), s.getId(), s.getGlobalSupplierId()).ifPresent(m -> {
                 l.setProductId(m.product().getId());
                 l.setMatchMethod(m.method());
             });
@@ -186,23 +191,13 @@ public class DeliveryService {
         linkOrder(d, order);
         recompute(d);
         audit.record("DELIVERY_IMPORTED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName(),
-                "format", pdf ? "PDF" : "CSV", "lines", parsed.lines().size(), "profileVersion", profile.getVersion()));
+                "format", parsed.format() == null ? (pdf ? "PDF" : "CSV") : parsed.format(), "lines", received.size(),
+                "profileVersion", profile.getVersion()));
         return get(d.getId());
     }
 
     static String pdfText(byte[] content) {
-        try (PDDocument doc = Loader.loadPDF(content)) {
-            PDFTextStripper stripper = new PDFTextStripper();
-            stripper.setSortByPosition(true);
-            String text = stripper.getText(doc);
-            if (text.isBlank()) {
-                throw new ApiException(ErrorCode.FILE_UNREADABLE, "PDF sans texte (document scanné) : saisir le BL ou "
-                        + "importer le fichier CSV du fournisseur");
-            }
-            return text;
-        } catch (IOException e) {
-            throw new ApiException(ErrorCode.FILE_UNREADABLE, "PDF illisible");
-        }
+        return ExchangeFormats.pdfText(content);
     }
 
     // ======================================================== écran de contrôle
