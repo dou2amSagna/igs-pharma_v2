@@ -105,6 +105,51 @@ class StockInventoryIT extends IntegrationTest {
                 .isInstanceOf(ApiException.class);
     }
 
+    /**
+     * Inventaire partiel : article compté sur un seul de ses deux lots (lot de reprise sans date + lot du BL daté).
+     * Sans option, le lot non compté garde son stock ; avec otherLotsToZero, l'article est compté en entier.
+     */
+    @Test
+    void partialInventoryCountsAProductInFullOnlyWhenAsked() {
+        record Case(UUID product, UUID blLot) {
+        }
+        java.util.function.Function<String, Case> twoLots = code -> {
+            UUID pid = newRetailProduct(code);
+            asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(pid, "V1-REPRISE", null, 2, 0, null, null,
+                    MovementType.OPENING, null, null)));
+            UUID bl = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(pid, "BL1", LocalDate.now().plusYears(2), 1, 0,
+                    null, null, MovementType.RECEIPT, null, null))).batches().stream()
+                    .filter(b -> "BL1".equals(b.lotNumber())).findFirst().orElseThrow().id();
+            return new Case(pid, bl);
+        };
+        java.util.function.BiFunction<Case, Boolean, InventoryService.ResultsResponse> countBlLotOnly = (k, whole) -> {
+            var campaign = asDemo(() -> inventory.create(new InventoryService.CampaignRequest("IT lots " + whole,
+                    InventoryCampaign.Location.ALL, InventoryCampaign.Scope.PARTIAL, null, null)));
+            asDemo(() -> inventory.start(campaign.id()));
+            // le compteur saisit toutes les boîtes (4) sur la ligne du lot du BL et oublie la ligne de reprise
+            asDemo(() -> inventory.addCounts(campaign.id(), List.of(
+                    new InventoryService.CountRequest(UUID.randomUUID(), k.product(), k.blLot(), null, 4, 0, null))));
+            return asDemo(() -> inventory.close(campaign.id(), whole));
+        };
+
+        // comptage lot par lot (comportement historique) : la reprise non comptée reste en stock
+        Case kept = twoLots.apply("IT-LOTS-KEEP");
+        countBlLotOnly.apply(kept, false);
+        var keptStock = asDemo(() -> stock.productStock(kept.product()));
+        assertThat(keptStock.totalUnits()).isEqualTo((4 + 2) * 3);
+
+        // article compté en entier : le lot de reprise passe à zéro, le stock vaut le comptage
+        Case zeroed = twoLots.apply("IT-LOTS-WHOLE");
+        var res = countBlLotOnly.apply(zeroed, true);
+        var zeroedStock = asDemo(() -> stock.productStock(zeroed.product()));
+        assertThat(zeroedStock.totalUnits()).isEqualTo(4 * 3);
+        assertThat(zeroedStock.batches()).filteredOn(b -> "V1-REPRISE".equals(b.lotNumber()))
+                .allSatisfy(b -> assertThat(b.totalUnits()).isZero());
+        // résultats : le lot du BL (+3 boîtes) et la ligne « autres lots » (-2 boîtes attendues, 0 compté)
+        assertThat(res.results()).filteredOn(l -> zeroed.product().equals(l.productId()))
+                .extracting(InventoryService.ResultLine::diffUnits).containsExactlyInAnyOrder(3 * 3, -2 * 3);
+    }
+
     @Test
     void inventoryCloseDatesLotsWithTheExpiryReadOnTheBoxes() {
         // A : lot de reprise sans date (5 boîtes) ; B : sans stock ; K : lot daté (4 boîtes)

@@ -24,3 +24,6 @@ dist/
 docs/
 *.md
 !README.md
+
+# Données réelles des reprises (pharmacies clientes, mots de passe provisoires) : jamais dans Git
+/migration */

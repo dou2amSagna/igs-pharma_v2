@@ -74,6 +74,16 @@
             <button class="btn teal big" @click="startCam">📷 Scanner une boîte</button>
             <input v-model="search" type="search" placeholder="Chercher : nom, code-barres, lot">
           </div>
+          <!-- article à plusieurs lots : rappel des lots pas encore comptés (sinon ils risquent de passer à zéro ou de rester faux) -->
+          <div v-if="others" class="box warnBox">
+            <b>{{ others.name }} : {{ others.lots.length > 1 ? others.lots.length + ' autres lots' : 'un autre lot' }} à compter</b>
+            <p>Comptez aussi les boîtes de {{ others.lots.length > 1 ? 'ces lots' : 'ce lot' }}, ou indiquez qu'il n'y en a aucune.</p>
+            <div v-for="x in others.lots" :key="x.itemId" class="row2 tight">
+              <button class="btn primary" @click="openItem(x)">Compter {{ x.lotNo || 'sans n°' }} · {{ x.expiryDate || 'sans date' }}</button>
+              <button class="btn secondary" @click="zeroLot(x)">Aucune boîte</button>
+            </div>
+            <button class="btn ghost" @click="others = null">Plus tard</button>
+          </div>
           <div v-if="choices" class="box">
             <b>Quel lot est imprimé sur la boîte ?</b>
             <button v-for="c in choices" :key="c.itemId" class="lotBtn" @click="openItem(c)">{{ c.lotNo || 'sans n°' }} · {{ c.expiryDate || 'sans date' }}<span v-if="c.counted"> ✓</span></button>
@@ -158,6 +168,10 @@ const joinName = ref('');
 const search = ref('');
 const item = ref(null);
 const choices = ref(null);
+/** Autres lots du dernier article compté, pas encore comptés : { name, lots } ou null. */
+const others = ref(null);
+/** Lots comptés depuis ce téléphone (avant que l'état relu ne les marque comptés). */
+const sentIds = new Set();
 const zone = ref('');
 // quantité préremplie à 1 (la boîte qu'on a en main) et péremption préremplie (date du lot, sinon celle de l'inventaire)
 const qty = ref(1);
@@ -266,6 +280,7 @@ function rejoin() { if (self) { location.href = '/inventories'; return; } me.val
 
 function openItem(x) {
   choices.value = null;
+  others.value = null;
   item.value = x;
   const mine = st.value.counter.zones;
   zone.value = x.zone && (!mine.length || mine.includes(x.zone)) ? x.zone : (zone.value || x.zone || 'Rayon');
@@ -286,10 +301,28 @@ function send(n) {
   if (n === '' || n === null || num(n) < 0) { say('Saisissez le nombre de boîtes.'); return; }
   const expiryDate = expiryToSend(exp.value, expBase);
   if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
-  queue.value.push({ itemId: item.value.itemId, qty: num(n), zone: zone.value, expiryDate, clientKey: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
+  const done = item.value;
+  queue.value.push({ itemId: done.itemId, qty: num(n), zone: zone.value, expiryDate, clientKey: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
+  sentIds.add(done.itemId);
   saveQ();
   say('Comptage enregistré.');
   closeItem();
+  remindOtherLots(done);
+  flush();
+}
+/** Article à plusieurs lots : propose de compter les lots restants (ou de les noter sans boîte). */
+function remindOtherLots(done) {
+  const rest = st.value.items.filter((x) => x.productId === done.productId && x.itemId !== done.itemId && !x.counted && !sentIds.has(x.itemId));
+  others.value = rest.length ? { name: done.name, lots: rest } : null;
+}
+/** « Aucune boîte » : le lot est compté à 0 (vérifié, absent). */
+function zeroLot(x) {
+  queue.value.push({ itemId: x.itemId, qty: 0, zone: zone.value || x.zone || 'Rayon', expiryDate: '', clientKey: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
+  sentIds.add(x.itemId);
+  saveQ();
+  say('Lot noté sans boîte.');
+  const left = others.value ? others.value.lots.filter((l) => l.itemId !== x.itemId) : [];
+  others.value = left.length ? { name: others.value.name, lots: left } : null;
   flush();
 }
 let flushing = false;
@@ -420,6 +453,7 @@ onBeforeUnmount(() => { clearInterval(timer); stopCam(); window.removeEventListe
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px; margin-bottom: 10px; display: grid; gap: 8px; }
 .box.slim { padding: 9px 12px; }
 .box.err { border-color: var(--danger); color: var(--danger); }
+.row2.tight { margin-bottom: 0; }
 .warnBox { border-color: var(--warnc); background: var(--warn-bg); }
 .box h2 { margin: 0; font-size: 19px; }
 .box p { margin: 0; color: var(--muted); font-size: 13.5px; }
