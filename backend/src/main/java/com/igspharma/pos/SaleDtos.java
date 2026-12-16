@@ -96,7 +96,9 @@ public final class SaleDtos {
                                long unitPrice, long discountAmount, long lineTotal, BigDecimal vatRate, boolean rxRequired,
                                int returnedQty, List<SaleLine.Allocation> allocations,
                                @Schema(description = "Prix catalogue quand le prix a été modifié à la caisse") Long listPrice,
-                               String priceNote) {
+                               String priceNote,
+                               @Schema(description = "Promotion appliquée à la ligne") UUID promotionId,
+                               @Schema(description = "Prix normal quand la ligne est vendue au prix promo") Long promoBasePrice) {
     }
 
     public record PaymentResponse(PaymentMethod method, long amount, String reference,

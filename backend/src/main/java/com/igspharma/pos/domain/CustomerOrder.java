@@ -17,7 +17,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/** Commande client : produits à faire venir pour un patient, avec acompte versé sur son compte (avoir). */
+/**
+ * Commande client : produits à faire venir pour un patient, avec acompte versé sur son compte (avoir).
+ * {@link Kind#AVOIR} : avoir client (produit manquant payé d'avance ou avec acompte), remis en une ou plusieurs fois.
+ */
 @Getter
 @Setter
 @Entity
@@ -26,8 +29,30 @@ public class CustomerOrder extends TenantScoped {
 
     public enum Status { PENDING, AVAILABLE, NOTIFIED, COLLECTED, CANCELLED }
 
-    /** Ligne : article, libellé, quantité (boîtes), prix de vente au moment de la commande. */
-    public record Line(UUID productId, String name, int quantity, long unitPrice) {
+    public enum Kind { ORDER, AVOIR }
+
+    public enum Delivery { PICKUP, DELIVERY }
+
+    /** Ligne : article, libellé, quantité (boîtes), prix de vente au moment de la commande, quantité déjà remise. */
+    public record Line(UUID productId, String name, int quantity, long unitPrice, Integer served) {
+        public Line(UUID productId, String name, int quantity, long unitPrice) {
+            this(productId, name, quantity, unitPrice, 0);
+        }
+
+        public int servedQty() {
+            return served == null ? 0 : served;
+        }
+
+        public int remaining() {
+            return Math.max(0, quantity - servedQty());
+        }
+    }
+
+    /**
+     * Contact avec le client : how = WHATSAPP (message ouvert à la main), CALL, AUTO (envoi automatique), PAY (paiement),
+     * SERVE (remise), ERROR ; ok = le client est prévenu que tout est disponible.
+     */
+    public record Contact(String how, String text, Instant at, String by, boolean ok) {
     }
 
     @Id
@@ -59,4 +84,22 @@ public class CustomerOrder extends TenantScoped {
     private String createdBy;
     @Column(nullable = false)
     private Instant updatedAt = Instant.now();
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Kind kind = Kind.ORDER;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Delivery delivery = Delivery.PICKUP;
+    private String deliveryAddress;
+    /** Moment où tout est devenu disponible (le client est à prévenir à partir de là). */
+    private Instant readyAt;
+    /** Dernier essai d'envoi automatique (un essai toutes les 6 heures au plus). */
+    private Instant autoTriedAt;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private List<Contact> contactLog = new ArrayList<>();
+    /** Ventes de remise (un avoir peut être remis en plusieurs fois). */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private List<UUID> saleIds = new ArrayList<>();
 }

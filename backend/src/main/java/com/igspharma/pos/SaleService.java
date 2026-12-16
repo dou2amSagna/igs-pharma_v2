@@ -100,6 +100,7 @@ public class SaleService {
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
     private final com.igspharma.whatsapp.WatchedProductService watchedProducts;
     private final com.igspharma.whatsapp.WhatsAppService whatsapp;
+    private final com.igspharma.catalog.PromotionService promotions;
 
     // ================================================================ calcul
 
@@ -116,6 +117,9 @@ public class SaleService {
         long lineDiscounts = 0;
         boolean rx = false;
         int no = 1;
+        // promotions en cours (produits sans ordonnance) : le prix promo remplace le prix catalogue
+        Map<UUID, com.igspharma.catalog.PromotionService.PromoPrice> promos = kind == SaleKind.VISA ? Map.of()
+                : promotions.activeFor(req.lines().stream().map(LineRequest::productId).filter(java.util.Objects::nonNull).toList());
         for (LineRequest r : req.lines()) {
             SaleLine l = new SaleLine();
             l.setId(UUID.randomUUID());
@@ -157,6 +161,20 @@ public class SaleService {
                         throw new ApiException(ErrorCode.VALIDATION_FAILED, "Prix invalide : " + p.getName());
                     }
                     unitPrice = r.unitPrice();
+                } else if (promos.containsKey(p.getId()) && !p.isRxRequired()
+                        && promoUnit(promos.get(p.getId()), unitPrice, r.mode()) < unitPrice) {
+                    var pm = promos.get(p.getId());
+                    long promo = promoUnit(pm, unitPrice, r.mode());
+                    l.setPromotionId(pm.promotionId());
+                    l.setPromoBasePrice(unitPrice);
+                    if (r.unitPrice() != null && r.unitPrice() != promo && r.unitPrice() != unitPrice) {
+                        // prix modifié à la caisse par rapport au prix promo
+                        l.setListPrice(promo);
+                        l.setPriceNote(r.priceNote() == null || r.priceNote().isBlank() ? null : r.priceNote().trim());
+                        unitPrice = r.unitPrice();
+                    } else {
+                        unitPrice = promo;
+                    }
                 } else if (r.unitPrice() != null && r.unitPrice() != unitPrice) {
                     // prix modifié à la caisse : prix catalogue gardé sur la ligne, droit contrôlé à l'encaissement
                     l.setListPrice(unitPrice);
@@ -241,6 +259,14 @@ public class SaleService {
         }
         return new Draft(out, prods, subtotal, discountTotal, total, rx, payer, member, coverage, payerAmount,
                 total - payerAmount, customer);
+    }
+
+    /** Prix promo d'une boîte, ou de l'unité au détail (proportionnel au prix de la boîte). */
+    static long promoUnit(com.igspharma.catalog.PromotionService.PromoPrice pm, long catalogUnit, SaleMode mode) {
+        if (mode == SaleMode.BOX || pm.base() <= 0) {
+            return Math.min(catalogUnit, pm.price());
+        }
+        return Math.min(catalogUnit, com.igspharma.catalog.PromotionService.promoRound((double) catalogUnit * pm.price() / pm.base()));
     }
 
     // ================================================================ vente
@@ -1114,7 +1140,7 @@ public class SaleService {
                 ls.stream().map(l -> new SaleDtos.LineResponse(l.getId(), l.getLineNo(), l.getProductId(), l.getLabel(),
                         SaleMode.valueOf(l.getMode()), l.getQuantity(), l.getUnitPrice(), l.getDiscountAmount(),
                         l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations(),
-                        l.getListPrice(), l.getPriceNote())).toList(),
+                        l.getListPrice(), l.getPriceNote(), l.getPromotionId(), l.getPromoBasePrice())).toList(),
                 ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
                 s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null,
                 s.getCorrections() == null ? List.of() : s.getCorrections());

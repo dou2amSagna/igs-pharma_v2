@@ -117,6 +117,13 @@ public class InventoryService {
                                   long missingValue, long surplusValue, List<ResultLine> results) {
     }
 
+    /**
+     * Options de clôture. {@code otherLotsToZero} : un article compté sur une partie de ses lots est compté en entier,
+     * ses lots non comptés passent à zéro (périmètre partiel ; le périmètre FULL le fait déjà pour tous les articles).
+     */
+    public record CloseRequest(Boolean otherLotsToZero) {
+    }
+
     private final InventoryCampaignRepository campaigns;
     private final InventoryCountRepository counts;
     private final InventoryResultRepository results;
@@ -280,11 +287,19 @@ public class InventoryService {
      *   <li>Périmètre FULL : un article en stock non compté est considéré à zéro.</li>
      *   <li>Péremption lue sur les boîtes : voir {@link #placeByExpiry} (comptage sur un lot) ; sans lot, les boîtes
      *       datées vont sur le lot non compté de leur date (ou un lot sans date, qui la prend, ou un lot créé).</li>
+     *   <li>Périmètre partiel avec {@code otherLotsToZero} : un article compté sur une partie de ses lots est compté en
+     *       entier ; ses lots non comptés (et un stock négatif) passent à zéro, comme avec un comptage sans lot à 0.
+     *       Sans l'option, ces lots gardent leur stock (comptage lot par lot).</li>
      *   <li>Les téléphones compteurs sont déconnectés.</li>
      * </ul>
      */
     @Transactional
     public ResultsResponse close(UUID id) {
+        return close(id, false);
+    }
+
+    @Transactional
+    public ResultsResponse close(UUID id, boolean otherLotsToZero) {
         InventoryCampaign c = load(id);
         if (c.getStatus() != InventoryCampaign.Status.IN_PROGRESS) {
             throw new ApiException(ErrorCode.INVENTORY_NOT_OPEN);
@@ -301,6 +316,8 @@ public class InventoryService {
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
         String ref = c.getId().toString();
         int[] dated = {0};
+        // articles comptés sur une partie de leurs lots, et lots non comptés mis à zéro (option otherLotsToZero)
+        int[] whole = {0, 0};
         for (UUID productId : productIds) {
             Product p = prods.get(productId);
             if (p == null) {
@@ -344,7 +361,18 @@ public class InventoryService {
             List<Batch> uncounted = locked.stream().filter(b -> !countedByBatch.containsKey(b.getId())).toList();
             boolean hasUnbatchedCounts = pc.stream().anyMatch(ic -> ic.getBatchId() == null
                     || (deficit != null && ic.getBatchId().equals(deficit.getId())));
-            if (hasUnbatchedCounts || c.getScope() == InventoryCampaign.Scope.FULL) {
+            // article compté sur un lot seulement : sur demande, ses autres lots sont comptés à zéro (comptage sans lot à 0)
+            boolean wholeProduct = otherLotsToZero && !pc.isEmpty() && !hasUnbatchedCounts
+                    && c.getScope() != InventoryCampaign.Scope.FULL;
+            if (wholeProduct) {
+                long others = uncounted.stream().filter(b -> b.totalUnits(upb) != 0).count()
+                        + (deficit != null && deficit.totalUnits(upb) != 0 ? 1 : 0);
+                if (others > 0) {
+                    whole[0]++;
+                    whole[1] += (int) others;
+                }
+            }
+            if (hasUnbatchedCounts || c.getScope() == InventoryCampaign.Scope.FULL || wholeProduct) {
                 int inLots = uncounted.stream().mapToInt(b -> b.totalUnits(upb)).sum();
                 int shortfall = deficit == null ? 0 : -deficit.totalUnits(upb);
                 int expected = inLots - shortfall;
@@ -391,7 +419,8 @@ public class InventoryService {
         disconnectCounters(c.getId());
         ResultsResponse res = results(id);
         audit.record("INVENTORY_CLOSED", "Inventory", c.getId(), Map.of("lines", res.lines(),
-                "linesWithGap", res.linesWithGap(), "totalValueDiff", res.totalValueDiff(), "lotsDated", dated[0]));
+                "linesWithGap", res.linesWithGap(), "totalValueDiff", res.totalValueDiff(), "lotsDated", dated[0],
+                "otherLotsToZero", otherLotsToZero, "productsCountedWhole", whole[0], "otherLotsZeroed", whole[1]));
         return res;
     }
 

@@ -100,6 +100,16 @@ export function printClaim(data, s) {
 const A4CSS = '@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;font-size:11.5px;color:#222}h1{font-size:19px;margin:0;color:#1B475D}.hd{display:flex;justify-content:space-between;gap:20px;margin-bottom:14px}p{margin:2px 0}table{width:100%;border-collapse:collapse;margin-top:10px}th{background:#EAF0EF;text-align:left;padding:6px;font-size:10px;text-transform:uppercase}td{padding:5px 6px;border-bottom:1px solid #ddd}.num{text-align:right}.tot td{font-weight:bold}.grand td{font-weight:bold;font-size:13px;border-top:2px solid #1B475D}.note{margin-top:16px;color:#555;font-size:10.5px}';
 const head = (s, title, right) => `<div class="hd"><div><b style="font-size:15px">${esc(s.BusinessName)}</b><p>${esc(s.Address || '')}</p><p>${esc(s.Phone || '')}</p></div><div style="text-align:right"><h1>${title}</h1>${right}</div></div>`;
 
+/**
+ * Document A4 libre (bon d'avoir, étiquettes, facture tiers payant, reçu, liste de rayon) : en-tête de la pharmacie,
+ * titre à droite (meta : n°, date), corps HTML déjà échappé par l'appelant ; css : styles en plus.
+ */
+export function printA4(s, title, meta, body, css = '', opts = {}) {
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${A4CSS}${opts.landscape ? '@page{size:A4 landscape}' : ''}${css}</style></head><body>` +
+    (opts.noHead ? '' : head(s, esc(title), meta || '')) + body + '</body></html>';
+  printHtml(html);
+}
+
 /** Facture proforma (devis) A4 : aucun stock ne bouge, valable jusqu'à la date indiquée. */
 export function printQuote(q, s) {
   printHtml(invoiceHtml(quoteDoc(q), s));

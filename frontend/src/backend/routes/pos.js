@@ -38,8 +38,33 @@ const heldToOrder = (s) => ({
   Status: 'Held', Notes: s.notes || '', CreatedBy: s.cashierName || '', InsurerID: s.payerId || '', CoverageRate: Number(s.coveragePct) || 0
 });
 
+const promoRound = (v) => Math.max(5, Math.round(v / 5) * 5);
+/**
+ * Promotion en cours (meilleur prix du serveur) : la caisse affiche le prix promo, le prix normal barré et le % ;
+ * les prix des conditionnements plus petits baissent dans la même proportion. Le serveur applique le même prix.
+ */
+function withPromo(p, promos) {
+  const pm = promos[p.ProductID];
+  const base = Number(p.SellingPrice) || 0;
+  if (!pm || !(pm.price < base)) return p;
+  // même calcul que le serveur (SaleService.promoUnit) : prix de détail × prix promo / prix normal, arrondi à 5 F
+  const unitPromo = (v) => Math.min(v, promoRound((v * pm.price) / base));
+  const retail = Number(p.UnitPrice) > 0 ? Number(p.UnitPrice) : 0;
+  let pk = p.Packaging;
+  try {
+    const lv = typeof pk === 'string' ? JSON.parse(pk || '[]') : pk;
+    if (Array.isArray(lv) && lv.length) {
+      // niveau de détail sans prix propre : le serveur vend au prix de détail de la fiche
+      const adj = lv.map((l, i) => (Number(l.price) > 0 ? { ...l, price: unitPromo(Number(l.price)) } : i === 0 && retail ? { ...l, price: unitPromo(retail) } : l));
+      pk = typeof p.Packaging === 'string' ? JSON.stringify(adj) : adj;
+    }
+  } catch (e) { /* conditionnement illisible : inchangé */ }
+  return { ...p, SellingPrice: pm.price, Packaging: pk, UnitPrice: retail ? unitPromo(retail) : p.UnitPrice,
+    Promo: { id: pm.promotionId, name: pm.name, base, pct: pm.pct, endsOn: pm.endsOn || '' } };
+}
+
 route('GET', '/pos/bootstrap', async ({ query }) => {
-  const [products, refs, custs, pm, held, shift, settings, prescribers, counters] = await Promise.all([
+  const [products, refs, custs, pm, held, shift, settings, prescribers, counters, promos] = await Promise.all([
     loadCatalog({ fresh: query.fresh === '1' }),
     catalogRefs(),
     java.all('/customers', { active: true }, 200, 50).catch(() => []),
@@ -48,11 +73,12 @@ route('GET', '/pos/bootstrap', async ({ query }) => {
     currentShift().catch(() => null),
     settingsCache.load(),
     java.get('/prescribers').then((r) => r.map(prescriberFromJava)).catch(() => []),
-    countersBoard().catch(() => [])
+    countersBoard().catch(() => []),
+    java.get('/promotions/active').catch(() => ({}))
   ]);
   rememberProducts(products);
   return {
-    products: products.filter((p) => p.Status === 'Active'),
+    products: products.filter((p) => p.Status === 'Active').map((p) => withPromo(p, promos || {})),
     categories: refs.cats.filter((c) => c.active).map(categoryFromJava),
     tables: counters,
     customers: custs.map((c) => customerFromJava(c, pm.members)),

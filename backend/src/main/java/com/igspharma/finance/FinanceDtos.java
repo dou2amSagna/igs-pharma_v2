@@ -150,7 +150,31 @@ public final class FinanceDtos {
     public record PayerInvoiceResponse(UUID id, String number, UUID payerId, String payerName, LocalDate periodFrom,
                                        LocalDate periodTo, long total, long rejectedAmount, long paidAmount, long remaining,
                                        PayerInvoiceStatus status, Instant sentAt, String notes, Instant createdAt,
-                                       List<PayerInvoiceLineResponse> lines) {
+                                       List<PayerInvoiceLineResponse> lines, boolean settlement, LocalDate settleDate,
+                                       String settleMethod, String settleReference, Long settleExpected,
+                                       Long settleAmount, String settledBy, Instant settledAt) {
+    }
+
+    /**
+     * Règlement direct des ventes choisies d'un organisme : montant reçu, mode, date, référence ; writeOffGap = l'écart
+     * (part attendue - reçu) est abandonné (rejet), sinon il reste dû.
+     */
+    public record SettleRequest(@NotNull UUID payerId, @jakarta.validation.constraints.NotEmpty @Size(max = 2000) List<UUID> saleIds,
+                                @jakarta.validation.constraints.PositiveOrZero long amount,
+                                @NotBlank @Size(max = 20) String method, UUID bankAccountId,
+                                @Size(max = 100) String reference, LocalDate paymentDate, Boolean writeOffGap,
+                                @Size(max = 300) String notes) {
+    }
+
+    /**
+     * Vente en tiers payant : state UNBILLED (pas encore facturée), BILLED (sur un bordereau en cours), PAID (réglée),
+     * REJECTED (part rejetée par l'organisme).
+     */
+    public record PayerReceivable(UUID saleId, String saleNumber, Instant date, UUID payerId, String payerName,
+                                  String memberName, String memberNumber, UUID customerId, String customerName,
+                                  long total, long payerAmount, long patientAmount, UUID invoiceId, String invoiceNumber,
+                                  PayerInvoiceStatus invoiceStatus, boolean settlement, long paid, long rejected,
+                                  long remaining, String state) {
     }
 
     public record PayerPaymentRequest(@Positive long amount, @NotBlank @Size(max = 20) String method, UUID bankAccountId,

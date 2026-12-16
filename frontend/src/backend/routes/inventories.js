@@ -139,6 +139,26 @@ async function detail(id) {
     if (ctr.RangeTo && first > ctr.RangeTo.charAt(0)) return false;
     return true;
   };
+  // articles comptés sur une partie de leurs lots : leurs autres lots en stock n'ont pas de comptage (un comptage
+  // sans lot, « lot déclaré », couvre déjà les autres lots et n'est pas concerné) ; sans objet en inventaire de démarrage
+  const partlyCounted = [];
+  if (c.scope !== 'FULL') {
+    const byProduct = {};
+    items.forEach((x) => { (byProduct[x.ProductID] = byProduct[x.ProductID] || []).push(x); });
+    Object.values(byProduct).forEach((its) => {
+      const counted = its.filter((x) => x.counted !== null);
+      if (!counted.length || counted.some((x) => x.ItemID.endsWith('|'))) return;
+      const rest = its.filter((x) => x.counted === null && Number(x.expected) > 0);
+      if (!rest.length) return;
+      const lot = (x) => (x.LotNo || 'sans n°') + (x.ExpiryDate ? ' · ' + String(x.ExpiryDate).slice(0, 7) : ' · sans date');
+      partlyCounted.push({
+        productId: its[0].ProductID, name: its[0].ProductName,
+        counted: counted.map((x) => lot(x) + ' : ' + x.counted).join(' ; '),
+        rest: rest.map((x) => lot(x) + ' : ' + x.expected).join(' ; '),
+        restQty: Math.round(rest.reduce((a, x) => a + Number(x.expected), 0) * 10000) / 10000
+      });
+    });
+  }
   const counters = (phones.counters || []).map((ctr) => {
     const scoped = (ctr.zones || []).length || ctr.RangeFrom || ctr.RangeTo;
     const part = scoped ? items.filter((it) => inPart(ctr, it)) : [];
@@ -155,7 +175,8 @@ async function detail(id) {
       lots: items.length, counted: done.length, toCount: items.length - done.length, threshold: th, zeroUncounted: c.scope === 'FULL',
       overThreshold: done.filter((x) => Math.abs(x.gap) > th).length, pendingDecisions: 0,
       gapValue: results ? results.totalValueDiff : Math.round(done.reduce((a, x) => a + x.gap * (price[x.ProductID] || 0), 0)),
-      rackChanges: []
+      rackChanges: [],
+      partlyCounted
     }
   };
 }
@@ -183,7 +204,8 @@ route('PUT', '/inventories/:id/entries/:entryId', async ({ params, body }) => {
 route('POST', '/inventories/:id/validate', async ({ params, body }) => {
   const d = await detail(params.id);
   if (d.summary.overThreshold && !body.confirmGaps) throw new Error(d.summary.overThreshold + ' écart(s) au-delà du seuil : confirmez-les avant la validation.');
-  await java.post('/inventories/' + params.id + '/close', {});
+  // otherLotsToZero : les articles comptés sur une partie de leurs lots sont comptés en entier (autres lots à zéro)
+  await java.post('/inventories/' + params.id + '/close', { otherLotsToZero: !!body.otherLotsToZero });
   setFinished(params.id, false);
   const r = await java.get('/inventories/' + params.id + '/results').catch(() => null);
   return { corrected: r ? r.linesWithGap : 0 };

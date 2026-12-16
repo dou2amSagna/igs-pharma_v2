@@ -42,6 +42,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Tag(name = "Finance", description = "Dépenses, banque, chèques, factures fournisseurs, bordereaux tiers payant, recette "
@@ -302,6 +303,32 @@ public class FinanceController {
     public FinanceDtos.PayerInvoiceResponse reject(@PathVariable UUID id, @PathVariable UUID lineId,
                                                    @Valid @RequestBody FinanceDtos.RejectRequest req) {
         return payerBilling.reject(id, lineId, req);
+    }
+
+    @Operation(summary = "Règlement direct des ventes choisies d'un organisme (bordereau créé et réglé, écart abandonné ou dû)")
+    @PreAuthorize("hasAnyAuthority('PERM_finance:write','PERM_credit:manage')")
+    @PostMapping("/payer-settlements")
+    @ResponseStatus(HttpStatus.CREATED)
+    public FinanceDtos.PayerInvoiceResponse settlePayer(@Valid @RequestBody FinanceDtos.SettleRequest req) {
+        return payerBilling.settle(req);
+    }
+
+    @Operation(summary = "Annuler un règlement direct : versement contre-passé, ventes de nouveau à régler")
+    @PreAuthorize("hasAnyAuthority('PERM_finance:write','PERM_credit:manage')")
+    @PostMapping("/payer-settlements/{id}/revert")
+    public ResponseEntity<Void> revertSettlement(@PathVariable UUID id, @RequestBody(required = false) Map<String, String> body) {
+        payerBilling.revertSettlement(id, body == null ? null : body.get("reason"));
+        return ResponseEntity.noContent().build();
+    }
+
+    @Operation(summary = "Ventes en tiers payant d'une période : part de l'organisme, bordereau, réglé, reste")
+    @PreAuthorize("hasAnyAuthority('PERM_finance:read','PERM_credit:manage')")
+    @GetMapping("/payer-receivables")
+    public List<FinanceDtos.PayerReceivable> payerReceivables(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) UUID payerId) {
+        return payerBilling.receivables(from, to, payerId);
     }
 
     // ------------------------------------------------------------- rapports

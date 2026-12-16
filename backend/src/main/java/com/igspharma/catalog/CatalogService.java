@@ -92,7 +92,10 @@ public class CatalogService {
 
     @Transactional(readOnly = true)
     public List<CatalogDtos.ShelfResponse> listShelves() {
-        return shelves.findAllByOrderByCode().stream().map(CatalogDtos.ShelfResponse::of).toList();
+        return shelves.findAllByOrderByCode().stream()
+                .sorted(java.util.Comparator.comparing((Shelf x) -> x.getSortOrder() == null ? Integer.MAX_VALUE : x.getSortOrder())
+                        .thenComparing(Shelf::getCode))
+                .map(CatalogDtos.ShelfResponse::of).toList();
     }
 
     @Transactional
@@ -103,8 +106,18 @@ public class CatalogService {
         });
         s.setCode(req.code().trim().toUpperCase());
         s.setName(req.name().trim());
-        s.setLocation(req.location() == null ? Location.SALES_FLOOR : req.location());
+        if (req.kind() != null) {
+            s.setKind(req.kind());
+        }
+        s.setLocation(req.location() != null ? req.location()
+                : "RESERVE".equals(s.getKind()) ? Location.STOREROOM : Location.SALES_FLOOR);
         s.setActive(req.active() == null || req.active());
+        if (req.color() != null) {
+            s.setColor(req.color().toUpperCase());
+        }
+        if (req.sortOrder() != null) {
+            s.setSortOrder(req.sortOrder());
+        }
         shelves.save(s);
         audit.record(id == null ? "SHELF_CREATED" : "SHELF_UPDATED", "Shelf", s.getId(), Map.of("code", s.getCode()));
         return CatalogDtos.ShelfResponse.of(s);

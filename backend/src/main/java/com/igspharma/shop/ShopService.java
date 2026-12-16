@@ -43,6 +43,7 @@ public class ShopService {
     private final ObjectMapper mapper;
     private final AuditService audit;
     private final TenantRepository tenants;
+    private final com.igspharma.catalog.PromotionService promotions;
 
     // ================================================================== réglages
 
@@ -330,6 +331,8 @@ public class ShopService {
         }
         List<Map<String, Object>> lines = new ArrayList<>();
         int missing = 0;
+        // promotion en cours : la caisse vend au prix promo, la remise de la boutique ne porte que sur le reste
+        Map<UUID, com.igspharma.catalog.PromotionService.PromoPrice> promos = promotions.activeAll();
         for (Object x : (List<?>) o.get("items")) {
             Map<?, ?> l = (Map<?, ?>) x;
             UUID pid;
@@ -345,6 +348,9 @@ public class ShopService {
                 continue;
             }
             long list = ((Number) p.get(0).get("sale_price_box")).longValue();
+            if (promos.containsKey(pid) && promos.get(pid).price() < list) {
+                list = promos.get(pid).price();
+            }
             long price = ((Number) l.get("price")).longValue();
             long q = ((Number) l.get("q")).longValue();
             Map<String, Object> line = new LinkedHashMap<>();
