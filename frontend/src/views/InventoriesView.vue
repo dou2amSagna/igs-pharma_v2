@@ -202,7 +202,7 @@
 
   <!-- validation -->
   <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
-    <p class="dlgText">Seuls les lots comptés sont corrigés, et seulement de leur écart : les ventes faites depuis le comptage sont conservées. Les lots déclarés qui n'existaient pas sont créés. La validation est définitive.</p>
+    <p class="dlgText">Seuls les lots comptés sont corrigés, et seulement de leur écart : les ventes faites depuis le comptage sont conservées. Un article compté sur une partie de ses lots est signalé ci-dessous. Les lots déclarés qui n'existaient pas sont créés. La validation est définitive.</p>
     <p class="dlgText">Péremptions lues sur les boîtes : un lot sans date (ou dont la date a été corrigée) prend la date comptée ; des boîtes d'une autre date vont sur le lot de leur date, créé au besoin. Tous les téléphones compteurs sont déconnectés.</p>
     <p v-if="cur.summary.zeroUncounted" class="dlgText" style="color:var(--danger)"><b>Inventaire de démarrage (ou global de l'ancienne version) : chaque lot en stock qui n'a pas été compté passe à zéro.</b></p>
     <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés ({{ cur.summary.zeroUncounted ? 'mis à zéro' : 'inchangés' }})<b>{{ cur.summary.toCount }}</b></div>
@@ -210,6 +210,15 @@
     <div v-if="cur.summary.rackChanges.length" class="card" style="margin:10px 0"><div class="cardBody">
       <b>Trouvés dans un autre rayon que celui de leur fiche</b>
       <label v-for="rc in cur.summary.rackChanges" :key="rc.productId" class="switch" style="display:flex;margin-top:6px"><input v-model="rackSel" type="checkbox" :value="rc.productId"><span class="tr"></span>{{ rc.name }} : {{ rc.from || 'sans rayon' }} → {{ rc.to }}</label>
+    </div></div>
+    <div v-if="partly.length" class="card" style="margin:10px 0"><div class="cardBody">
+      <b>{{ partly.length }} article(s) compté(s) sur une partie de leurs lots</b>
+      <p class="dlgText" style="margin:6px 0">Un lot en stock de ces articles n'a pas été compté : souvent, toutes les boîtes ont été saisies sur un seul lot (exemple : lot de reprise sans date et lot du BL daté). Recomptez-les avant de valider si vous avez un doute.</p>
+      <div class="partly">
+        <div v-for="x in partly.slice(0, partlyAll ? partly.length : 8)" :key="x.productId" class="partlyRow"><b>{{ x.name }}</b><small>Compté : {{ x.counted }}</small><small>Non compté : {{ x.rest }} boîte(s)</small></div>
+      </div>
+      <button v-if="partly.length > 8" class="btn ghost sm" @click="partlyAll = !partlyAll">{{ partlyAll ? 'Réduire la liste' : 'Voir les ' + partly.length + ' articles' }}</button>
+      <label class="switch" style="display:flex;margin-top:8px"><input v-model="otherLotsToZero" type="checkbox"><span class="tr"></span>Ces articles ont été comptés en entier : mettre leurs lots non comptés à zéro ({{ fmtNum(partlyQty) }} boîte(s))</label>
     </div></div>
     <label v-if="cur.summary.overThreshold" class="switch"><input v-model="confirmGaps" type="checkbox"><span class="tr"></span>J'ai vérifié les produits dont l'écart dépasse le seuil</label>
     <template #footer><button class="btn primary" @click="validate"><AppIcon name="check" :size="15" />Valider</button></template>
@@ -232,7 +241,7 @@ import { exportObjects } from '../utils/excel.js';
 
 const KIND = { stock: 'Inventaire de stock', dispensation: 'Inventaire de dispensation', opening: 'Inventaire de démarrage' };
 const KIND_INFO = {
-  stock: { icon: 'box', txt: 'Compter le stock, tout ou par rayon', more: 'Comptage lot par lot à l\'aveugle : seul l\'écart de chaque lot compté est appliqué à la validation.' },
+  stock: { icon: 'box', txt: 'Compter le stock, tout ou par rayon', more: 'Comptage lot par lot à l\'aveugle : seul l\'écart de chaque lot compté est appliqué à la validation, qui signale les articles comptés sur une partie de leurs lots.' },
   dispensation: { icon: 'kot', txt: 'Seulement les médicaments délivrés', more: 'Ne propose que les médicaments vendus sur la période (aujourd\'hui par défaut) : idéal pour contrôler chaque soir ce qui a été dispensé.' },
   opening: { icon: 'play', txt: 'Stock de départ de la pharmacie', more: 'Tout le catalogue, même les fiches jamais reçues : le stock compté devient le stock de départ. Pas de limite de téléphones ni de seuil d\'écart à confirmer.' }
 };
@@ -256,6 +265,11 @@ const openRows = ref({});
 const validateOpen = ref(false);
 const confirmGaps = ref(false);
 const rackSel = ref([]);
+// articles comptés sur une partie de leurs lots : par défaut, comptés en entier (leurs autres lots passent à zéro)
+const otherLotsToZero = ref(true);
+const partlyAll = ref(false);
+const partly = computed(() => (cur.value && cur.value.summary.partlyCounted) || []);
+const partlyQty = computed(() => partly.value.reduce((a, x) => a + (Number(x.restQty) || 0), 0));
 let timer = null;
 const canW = computed(() => session.canWrite('inventories'));
 const st = computed(() => (cur.value ? cur.value.inventory.Status : ''));
@@ -448,10 +462,10 @@ async function disconnect(c) {
 }
 async function validate() {
   const changes = cur.value.summary.rackChanges.filter((rc) => rackSel.value.includes(rc.productId));
-  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes }));
+  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes, otherLotsToZero: partly.value.length > 0 && otherLotsToZero.value }));
   if (r) { validateOpen.value = false; ui.toast(`Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate(); open(cur.value.inventory.InvID); }
 }
-watch(validateOpen, (v) => { if (v && cur.value) { rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; } });
+watch(validateOpen, (v) => { if (v && cur.value) { rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; otherLotsToZero.value = true; partlyAll.value = false; } });
 function toggle(id) { openRows.value = { ...openRows.value, [id]: !openRows.value[id] }; }
 async function setThreshold() {
   const v = await ui.prompt('Seuil d\'alerte', 'Nombre d\'unités au-delà duquel l\'écart d\'un produit doit être confirmé avant la validation', threshold.value, { type: 'number' });
@@ -470,6 +484,9 @@ onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.ro
 </script>
 
 <style scoped>
+.partly { max-height: 220px; overflow: auto; margin: 4px 0; }
+.partlyRow { display: flex; flex-direction: column; padding: 5px 0; border-bottom: 1px solid var(--line, #e5e7eb); }
+.partlyRow small { color: var(--muted, #6b7280); }
 .fLab { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
 .kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
 .kind { display: grid; gap: 4px; justify-items: start; text-align: left; border: 1.5px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 12px; padding: 10px; }

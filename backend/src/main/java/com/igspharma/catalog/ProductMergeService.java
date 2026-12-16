@@ -53,9 +53,11 @@ public class ProductMergeService {
      * Tables à une ligne par article (product_id = clé primaire) : les lignes des doublons sont cumulées sur l'article
      * conservé (réserve : boîtes additionnées, emplacement et minimum au rayon gardés s'ils existent déjà), ou une ligne
      * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte), ou une ligne par dépôt
-     * et par lot (stock des dépôts : quantités additionnées sur le lot de même numéro et même date).
+     * et par lot (stock des dépôts : quantités additionnées sur le lot de même numéro et même date), ou une ligne par
+     * promotion (articles d'une promotion : celle de l'article conservé l'emporte).
      */
-    public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes", "depot_stock");
+    public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes", "depot_stock",
+            "promotion_items");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -174,6 +176,18 @@ public class ProductMergeService {
         jdbc.update("delete from depot_stock where product_id = any(?::uuid[])", ids);
         if (depotStock > 0) {
             moved.put("depot_stock", depotStock);
+        }
+        // promotions : l'article conservé rejoint les promotions des doublons (son prix promo est gardé s'il y est déjà)
+        int promoItems = jdbc.update("""
+                insert into promotion_items (promotion_id, tenant_id, product_id, promo_price)
+                select distinct on (promotion_id) promotion_id, tenant_id, ?, promo_price
+                from promotion_items where product_id = any(?::uuid[])
+                order by promotion_id, promo_price nulls last
+                on conflict (promotion_id, product_id) do nothing
+                """, targetId, ids);
+        jdbc.update("delete from promotion_items where product_id = any(?::uuid[])", ids);
+        if (promoItems > 0) {
+            moved.put("promotion_items", promoItems);
         }
         em.clear();
 

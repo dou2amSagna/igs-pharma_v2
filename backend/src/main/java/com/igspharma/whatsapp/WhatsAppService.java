@@ -77,6 +77,9 @@ public class WhatsAppService {
         // clients enregistrés dont le WhatsApp (sinon le mobile) est renseigné
         m.put("ORDER_READY", "Commande client disponible");
         m.put("SALE_RECEIPT", "Reçu de vente au client enregistré");
+        m.put("AVOIR_READY", "Avoir client disponible (produit arrivé)");
+        m.put("CUSTOMER_REMINDER", "Relance d'un client débiteur (envoi automatique)");
+        m.put("CUSTOMER_CAMPAIGN", "Vœux et annonces aux clients (envoi automatique)");
         return m;
     }
 
@@ -89,6 +92,9 @@ public class WhatsAppService {
         m.put("HR_MESSAGE", "STAFF");
         m.put("ORDER_READY", "CUSTOMER");
         m.put("SALE_RECEIPT", "CUSTOMER");
+        m.put("AVOIR_READY", "CUSTOMER");
+        m.put("CUSTOMER_REMINDER", "CUSTOMER");
+        m.put("CUSTOMER_CAMPAIGN", "CUSTOMER");
         return m;
     }
 

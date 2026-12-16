@@ -155,6 +155,197 @@ public class PayerBillingService {
         return get(id);
     }
 
+    /**
+     * Règlement direct : les ventes choisies (non encore facturées) d'un organisme sont mises sur un bordereau réglé
+     * aussitôt. Un écart (reçu inférieur à la part attendue) reste dû, ou est abandonné (rejet « Écart de règlement »
+     * réparti sur les ventes) si writeOffGap.
+     */
+    @Transactional
+    public PayerInvoiceResponse settle(FinanceDtos.SettleRequest req) {
+        ThirdPartyPayer payer = accounts.loadPayer(req.payerId());
+        UUID[] ids = new java.util.LinkedHashSet<>(req.saleIds()).toArray(new UUID[0]);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                select s.id, s.number, s.completed_at, s.total, s.payer_amount, s.payer_id, s.status, m.name as member_name,
+                       m.member_number, l.invoice_id, i.number as invoice_number
+                from sales s
+                         left join payer_members m on m.id = s.member_id
+                         left join payer_invoice_lines l on l.sale_id = s.id
+                         left join payer_invoices i on i.id = l.invoice_id
+                where s.id = any(?)
+                order by s.completed_at
+                """, (Object) ids);
+        if (rows.size() != ids.length) {
+            throw ApiException.notFound("Vente");
+        }
+        for (Map<String, Object> r : rows) {
+            if (!payer.getId().equals(r.get("payer_id")) || !"COMPLETED".equals(r.get("status"))
+                    || ((Number) r.get("payer_amount")).longValue() <= 0) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "La vente " + r.get("number")
+                        + " n'est pas une vente validée en tiers payant " + payer.getName() + ".");
+            }
+            if (r.get("invoice_id") != null) {
+                throw new ApiException(ErrorCode.CONFLICT, "La vente " + r.get("number") + " est déjà sur le bordereau "
+                        + r.get("invoice_number") + " : enregistrez le règlement sur ce bordereau.");
+            }
+        }
+        long expected = rows.stream().mapToLong(r -> ((Number) r.get("payer_amount")).longValue()).sum();
+        if (req.amount() > expected) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Montant reçu supérieur à la part de l'organisme ("
+                    + expected + ").");
+        }
+        ZoneId zone = zone();
+        LocalDate date = req.paymentDate() == null ? LocalDate.now(zone) : req.paymentDate();
+        PayerInvoice inv = new PayerInvoice();
+        inv.setNumber(numbers.next(DocumentNumberService.DocType.FT));
+        inv.setPayerId(payer.getId());
+        inv.setPeriodFrom(((Timestamp) rows.get(0).get("completed_at")).toInstant().atZone(zone).toLocalDate());
+        inv.setPeriodTo(((Timestamp) rows.get(rows.size() - 1).get("completed_at")).toInstant().atZone(zone).toLocalDate());
+        inv.setNotes(req.notes() == null || req.notes().isBlank() ? "Règlement direct" : req.notes().trim());
+        inv.setTotal(expected);
+        inv.setStatus(PayerInvoiceStatus.SENT);
+        inv.setSentAt(Instant.now());
+        inv.setSettlement(true);
+        inv.setSettleDate(date);
+        inv.setSettleMethod(req.method());
+        inv.setSettleReference(req.reference());
+        inv.setSettleExpected(expected);
+        inv.setSettleAmount(req.amount());
+        inv.setSettledBy(TenantContext.actorName());
+        inv.setSettledAt(Instant.now());
+        invoices.save(inv);
+        List<PayerInvoiceLine> saved = new java.util.ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            PayerInvoiceLine l = new PayerInvoiceLine();
+            l.setId(UUID.randomUUID());
+            l.setInvoiceId(inv.getId());
+            l.setSaleId((UUID) r.get("id"));
+            l.setSaleNumber((String) r.get("number"));
+            l.setSaleDate(((Timestamp) r.get("completed_at")).toInstant());
+            l.setSaleTotal(((Number) r.get("total")).longValue());
+            l.setAmount(((Number) r.get("payer_amount")).longValue());
+            l.setMemberName((String) r.get("member_name"));
+            l.setMemberNumber((String) r.get("member_number"));
+            saved.add(lines.save(l));
+        }
+        if (req.amount() > 0) {
+            accounts.movement(AccountType.PAYER, payer.getId(), AccountMovementType.PAYMENT, req.amount(), req.method(),
+                    req.reference(), null, null, "Règlement " + inv.getNumber() + " (" + rows.size() + " vente(s))");
+            if (req.bankAccountId() != null) {
+                BankAccount a = treasury.account(req.bankAccountId());
+                treasury.bankTx(a, date, BankTxType.PAYER_PAYMENT, req.amount(), "Règlement " + payer.getName() + " - "
+                        + inv.getNumber(), req.reference(), null, "PAYER_INVOICE", inv.getId());
+            }
+            inv.setPaidAmount(req.amount());
+        }
+        long gap = expected - req.amount();
+        if (gap > 0 && Boolean.TRUE.equals(req.writeOffGap())) {
+            // écart abandonné : réparti sur les ventes, de la plus ancienne à la plus récente
+            long left = gap;
+            for (PayerInvoiceLine l : saved) {
+                long take = Math.min(left, l.getAmount());
+                if (take <= 0) {
+                    break;
+                }
+                l.setRejectedAmount(take);
+                l.setRejectReason("Écart de règlement");
+                lines.save(l);
+                left -= take;
+            }
+            accounts.movement(AccountType.PAYER, payer.getId(), AccountMovementType.CREDIT, gap, "REJECT", inv.getNumber(),
+                    null, null, "Écart de règlement " + inv.getNumber());
+            inv.setRejectedAmount(gap);
+        }
+        updateStatus(inv);
+        audit.record("PAYER_SETTLEMENT", "PayerInvoice", inv.getId(), Map.of("number", inv.getNumber(),
+                "payer", payer.getName(), "expected", expected, "amount", req.amount(), "sales", rows.size(),
+                "writeOff", Boolean.TRUE.equals(req.writeOffGap()) ? gap : 0));
+        return get(inv.getId());
+    }
+
+    /**
+     * Annulation d'un règlement direct : versement et écart contre-passés sur le compte de l'organisme (et sur le
+     * compte bancaire), ventes de nouveau à régler.
+     */
+    @Transactional
+    public void revertSettlement(UUID id, String reason) {
+        PayerInvoice inv = load(id);
+        if (!inv.isSettlement() || inv.getStatus() == PayerInvoiceStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.CONFLICT, "Seul un règlement direct en cours peut être annulé.");
+        }
+        String why = reason == null || reason.isBlank() ? "" : " : " + reason.trim();
+        if (inv.getPaidAmount() > 0) {
+            accounts.movement(AccountType.PAYER, inv.getPayerId(), AccountMovementType.ADJUSTMENT, inv.getPaidAmount(),
+                    inv.getSettleMethod(), inv.getSettleReference(), null, null, "Annulation règlement " + inv.getNumber() + why);
+        }
+        if (inv.getRejectedAmount() > 0) {
+            accounts.movement(AccountType.PAYER, inv.getPayerId(), AccountMovementType.ADJUSTMENT, inv.getRejectedAmount(),
+                    "REJECT", inv.getNumber(), null, null, "Annulation écart " + inv.getNumber() + why);
+        }
+        jdbc.query("""
+                select bank_account_id, amount from bank_transactions where ref_type = 'PAYER_INVOICE' and ref_id = ?
+                """, rs -> {
+            BankAccount a = treasury.account(rs.getObject(1, UUID.class));
+            treasury.bankTx(a, LocalDate.now(zone()), BankTxType.PAYER_PAYMENT, -rs.getLong(2),
+                    "Annulation règlement " + inv.getNumber(), inv.getSettleReference(), null, null, null);
+        }, inv.getId());
+        lines.deleteByInvoiceId(id);
+        inv.setStatus(PayerInvoiceStatus.CANCELLED);
+        inv.setNotes((inv.getNotes() == null ? "" : inv.getNotes() + " · ") + "Annulé" + why);
+        invoices.save(inv);
+        audit.record("PAYER_SETTLEMENT_REVERTED", "PayerInvoice", inv.getId(), Map.of("number", inv.getNumber(),
+                "amount", inv.getPaidAmount()));
+    }
+
+    /** Ventes en tiers payant d'une période (date de la vente), avec leur facturation et leur règlement. */
+    @Transactional(readOnly = true)
+    public List<FinanceDtos.PayerReceivable> receivables(LocalDate from, LocalDate to, UUID payerId) {
+        ZoneId zone = zone();
+        Instant f = from.atStartOfDay(zone).toInstant();
+        Instant t = to.plusDays(1).atStartOfDay(zone).toInstant();
+        return jdbc.query("""
+                select s.id, s.number, s.completed_at, s.payer_id, p.name, m.name, m.member_number, s.customer_id,
+                       coalesce(c.name, s.customer_name), s.total, s.payer_amount, s.patient_amount,
+                       i.id, i.number, i.status, coalesce(i.settlement, false), i.total, i.paid_amount,
+                       coalesce(l.amount, 0), coalesce(l.rejected_amount, 0)
+                from sales s
+                         join third_party_payers p on p.id = s.payer_id
+                         left join payer_members m on m.id = s.member_id
+                         left join customers c on c.id = s.customer_id
+                         left join payer_invoice_lines l on l.sale_id = s.id
+                         left join payer_invoices i on i.id = l.invoice_id
+                where s.status = 'COMPLETED' and s.payer_amount > 0 and s.completed_at >= ? and s.completed_at < ?
+                  and (?::uuid is null or s.payer_id = ?::uuid)
+                order by s.completed_at desc
+                """, (rs, i) -> {
+            long payerAmount = rs.getLong(11);
+            UUID invoiceId = rs.getObject(13, UUID.class);
+            String status = rs.getString(15);
+            long invTotal = rs.getLong(17);
+            long invPaid = rs.getLong(18);
+            long lineAmount = rs.getLong(19);
+            long rejected = rs.getLong(20);
+            long net = Math.max(0, lineAmount - rejected);
+            long paid;
+            if (invoiceId == null) {
+                paid = 0;
+            } else if ("PAID".equals(status)) {
+                paid = net;
+            } else {
+                // versement partiel du bordereau : réparti au prorata des lignes
+                long netTotal = Math.max(1, invTotal);
+                paid = Math.min(net, Math.round((double) invPaid * lineAmount / netTotal));
+            }
+            String state = invoiceId == null ? "UNBILLED"
+                    : rejected >= lineAmount && lineAmount > 0 ? "REJECTED"
+                    : "PAID".equals(status) ? "PAID" : "BILLED";
+            return new FinanceDtos.PayerReceivable(rs.getObject(1, UUID.class), rs.getString(2),
+                    rs.getTimestamp(3).toInstant(), rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6),
+                    rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9), rs.getLong(10), payerAmount,
+                    rs.getLong(12), invoiceId, rs.getString(14), status == null ? null : PayerInvoiceStatus.valueOf(status),
+                    rs.getBoolean(16), paid, rejected, Math.max(0, payerAmount - rejected - paid), state);
+        }, Timestamp.from(f), Timestamp.from(t), payerId, payerId);
+    }
+
     /** Rejet (total ou partiel) d'une ligne par le tiers payant. */
     @Transactional
     public PayerInvoiceResponse reject(UUID id, UUID lineId, FinanceDtos.RejectRequest req) {
@@ -227,6 +418,8 @@ public class PayerBillingService {
                 i.getTotal() - i.getRejectedAmount() - i.getPaidAmount(), i.getStatus(), i.getSentAt(), i.getNotes(),
                 i.getCreatedAt(), ls.stream().map(l -> new PayerInvoiceLineResponse(l.getId(), l.getSaleId(),
                 l.getSaleNumber(), l.getSaleDate(), l.getMemberName(), l.getMemberNumber(), l.getSaleTotal(), l.getAmount(),
-                l.getRejectedAmount(), l.getRejectReason())).toList());
+                l.getRejectedAmount(), l.getRejectReason())).toList(), i.isSettlement(), i.getSettleDate(),
+                i.getSettleMethod(), i.getSettleReference(), i.getSettleExpected(), i.getSettleAmount(), i.getSettledBy(),
+                i.getSettledAt());
     }
 }

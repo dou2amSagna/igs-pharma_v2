@@ -73,11 +73,13 @@ public class InventoryController {
         return service.listCounts(id, PageRequest.of(page, Math.min(size, 200)));
     }
 
-    @Operation(summary = "Clôturer : calcul des écarts, ajustement du stock, résultats figés")
+    @Operation(summary = "Clôturer : calcul des écarts, ajustement du stock, résultats figés. Option otherLotsToZero : "
+            + "un article compté sur une partie de ses lots est compté en entier (ses lots non comptés passent à zéro)")
     @PreAuthorize("hasAuthority('PERM_inventory:validate')")
     @PostMapping("/{id}/close")
-    public InventoryService.ResultsResponse close(@PathVariable UUID id) {
-        return service.close(id);
+    public InventoryService.ResultsResponse close(@PathVariable UUID id,
+                                                  @RequestBody(required = false) InventoryService.CloseRequest req) {
+        return service.close(id, req != null && Boolean.TRUE.equals(req.otherLotsToZero()));
     }
 
     @Operation(summary = "Annuler : stock inchangé, QR code désactivé et téléphones déconnectés")

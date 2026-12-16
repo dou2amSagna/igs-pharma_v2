@@ -53,7 +53,7 @@
             <div class="prodImg"><ProductImage :url="p.ImageURL" :category="p.Category" /></div>
             <div class="prodName">{{ p.ProductName }}</div>
             <div v-if="toFix(p)" class="prodPrice" style="color:var(--danger)">Prix à fixer</div>
-            <div v-else class="prodPrice">{{ m(p.SellingPrice) }}</div>
+            <div v-else class="prodPrice">{{ m(p.SellingPrice) }}<span v-if="p.Promo" class="poLine" :title="p.Promo.name + (p.Promo.endsOn ? ' · jusqu\'au ' + p.Promo.endsOn : '')"><s class="poOld">{{ m(p.Promo.base) }}</s><span class="promoTag">-{{ p.Promo.pct }} %</span></span></div>
             <!-- FEFO : lot qui sort en premier et quantité qui y reste (moins le panier) -->
             <div v-if="F[p.ProductID]" class="prodLot" :class="F[p.ProductID].cls" :title="F[p.ProductID].title">
               <template v-if="F[p.ProductID].exp">Exp. {{ F[p.ProductID].exp }} · </template>reste <b>{{ F[p.ProductID].restTxt }}</b><template v-if="F[p.ProductID].more"> (+{{ F[p.ProductID].more }})</template>
@@ -113,7 +113,7 @@
       </div>
       <div v-if="pos.sourceOrderId" class="hint" style="padding:6px 16px 0">Commande reprise : <b>{{ pos.sourceOrderId }}</b></div>
       <div v-if="pos.quoteId" class="hint" style="padding:6px 16px 0">Proforma : <b>{{ pos.quoteId }}</b> (transformée en vente à l'encaissement)</div>
-      <div v-if="pos.custOrderId" class="hint" style="padding:6px 16px 0">Commande client : <b>{{ pos.custOrderId }}</b> (l'acompte est déduit à l'encaissement)</div>
+      <div v-if="pos.custOrderId" class="hint" style="padding:6px 16px 0">{{ /^BAV/.test(pos.custOrderId) ? 'Avoir client' : 'Commande client' }} : <b>{{ pos.custOrderId }}</b> (ce qui est déjà payé se déduit avec « Avoir client »)</div>
       <div v-if="pos.shopOrderNo" class="hint" style="padding:6px 16px 0">Boutique en ligne : <b>{{ pos.shopOrderNo }}</b> (prix de la boutique, livraison comprise)</div>
       <div v-if="pos.listedLines.length && !pos.prescriberId && !String(pos.prescriberName || '').trim()" class="rxWarn" role="status">
         <AppIcon name="alert" :size="15" /><span><b>Produit sur liste sans prescripteur</b> : la vente reste possible, le titulaire sera prévenu. Renseignez le prescripteur à l'encaissement si vous l'avez.</span>
@@ -127,6 +127,10 @@
             <span class="pRow">
               <button v-if="pos.canEditPrice" type="button" class="pBtn" :class="{ on: c.priceEdited }" :aria-label="'Modifier le prix de ' + c.name + ', actuellement ' + m(c.price) + (c.unitName ? ' le ' + c.unitName : ' la boîte')" title="Modifier le prix" @click.stop="editLine(c)"><AppIcon name="edit" :size="11" />{{ m(c.price) }}<span v-if="c.unitName" class="pU">/{{ c.unitName }}</span></button>
               <span v-else class="pBtn off" title="Modification du prix réservée au droit « Modifier les prix »"><AppIcon name="lock" :size="10" />{{ m(c.price) }}</span>
+              <template v-if="!c.priceEdited && c.promo">
+                <s class="pOld" :title="'Prix normal : ' + m(c.promo.base)"><span class="srOnly">prix normal </span>{{ m(c.promo.base) }}</s>
+                <span class="pTag promo" :title="c.promo.name">Promo -{{ c.promo.pct }} %</span>
+              </template>
               <template v-if="c.priceEdited">
                 <s class="pOld" :title="'Prix catalogue : ' + m(c.listPrice)"><span class="srOnly">prix catalogue </span>{{ m(c.listPrice) }}</s>
                 <span class="pTag">Prix modifié</span>
@@ -757,6 +761,7 @@ const onBlur = () => { mod = null; };
 .pU { font-weight: 500; color: var(--muted); }
 .pOld { font-size: 10.5px; color: var(--muted); }
 .pTag { padding: 1px 6px; border-radius: 999px; background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-ink); font-size: 9.5px; font-weight: 800; letter-spacing: .2px; text-transform: uppercase; }
+.pTag.promo { background: #fee2e2; color: #b91c1c; border-color: #b91c1c; }
 .pUndo { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; padding: 0 6px; border: none; border-radius: 6px; background: none; color: var(--brand); font: inherit; font-size: 10.5px; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .pUndo:hover, .pUndo:focus-visible { background: var(--softer); }
 .cartRow .lp { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; border: none; background: none; padding: 4px 2px; border-radius: 7px; font: inherit; font-weight: 700; font-size: 13px; color: inherit; }

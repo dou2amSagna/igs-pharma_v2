@@ -105,7 +105,10 @@ const ALERT_HELP = {
   MONTHLY_STATEMENT: 'Le 1er du mois : CA, marge, dispensations et trésorerie du mois écoulé (PDF dans Finances › Résumé financier).',
   HR_MESSAGE: 'Congés et avances accordés ou refusés, planning publié, épargne… au salarié qui a accepté WhatsApp sur sa fiche RH.',
   ORDER_READY: 'Quand tous les produits d\'une commande client sont en stock, ou au clic sur « Prévenu ».',
-  SALE_RECEIPT: 'Après chaque vente à un client enregistré : n° du reçu, date, nombre d\'articles et montants (sans le nom des médicaments).'
+  SALE_RECEIPT: 'Après chaque vente à un client enregistré : n° du reçu, date, nombre d\'articles et montants (sans le nom des médicaments).',
+  AVOIR_READY: 'Avoir client : dès que tous les produits payés d\'avance sont en stock, le client est prévenu (retrait ou livraison). Coupé : la pharmacie le prévient elle-même depuis Avoirs clients.',
+  CUSTOMER_REMINDER: 'Relances des clients débiteurs lancées en mode automatique depuis Relances et vœux (sinon envoi guidé, un par un).',
+  CUSTOMER_CAMPAIGN: 'Vœux et annonces lancés en mode automatique depuis Relances et vœux. Les clients qui ont répondu STOP ne reçoivent rien.'
 };
 const GROUPS = [
   { k: 'OWNER', title: 'Au titulaire', help: 'Le titulaire reçoit une notification dans l\'application et un message WhatsApp quand un membre de l\'équipe fait une de ces opérations. Rien n\'est envoyé quand c\'est le titulaire lui-même qui agit.' },

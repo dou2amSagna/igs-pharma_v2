@@ -43,6 +43,7 @@ public class CatalogController {
     private final ProductMergeService merges;
     private final CatalogCleanupService cleanup;
     private final ProductSupplierCodeService supplierCodes;
+    private final ShelfBoardService shelfBoard;
 
     // -------------------------------------------------------------- articles
 
@@ -225,6 +226,27 @@ public class CatalogController {
     @PutMapping("/shelves/{id}")
     public CatalogDtos.ShelfResponse updateShelf(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.ShelfRequest req) {
         return catalog.saveShelf(id, req);
+    }
+
+    @Operation(summary = "Supprimer un rayon : ses produits repassent sans rayon (désactivé s'il est cité dans un inventaire)")
+    @PreAuthorize("hasAuthority('PERM_catalog:write')")
+    @org.springframework.web.bind.annotation.DeleteMapping("/shelves/{id}")
+    public ShelfBoardService.DeleteResult deleteShelf(@PathVariable UUID id) {
+        return shelfBoard.delete(id);
+    }
+
+    @Operation(summary = "Classement par rayon : produits actifs, leur rayon, leur catégorie et leur stock")
+    @PreAuthorize("hasAuthority('PERM_catalog:read')")
+    @GetMapping("/shelves/board")
+    public List<ShelfBoardService.BoardProduct> shelfBoard() {
+        return shelfBoard.products();
+    }
+
+    @Operation(summary = "Ranger des produits dans un rayon (shelfId vide : sans rayon)")
+    @PreAuthorize("hasAuthority('PERM_catalog:write')")
+    @PostMapping("/shelves/assign")
+    public ShelfBoardService.AssignResult assignShelf(@Valid @RequestBody ShelfBoardService.AssignRequest req) {
+        return shelfBoard.assign(req);
     }
 
     // --------------------------------------------------- listes de référence

@@ -39,12 +39,20 @@ public final class CatalogDtos {
     }
 
     public record ShelfRequest(@NotBlank @Size(max = 30) String code, @NotBlank @Size(max = 100) String name,
-                               Location location, Boolean active) {
+                               Location location, Boolean active,
+                               @jakarta.validation.constraints.Pattern(regexp = "RAYON|VITRINE|COMPTOIR|FRIGO|RESERVE|COFFRE") String kind,
+                               @jakarta.validation.constraints.Pattern(regexp = "#[0-9A-Fa-f]{6}") String color,
+                               Integer sortOrder) {
+        public ShelfRequest(String code, String name, Location location, Boolean active) {
+            this(code, name, location, active, null, null, null);
+        }
     }
 
-    public record ShelfResponse(UUID id, String code, String name, Location location, boolean active) {
+    public record ShelfResponse(UUID id, String code, String name, Location location, boolean active, String kind,
+                                String color, Integer sortOrder) {
         public static ShelfResponse of(Shelf s) {
-            return new ShelfResponse(s.getId(), s.getCode(), s.getName(), s.getLocation(), s.isActive());
+            return new ShelfResponse(s.getId(), s.getCode(), s.getName(), s.getLocation(), s.isActive(), s.getKind(),
+                    s.getColor(), s.getSortOrder());
         }
     }
 

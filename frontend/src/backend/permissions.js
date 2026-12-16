@@ -12,6 +12,13 @@ const READ = {
   bills: ['pos:sell', 'finance:read'],
   quotes: ['pos:sell'],
   custorders: ['pos:sell'],
+  // avoirs clients (produit payé d'avance) : toute caisse ; promotions : lecture caisse et catalogue, création catalogue
+  avoirs: ['pos:sell'],
+  promos: ['catalog:read', 'pos:sell'],
+  // relances des débiteurs, vœux et annonces WhatsApp ; fiche client et IPM (relevés, versements, reçus)
+  relances: ['credit:manage'],
+  clientfile: ['credit:manage'],
+  rayons: ['catalog:read'],
   // boutique en ligne : commandes des clients (caisse) ; réglages et produits en ligne (shop:manage)
   shop: ['shop:orders', 'shop:manage'],
   rxregister: ['rx:validate', 'report:regulatory'],
@@ -59,7 +66,8 @@ const READ = {
 
 const WRITE = {
   pos: ['pos:sell'], orders: ['pos:sell'], tables: ['pos:sell'], kot: ['pos:sell'], bills: ['pos:void'],
-  quotes: ['pos:sell'], custorders: ['pos:sell'], shop: ['shop:manage'], rxregister: ['rx:validate'],
+  quotes: ['pos:sell'], custorders: ['pos:sell'], avoirs: ['pos:sell'], promos: ['catalog:write'],
+  relances: ['credit:manage'], clientfile: ['credit:manage'], rayons: ['catalog:write'], shop: ['shop:manage'], rxregister: ['rx:validate'],
   products: ['catalog:write'], inventory: ['stock:adjust'], inventories: ['inventory:count'],
   purchases: ['purchase:manage'], suppliers: ['purchase:manage'], customers: ['pos:sell', 'credit:manage'],
   credits: ['credit:manage'], insurance: ['credit:manage'], finance: ['finance:write'], expenses: ['finance:write'], accounting: ['finance:write'], finaudit: ['finance:write'],
