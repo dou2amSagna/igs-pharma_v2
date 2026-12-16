@@ -209,6 +209,7 @@ public class LeaveService {
             delivery = notifyDecision(e, l, true, null);
         } else if (self) {
             notifyManagers(e, l);
+            acknowledge(e, l);
         }
         return new LeaveResult(view(l, e), false, bal, BigDecimal.valueOf(days), removed, delivery);
     }
@@ -249,7 +250,24 @@ public class LeaveService {
         l.setDecisionNote(blank(reason));
         leaves.save(l);
         audit.record("LEAVE_CANCELLED", "Leave", l.getId(), Map.of("number", l.getNumber(), "reason", String.valueOf(reason)));
-        return view(l, employees.load(l.getEmployeeId()));
+        Employee e = employees.load(l.getEmployeeId());
+        String period = "du " + FR.format(l.getDateFrom()) + " au " + FR.format(l.getDateTo());
+        String intro = "Votre " + l.getType().toLowerCase(Locale.FRENCH) + " " + period + " a été annulé.";
+        notifier.notify(e, new HrNotifier.Message("LEAVE_CANCELLED", "Absence annulée : " + l.getType().toLowerCase(Locale.FRENCH),
+                intro, List.of(), List.of(List.of("Type", l.getType()), List.of("Période", period)), blank(reason),
+                intro + (blank(reason) == null ? "" : "\nMotif : " + reason.trim()), "/me", "Voir mes congés"));
+        return view(l, e);
+    }
+
+    /** Accusé de réception d'une demande faite par le salarié lui-même (e-mail seul). */
+    private void acknowledge(Employee e, Leave l) {
+        String period = "du " + FR.format(l.getDateFrom()) + " au " + FR.format(l.getDateTo());
+        String intro = "Votre demande de " + l.getType().toLowerCase(Locale.FRENCH) + " " + period
+                + " a bien été transmise. Vous serez prévenu(e) dès qu'elle sera traitée.";
+        notifier.emailOnly(e, new HrNotifier.Message("LEAVE_REQUEST_RECEIVED", "Demande de congé reçue", intro, List.of(),
+                List.of(List.of("Type", l.getType()), List.of("Période", period),
+                        List.of("Jours ouvrables", l.getDays().stripTrailingZeros().toPlainString()), List.of("N°", l.getNumber())),
+                null, intro, "/me", "Suivre ma demande"));
     }
 
     /** Lien WhatsApp (sans renvoyer de mail) pour prévenir le salarié de la décision. */
@@ -300,8 +318,9 @@ public class LeaveService {
     }
 
     private void notifyManagers(Employee e, Leave l) {
-        String text = e.fullName() + " demande un " + l.getType().toLowerCase(Locale.FRENCH) + " du " + l.getDateFrom()
-                + " au " + l.getDateTo() + " (" + l.getDays().stripTrailingZeros().toPlainString() + " j).";
+        String text = e.fullName() + " demande un " + l.getType().toLowerCase(Locale.FRENCH) + " du " + FR.format(l.getDateFrom())
+                + " au " + FR.format(l.getDateTo()) + " (" + l.getDays().stripTrailingZeros().toPlainString() + " j ouvrable(s))."
+                + (l.getReason() == null ? "" : "\nMotif : " + l.getReason());
         notifier.notifyManagers("LEAVE_REQUESTED", "Demande de congé", text, "/hr?tab=leave");
     }
 

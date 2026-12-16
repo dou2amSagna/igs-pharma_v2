@@ -59,30 +59,69 @@ public class MailDispatcher {
         return props.mail().brevoApi();
     }
 
+    /** Pièce jointe d'un e-mail (PDF en pratique). */
+    public record Attachment(String name, String contentType, byte[] data) {
+    }
+
+    /**
+     * Options d'un envoi : nom affiché de l'expéditeur (l'adresse reste MAIL_FROM, seule validée chez Brevo), adresse de
+     * réponse (la pharmacie) et pièces jointes. Les valeurs nulles reprennent la configuration générale.
+     */
+    public record Options(String fromName, String replyTo, List<Attachment> attachments) {
+        public static final Options NONE = new Options(null, null, List.of());
+
+        public List<Attachment> files() {
+            return attachments == null ? List.of() : attachments;
+        }
+    }
+
     public void send(String to, String subject, String html) throws Exception {
+        send(to, subject, html, Options.NONE);
+    }
+
+    public void send(String to, String subject, String html, Options o) throws Exception {
+        Options opt = o == null ? Options.NONE : o;
         if (props.mail().brevoApi()) {
-            sendBrevo(to, subject, html);
+            sendBrevo(to, subject, html, opt);
             return;
         }
         var mime = mailSender.createMimeMessage();
-        var helper = new MimeMessageHelper(mime, "UTF-8");
-        helper.setFrom(props.mail().from());
+        var helper = new MimeMessageHelper(mime, !opt.files().isEmpty(), "UTF-8");
+        helper.setFrom(sender(opt));
         helper.setTo(to);
-        String replyTo = props.mail().replyTo();
-        if (replyTo != null && !replyTo.isBlank()) {
-            helper.setReplyTo(replyTo.trim());
+        String replyTo = replyTo(opt);
+        if (replyTo != null) {
+            helper.setReplyTo(replyTo);
         }
         helper.setSubject(subject);
         helper.setText(html, true);
+        for (Attachment a : opt.files()) {
+            helper.addAttachment(a.name(), new org.springframework.core.io.ByteArrayResource(a.data()),
+                    a.contentType() == null ? "application/pdf" : a.contentType());
+        }
         mailSender.send(mime);
     }
 
-    private void sendBrevo(String to, String subject, String html) throws Exception {
+    /** Adresse MAIL_FROM, avec le nom affiché propre au message s'il y en a un. */
+    private InternetAddress sender(Options o) throws Exception {
+        InternetAddress from = new InternetAddress(props.mail().from(), true);
+        if (o.fromName() != null && !o.fromName().isBlank()) {
+            return new InternetAddress(from.getAddress(), o.fromName().trim(), StandardCharsets.UTF_8.name());
+        }
+        return from;
+    }
+
+    private String replyTo(Options o) {
+        String r = o.replyTo() != null && !o.replyTo().isBlank() ? o.replyTo() : props.mail().replyTo();
+        return r == null || r.isBlank() ? null : r.trim();
+    }
+
+    private void sendBrevo(String to, String subject, String html, Options opt) throws Exception {
         String key = props.mail().brevoApiKey();
         if (key == null || key.isBlank()) {
             throw new IllegalStateException("Clé BREVO_API_KEY absente : renseignez-la ou repassez MAIL_TRANSPORT=smtp");
         }
-        InternetAddress from = new InternetAddress(props.mail().from(), true);
+        InternetAddress from = sender(opt);
         Map<String, Object> sender = new LinkedHashMap<>();
         sender.put("email", from.getAddress());
         if (from.getPersonal() != null) {
@@ -93,12 +132,16 @@ public class MailDispatcher {
         body.put("to", List.of(Map.of("email", to)));
         body.put("subject", subject);
         body.put("htmlContent", html);
-        String replyTo = props.mail().replyTo();
-        if (replyTo != null && !replyTo.isBlank()) {
-            body.put("replyTo", Map.of("email", replyTo.trim()));
+        String replyTo = replyTo(opt);
+        if (replyTo != null) {
+            body.put("replyTo", Map.of("email", replyTo));
+        }
+        if (!opt.files().isEmpty()) {
+            body.put("attachment", opt.files().stream().map(a -> Map.of("name", a.name(),
+                    "content", java.util.Base64.getEncoder().encodeToString(a.data()))).toList());
         }
         HttpRequest req = HttpRequest.newBuilder(URI.create(BREVO_URL))
-                .timeout(Duration.ofSeconds(25))
+                .timeout(Duration.ofSeconds(opt.files().isEmpty() ? 25 : 90))
                 .header("api-key", key.trim())
                 .header("accept", "application/json")
                 .header("content-type", "application/json")

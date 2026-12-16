@@ -115,6 +115,10 @@ public final class SaleDtos {
                                @Schema(description = "Corrections faites après la clôture de la caisse") List<java.util.Map<String, Object>> corrections) {
     }
 
+    /** Nom et téléphone du client inscrits sur la facture d'une vente sans client enregistré. */
+    public record InvoiceContactRequest(@Size(max = 160) String name, @Size(max = 40) String phone) {
+    }
+
     public record VoidRequest(@NotBlank @Size(max = 300) String reason, String approvalToken) {
     }
 

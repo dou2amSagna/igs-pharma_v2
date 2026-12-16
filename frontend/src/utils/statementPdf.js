@@ -1,6 +1,7 @@
 // « RÉSUMÉ FINANCIER » du mois ou de l'année, en PDF A4 (2 pages) : CA global, marges, modes de règlement,
 // règlements différés, décaissements, encaissements, réceptions, trésorerie, puis les courbes du CA.
 import { money } from './format.js';
+import { signPdf } from './brand.js';
 
 const t = (v) => String(v ?? '').replace(/[  ]/g, ' ').replace(/[^\x20-\xff€\n]/g, '');
 const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
@@ -136,6 +137,7 @@ export async function makeStatementPdf(st, s, by) {
   chart(doc, L, y + 2, W, 95, series.map((x) => ({ ...x, v: cum(x.v) })), lbl, m);
   doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(120).text(t('Édité le ' + new Date().toLocaleString('fr-FR')), L + 2, 290);
 
+  signPdf(doc);
   const blob = doc.output('blob');
   const name = 'Resume_financier_' + st.label + '.pdf';
   return { blob, name };

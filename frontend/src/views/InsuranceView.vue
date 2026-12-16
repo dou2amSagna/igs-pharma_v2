@@ -43,6 +43,7 @@
       <template #actions="{ row }">
         <button class="rowBtn" title="Voir / régler" @click="openClaim(row.ClaimID)"><AppIcon name="eye" :size="14" /></button>
         <button class="rowBtn" title="Imprimer le bordereau" @click="printIt(row.ClaimID)"><AppIcon name="print" :size="14" /></button>
+        <button v-if="canW && row.Status !== 'Annulé'" class="rowBtn" title="Transmettre par mail" @click="mailClaim(row)"><AppIcon name="mail" :size="14" /></button>
       </template>
     </DataTable>
   </template>
@@ -54,7 +55,9 @@
       <template #cell-DefaultCoverage="{ value }">{{ value }} %</template>
       <template #cell-RequireRef="{ value }">{{ value === 'YES' ? 'Oui' : 'Non' }}</template>
       <template #cell-Status="{ value }"><StatusPill :status="value" /></template>
+      <template #cell-Email="{ value }"><a v-if="value" :href="'mailto:' + value">{{ value }}</a><span v-else class="sub">à renseigner</span></template>
       <template #actions="{ row }">
+        <button v-if="canW" class="rowBtn" title="Transmettre par mail (bordereau, récap mensuel ou annuel)" @click="mailPayer(row)"><AppIcon name="mail" :size="14" /></button>
         <button v-if="canW" class="rowBtn" title="Modifier" @click="edit = { ...row }"><AppIcon name="edit" :size="14" /></button>
         <button v-if="session.isAdmin" class="rowBtn del" title="Supprimer" @click="removeIns(row)"><AppIcon name="trash" :size="14" /></button>
       </template>
@@ -69,7 +72,7 @@
       <div class="field"><label>N° de bon obligatoire à la caisse</label><select v-model="edit.RequireRef"><option value="YES">Oui</option><option value="NO">Non</option></select></div>
       <div class="field"><label>Contact</label><input v-model="edit.ContactPerson" type="text"></div>
       <div class="field"><label>Téléphone</label><input v-model="edit.Phone" type="text"></div>
-      <div class="field"><label>E-mail</label><input v-model="edit.Email" type="email"></div>
+      <div class="field"><label>E-mail (bordereaux et récapitulatifs)</label><input v-model.trim="edit.Email" type="email" placeholder="facturation@ipm.sn"></div>
       <div class="field"><label>Délai de règlement</label><input v-model="edit.PaymentTerms" type="text" placeholder="60 jours"></div>
       <div class="field full"><label>Adresse</label><input v-model="edit.Address" type="text"></div>
       <div class="field"><label>Statut</label><select v-model="edit.Status"><option value="Active">Actif</option><option value="Inactive">Inactif</option></select></div>
@@ -106,9 +109,12 @@
     </table></div>
     <template #footer>
       <button class="btn secondary" @click="printClaim(cl, session.settings)"><AppIcon name="print" :size="15" />Imprimer</button>
+      <button v-if="canW && cl.claim.Status !== 'Annulé'" class="btn secondary" @click="mailClaim(cl.claim)"><AppIcon name="mail" :size="15" />Transmettre par mail</button>
       <button v-if="canW && cl.claim.Status !== 'Paid' && cl.claim.Status !== 'Cancelled'" class="btn primary" @click="pay"><AppIcon name="wallet" :size="15" />Enregistrer un règlement</button>
     </template>
   </AppModal>
+
+  <PayerMailModal v-if="mail" :insurer="mail.insurer" :claim="mail.claim" :claims="claims || []" :can-save="canW" @saved="loadIns" @sent="onMailSent" @close="mail = null" />
 </template>
 
 <script setup>
@@ -118,6 +124,7 @@ import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
+import PayerMailModal from '../components/PayerMailModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -143,6 +150,7 @@ const claims = ref(null);
 const edit = ref(null);
 const nc = ref(null);
 const cl = ref(null);
+const mail = ref(null);
 const f = reactive({ insurerId: '', status: 'open', fromDate: '', toDate: '' });
 const sum = (k) => summary.value.reduce((a, x) => a + num(x[k]), 0);
 
@@ -160,7 +168,7 @@ const claimCols = [
 ];
 const insCols = [
   { key: 'InsurerID', label: 'ID' }, { key: 'Name', label: 'Assureur' }, { key: 'Type', label: 'Type' }, { key: 'DefaultCoverage', label: 'Taux', num: true },
-  { key: 'RequireRef', label: 'Bon obligatoire' }, { key: 'Phone', label: 'Téléphone' }, { key: 'PaymentTerms', label: 'Délai' }, { key: 'Status', label: 'Statut' }
+  { key: 'RequireRef', label: 'Bon obligatoire' }, { key: 'Phone', label: 'Téléphone' }, { key: 'Email', label: 'E-mail' }, { key: 'PaymentTerms', label: 'Délai' }, { key: 'Status', label: 'Statut' }
 ];
 
 async function loadIns() { const r = await ui.run('Chargement...', () => api.get('/modules/insurers')); if (r) insurers.value = r.rows; }
@@ -218,6 +226,14 @@ async function removeBill(b) {
   const ok = await ui.run('Mise à jour...', async () => { await api.del('/insurance/claims/' + encodeURIComponent(cl.value.claim.ClaimID) + '/bills/' + encodeURIComponent(b.BillID)); return true; });
   if (ok) { openClaim(cl.value.claim.ClaimID); loadClaims(); }
 }
+
+// Transmettre par mail : bordereau, récapitulatif mensuel ou annuel (PDF joints), à l'adresse de la fiche de l'organisme
+function mailPayer(row) { mail.value = { insurer: row, claim: null }; if (!claims.value) loadClaims(); }
+function mailClaim(c) {
+  const ins = insurers.value.find((i) => i.InsurerID === c.InsurerID) || { InsurerID: c.InsurerID, Name: c.InsurerName, Email: '' };
+  mail.value = { insurer: ins, claim: c };
+}
+function onMailSent() { if (tab.value === 'claims') loadClaims(); if (cl.value) openClaim(cl.value.claim.ClaimUUID || cl.value.claim.ClaimID); }
 
 onMounted(() => { loadIns(); loadRec(); });
 </script>

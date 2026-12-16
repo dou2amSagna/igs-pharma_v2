@@ -54,6 +54,8 @@ public class AuthService {
     private final JwtService jwtService;
     private final AuditService audit;
     private final AppProperties props;
+    private final com.igspharma.notification.NotificationService notifications;
+    private final com.igspharma.platform.tenant.TenantRepository tenants;
     private volatile String dummyHash;
 
     private String dummyHash() {
@@ -180,6 +182,39 @@ public class AuthService {
             }
         }
         audit.record("AUTH_PASSWORD_CHANGED", "User", userId, Map.of());
+        passwordChangedEmail(user);
+    }
+
+    /** Avis de sécurité : le mot de passe du compte vient d'être changé (sans jamais rappeler le mot de passe). */
+    private void passwordChangedEmail(User user) {
+        if (user.getEmail() == null || user.getEmail().isBlank() || TenantContext.tenantId() == null) {
+            return;
+        }
+        Tenant t = tenants.findById(TenantContext.tenantId()).orElse(null);
+        String pharmacy = t == null ? "IGS Pharma" : t.getName();
+        String when = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy 'à' HH:mm")
+                .format(Instant.now().atZone(zone(t)));
+        String base = props.publicUrl() == null ? "" : props.publicUrl().replaceAll("/$", "");
+        notifications.queueEmail(TenantContext.tenantId(), "PASSWORD_CHANGED", user.getEmail(),
+                "IGS Pharma - Votre mot de passe a été modifié",
+                com.igspharma.notification.MailTemplates.card(pharmacy, "Mot de passe modifié")
+                        .hello(user.getFirstName())
+                        .para("Le mot de passe de votre compte IGS Pharma a été modifié le " + when + ".")
+                        .row("Pharmacie", pharmacy)
+                        .row("Identifiant", user.getUsername())
+                        .para("Vos autres sessions ouvertes ont été déconnectées.")
+                        .warn("Ce n'était pas vous ?", "Prévenez tout de suite le titulaire de la pharmacie : il peut "
+                                + "réinitialiser votre mot de passe et suspendre le compte.")
+                        .button("Se connecter", base.isBlank() ? null : base + "/login")
+                        .html());
+    }
+
+    private static java.time.ZoneId zone(Tenant t) {
+        try {
+            return java.time.ZoneId.of(t == null || t.getTimezone() == null ? "Africa/Dakar" : t.getTimezone());
+        } catch (Exception e) {
+            return java.time.ZoneId.of("Africa/Dakar");
+        }
     }
 
     @Transactional

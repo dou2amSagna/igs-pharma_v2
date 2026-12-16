@@ -1,0 +1,100 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: A4 landscape; margin: 12mm 11mm 15mm 11mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 8.5pt; color: #1f2937; }
+        .header { width: 100%; border-bottom: 3px solid [[${h.color()}]]; padding-bottom: 8px; }
+        .logo { max-height: 18mm; max-width: 50mm; }
+        .name { font-size: 14pt; font-weight: bold; color: [[${h.color()}]]; }
+        .muted { color: #6b7280; font-size: 8pt; }
+        .doc-title { font-size: 15pt; font-weight: bold; color: [[${h.color()}]]; text-align: right; }
+        .box { border: 1px solid #e5e7eb; padding: 7px 9px; margin-top: 10px; }
+        table.kpi { width: 100%; border-collapse: separate; border-spacing: 6px 0; margin-top: 10px; }
+        table.kpi td { border: 1px solid #e5e7eb; border-radius: 4px; padding: 6px 8px; width: 20%; }
+        table.kpi .v { font-size: 12pt; font-weight: bold; color: #111827; }
+        table.items { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        table.items th { background: [[${h.color()}]]; color: #fff; padding: 4px 5px; text-align: left; font-size: 7.5pt; }
+        table.items td { padding: 3px 5px; border-bottom: 1px solid #e5e7eb; font-size: 8pt; }
+        table.items thead { display: table-header-group; }
+        table.items tr { page-break-inside: avoid; }
+        .right { text-align: right; }
+        .tot td { font-weight: bold; border-top: 2px solid [[${h.color()}]]; border-bottom: none; }
+        .st { font-size: 7.5pt; }
+        .sign td { height: 20mm; border: 1px solid #d1d5db; vertical-align: top; width: 50%; padding: 6px; }
+    </style>
+</head>
+<body>
+<table class="header">
+    <tr>
+        <td style="width: 58%;">
+            <img th:if="${h.logo() != null}" class="logo" th:src="${h.logo()}"/>
+            <div class="name" th:text="${h.name()}">Pharmacie</div>
+            <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
+            <div class="muted" th:text="${'Tél. ' + f.text(h.phone()) + (h.email() != null ? ' · ' + h.email() : '')}"/>
+            <div class="muted" th:if="${h.ninea() != null}" th:text="${'NINEA ' + h.ninea()}"/>
+        </td>
+        <td style="vertical-align: top;">
+            <div class="doc-title" th:text="${title}">RÉCAPITULATIF</div>
+            <div class="right" th:text="${periodLabel}"/>
+            <div class="right muted" th:text="${'Édité le ' + f.dateTime(now)}"/>
+        </td>
+    </tr>
+</table>
+
+<div class="box">
+    <strong>Organisme :</strong> <span th:text="${payer.name}"/>
+    <span class="muted" th:if="${payer.kind != null}" th:text="${' (' + payer.kind + ')'}"/>
+    <span class="muted" th:if="${payer.address != null}" th:text="${' · ' + payer.address}"/>
+</div>
+
+<table class="kpi">
+    <tr>
+        <td><div class="muted">Dossiers</div><div class="v" th:text="${totals.count}">0</div></td>
+        <td><div class="muted">Montant des ventes</div><div class="v" th:text="${f.money(totals.sales)}">0</div></td>
+        <td><div class="muted" th:text="${'Part ' + payerLabel}">Part organisme</div><div class="v" th:text="${f.money(totals.payer)}">0</div></td>
+        <td><div class="muted">Déjà réglé</div><div class="v" th:text="${f.money(totals.paid)}">0</div></td>
+        <td><div class="muted">Reste à régler</div><div class="v" th:text="${f.money(totals.remaining)}">0</div></td>
+    </tr>
+</table>
+
+<table class="items">
+    <thead>
+    <tr><th>Date</th><th>Facture</th><th>Adhérent / patient</th><th>Matricule</th><th>N° bon</th>
+        <th class="right">Montant vente</th><th class="right">Part organisme</th><th class="right">Rejeté</th>
+        <th class="right">Réglé</th><th>Bordereau</th></tr>
+    </thead>
+    <tbody>
+    <tr th:each="r : ${rows}">
+        <td th:text="${f.dateTime(r.at)}"/>
+        <td th:text="${r.number}"/>
+        <td th:text="${f.text(r.member)}"/>
+        <td th:text="${f.text(r.memberNumber)}"/>
+        <td th:text="${f.text(r.voucher)}"/>
+        <td class="right" th:text="${f.money(r.total)}"/>
+        <td class="right" th:text="${f.money(r.payer)}"/>
+        <td class="right" th:text="${r.rejected == 0 ? '' : f.money(r.rejected)}"/>
+        <td class="right" th:text="${r.paid == 0 ? '' : f.money(r.paid)}"/>
+        <td class="st" th:text="${r.claim == null ? 'À facturer' : r.claim}"/>
+    </tr>
+    <tr th:if="${rows.isEmpty()}"><td colspan="10" class="muted">Aucune vente à la charge de l'organisme sur cette période.</td></tr>
+    <tr class="tot" th:unless="${rows.isEmpty()}">
+        <td colspan="5" th:text="${'Total ' + h.currency()}">Total</td>
+        <td class="right" th:text="${f.money(totals.sales)}"/>
+        <td class="right" th:text="${f.money(totals.payer)}"/>
+        <td class="right" th:text="${f.money(totals.rejected)}"/>
+        <td class="right" th:text="${f.money(totals.paid)}"/>
+        <td/>
+    </tr>
+    </tbody>
+</table>
+
+<table class="sign" style="width: 100%; margin-top: 14px; border-collapse: collapse;">
+    <tr>
+        <td><div class="muted">La pharmacie</div></td>
+        <td><div class="muted">Visa de l'organisme</div></td>
+    </tr>
+</table>
+</body>
+</html>

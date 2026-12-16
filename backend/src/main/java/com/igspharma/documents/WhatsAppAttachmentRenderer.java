@@ -35,6 +35,7 @@ public class WhatsAppAttachmentRenderer implements WhatsAppAttachments {
     private final PosDocumentService documents;
     private final FinancialStatementService statements;
     private final PdfService pdf;
+    private final PayerDocumentService payers;
     private final DocumentHeader header;
     private final TenantRepository tenants;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
@@ -55,6 +56,16 @@ public class WhatsAppAttachmentRenderer implements WhatsAppAttachments {
                 yield new Attachment(documents.cashReport(id, OWNER_VIEW), "Cloture_caisse_" + safe(number("cash_sessions", id)) + ".pdf");
             }
             case STATEMENT -> statement(ref);
+            case PAYER_INVOICE -> {
+                UUID id = UUID.fromString(ref);
+                yield new Attachment(payers.claim(id), "Bordereau_" + safe(number("payer_invoices", id)) + ".pdf");
+            }
+            case PAYER_STATEMENT -> {
+                String[] p = ref.split("\\|", 2);
+                UUID payer = UUID.fromString(p[0]);
+                yield new Attachment(payers.statement(payer, p[1]), "Recapitulatif_" + safe(payers.payer(payer).name()) + "_" + p[1] + ".pdf");
+            }
+            case PAYER_BILLS -> new Attachment(payers.bills(payers.billIdsFromRef(ref)), "Factures_patients.pdf");
             default -> null;
         };
     }

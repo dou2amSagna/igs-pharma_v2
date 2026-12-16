@@ -34,5 +34,5 @@ export function billCaption(bill, s, kind = 'receipt') {
 /** Le serveur envoie l'e-mail avec le PDF généré ici en pièce jointe. */
 export async function emailBill(bill, items, s, kind, email) {
   const pdf = await makeBillPdf(bill, items, s, kind);
-  await api.post('/bills/' + encodeURIComponent(bill.BillID) + '/email', { email, kind, pdfBase64: pdf.base64, fileName: pdf.name });
+  await api.post('/bills/' + encodeURIComponent(bill.BillID) + '/email', { email, kind, number: bill.BillNo, pdfBase64: pdf.base64, fileName: pdf.name });
 }

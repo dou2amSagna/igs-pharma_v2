@@ -40,4 +40,12 @@ public class EmailMessage {
     @Column(nullable = false)
     private Instant createdAt;
     private Instant sentAt;
+    /** Nom affiché de l'expéditeur (« Pharmacie X via IGS Pharma ») ; null : celui de MAIL_FROM. */
+    private String fromName;
+    /** Adresse de réponse (celle de la pharmacie) ; null : MAIL_REPLY_TO. */
+    private String replyTo;
+    /** Document transmis (Sale, PayerInvoice, Payer...) et auteur de l'envoi, pour l'historique. */
+    private String refType;
+    private String refId;
+    private String sentBy;
 }

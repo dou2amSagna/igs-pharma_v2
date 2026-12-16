@@ -67,6 +67,7 @@ public class ContractService {
     private final TenantRepository tenants;
     private final DocumentNumberService numbers;
     private final AuditService audit;
+    private final HrNotifier notifier;
 
     public Map<String, Object> options() {
         Map<String, Object> o = new LinkedHashMap<>();
@@ -171,11 +172,47 @@ public class ContractService {
         c.setUpdatedAt(Instant.now());
         contracts.save(c);
         audit.record("CONTRACT_STATUS", "EmployeeContract", c.getId(), Map.of("status", status, "date", d.toString()));
+        notifyStatus(c, status, d, reason);
         Map<String, Object> out = new LinkedHashMap<>();
         if ("Déposé".equals(status) && c.getStartDate().isBefore(d) && List.of("CDD", "Stage").contains(c.getType())) {
             out.put("warning", "Déposé après le début d'exécution : le dépôt doit précéder l'exécution (art. 99 et 183).");
         }
         return out;
+    }
+
+    /**
+     * Le salarié est prévenu (e-mail, notification, WhatsApp selon ses préférences) quand son contrat est signé, visé,
+     * terminé ou annulé. Les brouillons et le dépôt restent internes.
+     */
+    private void notifyStatus(EmployeeContract c, String status, LocalDate d, String reason) {
+        if (!List.of("Signé", "Visé", "Terminé", "Annulé").contains(status)) {
+            return;
+        }
+        Employee e = employees.load(c.getEmployeeId());
+        java.time.format.DateTimeFormatter fr = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
+        String what = ("avenant".equals(c.getKind()) || "prolongation".equals(c.getKind()) ? "Votre avenant" : "Votre contrat")
+                + " " + c.getType() + " n° " + c.getNumber();
+        String intro = switch (status) {
+            case "Signé" -> what + " est signé.";
+            case "Visé" -> what + " a été visé par l'Inspection du travail.";
+            case "Terminé" -> what + " prend fin le " + fr.format(d) + ".";
+            default -> what + " a été annulé.";
+        };
+        List<List<String>> table = new java.util.ArrayList<>();
+        table.add(List.of("Contrat", c.getType() + " · " + c.getNumber()));
+        table.add(List.of("Début", fr.format(c.getStartDate())));
+        if (c.getEndDate() != null) {
+            table.add(List.of("Fin prévue", fr.format(c.getEndDate())));
+        }
+        table.add(List.of("Statut", status));
+        String why = reason == null || reason.isBlank() ? null : reason.trim();
+        notifier.notify(e, new HrNotifier.Message("CONTRACT_" + switch (status) {
+            case "Signé" -> "SIGNED";
+            case "Visé" -> "VISA";
+            case "Terminé" -> "ENDED";
+            default -> "CANCELLED";
+        }, "Contrat : " + status.toLowerCase(java.util.Locale.FRENCH), intro, List.of(), table, why,
+                intro + (why == null ? "" : "\nMotif : " + why), "/me", "Ouvrir Mon espace"));
     }
 
     /** Renouvellement (nouveau CDD) ou prolongation (avenant) d'un CDD signé. */

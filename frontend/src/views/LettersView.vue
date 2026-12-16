@@ -58,6 +58,7 @@ import { useUi } from '../stores/ui.js';
 import { money, todayStr, fmtDate } from '../utils/format.js';
 import { useOfficeDoc, download, uid, pdfHandoff } from '../utils/officeDoc.js';
 import { LT_TPLS, ltLayout, LH_MODELS, lhLayers, lhDocxBlob, lhDefaults, lhOptions } from '../utils/officeRender.js';
+import { signPdf } from '../utils/brand.js';
 import '../assets/office.css';
 
 const session = useSession();
@@ -161,6 +162,8 @@ async function makePdf() {
     });
     if (pages.length > 1) { pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(130); pdf.text((i + 1) + ' / ' + pages.length, 190, 297 - L.fH - 4, { align: 'right' }); }
   });
+  // signature IGS Pharma juste au-dessus du pied de page de la pharmacie
+  signPdf(pdf, { x: 20, y: 297 - (L.head ? L.fH : 0) - 1.6 });
   pdf.setProperties({ title: (Lt.subj || 'Lettre') + ' · ' + (lh.name || ''), creator: 'IGS Pharma' });
   return pdf;
 }

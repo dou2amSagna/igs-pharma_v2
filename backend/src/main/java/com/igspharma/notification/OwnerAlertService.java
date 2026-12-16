@@ -25,6 +25,7 @@ public class OwnerAlertService {
     private final UserRepository users;
     private final WhatsAppService whatsapp;
     private final com.igspharma.platform.tenant.TenantRepository tenants;
+    private final com.igspharma.config.AppProperties props;
 
     /** Nom de la pharmacie courante (en tête des messages WhatsApp). */
     public String pharmacyName() {
@@ -38,6 +39,17 @@ public class OwnerAlertService {
                 .map(t -> { try { return java.time.ZoneId.of(t.getTimezone()); } catch (Exception e) { return java.time.ZoneId.of("Africa/Dakar"); } })
                 .orElse(java.time.ZoneId.of("Africa/Dakar"));
         return java.time.format.DateTimeFormatter.ofPattern("dd/MM HH:mm").format(at.atZone(zone));
+    }
+
+    /** Date et heure locales de la pharmacie (16/12/2026 à 08:05), pour les e-mails. */
+    public String dateTime(java.time.Instant at) {
+        if (at == null) {
+            return null;
+        }
+        java.time.ZoneId zone = tenants.findById(com.igspharma.common.tenant.TenantContext.requireTenantId())
+                .map(t -> { try { return java.time.ZoneId.of(t.getTimezone()); } catch (Exception e) { return java.time.ZoneId.of("Africa/Dakar"); } })
+                .orElse(java.time.ZoneId.of("Africa/Dakar"));
+        return java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy 'à' HH:mm").format(at.atZone(zone));
     }
 
     /** 12500 -> « 12 500 F ». */
@@ -95,6 +107,51 @@ public class OwnerAlertService {
             }
         }
         return queued;
+    }
+
+    /**
+     * Adresses e-mail des titulaires actifs (celle de leur compte) ; à défaut, celle de la pharmacie. Les e-mails
+     * partent aussi quand le titulaire a fait l'opération lui-même : ils servent d'archive à la pharmacie.
+     */
+    public Set<String> ownerEmails() {
+        Set<String> out = new LinkedHashSet<>();
+        for (User u : owners()) {
+            if (u.getEmail() != null && !u.getEmail().isBlank()) {
+                out.add(u.getEmail().trim().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        if (out.isEmpty()) {
+            tenants.findById(com.igspharma.common.tenant.TenantContext.requireTenantId())
+                    .map(com.igspharma.platform.tenant.Tenant::getEmail)
+                    .filter(e -> e != null && !e.isBlank())
+                    .ifPresent(e -> out.add(e.trim().toLowerCase(java.util.Locale.ROOT)));
+        }
+        return out;
+    }
+
+    /**
+     * E-mail au(x) titulaire(s), en file d'envoi : {@code html} du gabarit {@link MailTemplates}, pièces jointes
+     * éventuelles (le rapport de clôture est produit au moment de l'envoi). Renvoie le nombre d'e-mails mis en file.
+     */
+    public int email(String type, String subject, String html, List<NotificationService.Doc> docs, String refType, String refId) {
+        java.util.UUID tenantId = com.igspharma.common.tenant.TenantContext.requireTenantId();
+        int n = 0;
+        for (String to : ownerEmails()) {
+            try {
+                notifications.queue(new NotificationService.Outgoing(tenantId, type, to, subject, html)
+                        .from(pharmacyName() + " via IGS Pharma", null).attach(docs).about(refType, refId, null));
+                n++;
+            } catch (RuntimeException e) {
+                log.warn("E-mail {} au titulaire non mis en file : {}", type, e.getMessage());
+            }
+        }
+        return n;
+    }
+
+    /** Lien absolu vers une page de l'application (bouton des e-mails), ou null sans adresse publique configurée. */
+    public String link(String path) {
+        String base = props.publicUrl();
+        return base == null || base.isBlank() ? null : base.replaceAll("/$", "") + path;
     }
 
     private static String trim(String s, int max) {
