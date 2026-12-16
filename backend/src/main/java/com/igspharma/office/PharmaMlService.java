@@ -19,35 +19,26 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
 
 /**
- * Pharma ML : transmission électronique des commandes aux répartiteurs (Laborex, Ubipharm, Duopharm, Sodipharm…).
+ * Pharma ML : transmission électronique des commandes aux répartiteurs (Sodipharm, Ubipharm, Duopharm, Laborex…).
  * Le mode Simulation est géré par le navigateur ; ce service ne sert qu'au mode Réel et à la garde des secrets.
  * <ul>
- *   <li>mot de passe et clé de cryptage de chaque répartiteur : chiffrés (AES-GCM) sur le serveur, jamais renvoyés ;</li>
- *   <li>envoi : message XML structuré comme un échange Pharma ML (en-tête officine / répartiteur, lignes produit),
- *   identifiant et mot de passe en authentification HTTP Basic, signature HMAC-MD5 du message avec la clé
- *   (en-tête X-PharmaML-Signature). Le format exact, l'enveloppe et la signature se valident avec chaque répartiteur
- *   avant la mise en service ;</li>
- *   <li>adresse du répartiteur : https uniquement, jamais une adresse interne (réseau du serveur).</li>
+ *   <li>mot de passe et clé secrète de chaque répartiteur : chiffrés (AES-GCM) sur le serveur, jamais renvoyés ;</li>
+ *   <li>messages au protocole des répartiteurs ({@link PharmaMlProtocol} : CSRP 1.0, ou SRP 3.0), signés par l'en-tête
+ *   Content-PharmaML ; la formule de signature, reconnue au test de connexion, est gardée avec les secrets ;</li>
+ *   <li>adresse du répartiteur : https, ou http si le répartiteur n'offre que http (case du répartiteur), jamais une adresse
+ *   interne (réseau du serveur). Seule l'empreinte de la clé circule, jamais la clé.</li>
  * </ul>
  */
 @Service
@@ -70,7 +61,8 @@ public class PharmaMlService {
     public record LineAnswer(String st, int q, Integer served, long prix, String note) {
     }
 
-    public record SendResponse(boolean ok, String req, String res, List<LineAnswer> lines) {
+    /** Compte rendu d'un échange réel : message envoyé, réponse reçue, lignes, et résumé lisible (info). */
+    public record SendResponse(boolean ok, String req, String res, List<LineAnswer> lines, String info) {
     }
 
     private final OfficeDocumentService documents;
@@ -95,17 +87,23 @@ public class PharmaMlService {
         this.allowPrivate = allowPrivate;
     }
 
-    /** Pour chaque répartiteur : mot de passe et clé enregistrés ? (jamais leur valeur). */
+    /** Pour chaque répartiteur : mot de passe et clé enregistrés ? (jamais leur valeur) ; formule de signature reconnue. */
     @Transactional(readOnly = true)
-    public Map<String, Map<String, Boolean>> config() {
+    public Map<String, Map<String, Object>> config() {
         JsonNode s = documents.data("pharmaml_secrets");
-        Map<String, Map<String, Boolean>> out = new LinkedHashMap<>();
-        s.fieldNames().forEachRemaining(n -> out.put(n, Map.of("hasPwd", s.path(n).hasNonNull("pwd"), "hasKey", s.path(n).hasNonNull("key"))));
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        s.fieldNames().forEachRemaining(n -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("hasPwd", s.path(n).hasNonNull("pwd"));
+            m.put("hasKey", s.path(n).hasNonNull("key"));
+            m.put("sig", s.path(n).hasNonNull("sig") ? PharmaMlProtocol.label(s.path(n).get("sig").asText()) : null);
+            out.put(n, m);
+        });
         return out;
     }
 
     @Transactional
-    public Map<String, Map<String, Boolean>> saveSecrets(java.util.UUID supplierId, SecretInput in) {
+    public Map<String, Map<String, Object>> saveSecrets(java.util.UUID supplierId, SecretInput in) {
         String sup = requireSupplier(supplierId);
         ObjectNode all = documents.data("pharmaml_secrets").deepCopy();
         ObjectNode cur = all.has(sup) && all.get(sup).isObject() ? (ObjectNode) all.get(sup) : mapper.createObjectNode();
@@ -118,7 +116,10 @@ public class PharmaMlService {
             cur.put("pwd", SecretBox.seal(secret, PURPOSE, in.pwd()));
         }
         if (in.key() != null && !in.key().isEmpty()) {
-            cur.put("key", SecretBox.seal(secret, PURPOSE, in.key()));
+            cur.put("key", SecretBox.seal(secret, PURPOSE, in.key().trim()));
+        }
+        if (Boolean.TRUE.equals(in.clear()) || in.key() != null && !in.key().isEmpty()) {
+            cur.remove("sig"); // nouvelle clé : formule de signature à reconnaître au prochain test
         }
         all.set(sup, cur);
         documents.saveInternal("pharmaml_secrets", all);
@@ -126,20 +127,20 @@ public class PharmaMlService {
         return config();
     }
 
-    /** Envoi au serveur du répartiteur : hors transaction (aucune connexion à la base gardée pendant l'attente). */
+    /**
+     * Échange réel avec le serveur du répartiteur, hors transaction (aucune connexion à la base gardée pendant l'attente) :
+     * test de connexion (rien n'est commandé) ou commande. Les refus du répartiteur reviennent dans la réponse (ok = false,
+     * info), avec le message envoyé et la réponse pour le journal ; seuls les paramètres invalides lèvent une erreur.
+     */
     public SendResponse send(SendRequest req) {
         String sup = requireSupplier(req.sup());
-        Map<String, String> known = codes(req.sup());
-        List<Line> lines = (req.lines() == null ? List.<Line>of() : req.lines()).stream()
-                .map(l -> (l.code() == null || l.code().isBlank()) && l.productId() != null && known.containsKey(l.productId().toString())
-                        ? new Line(l.productId(), l.ean(), known.get(l.productId().toString()), l.name(), l.qty()) : l).toList();
         JsonNode saved = documents.data("pharmaml").path("cfg").path(sup);
         Map<String, String> c = new LinkedHashMap<>();
-        for (String k : List.of("mode", "code", "idRep", "idOff", "url", "url2", "login", "version")) {
+        for (String k : List.of("mode", "code", "idRep", "idOff", "url", "url2", "login", "version", "http")) {
             Object live = req.cfg() == null ? null : req.cfg().get(k);
             String v = live != null ? String.valueOf(live) : saved.hasNonNull(k) ? saved.get(k).asText() : null;
             if (v != null) {
-                c.put(k, v.length() > 300 ? v.substring(0, 300) : v);
+                c.put(k, v.length() > 300 ? v.substring(0, 300).trim() : v.trim());
             }
         }
         if (c.isEmpty()) {
@@ -148,61 +149,120 @@ public class PharmaMlService {
         if (!"reel".equals(c.get("mode"))) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Ce répartiteur est en mode Simulation");
         }
-        JsonNode sec = documents.data("pharmaml_secrets").path(sup);
-        String secret = props.jwt().secret();
-        String pwd = sec.hasNonNull("pwd") ? SecretBox.open(secret, PURPOSE, sec.get("pwd").asText()) : "";
-        String key = sec.hasNonNull("key") ? SecretBox.open(secret, PURPOSE, sec.get("key").asText()) : "";
-        String office = jdbc.queryForObject("select name from tenants where id = ?", String.class, TenantContext.requireTenantId());
-        String ref = req.ref() == null ? "" : req.ref();
-        String body = xml(c, office == null ? "Pharmacie" : office, req.kind(), ref, lines);
+        if ("dispo".equals(req.kind())) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Interrogation de disponibilité non proposée par ce serveur Pharma ML : "
+                    + "transmettez la commande, la réponse donne les quantités servies");
+        }
+        boolean httpHere = "true".equals(c.get("http"));
         List<String> urls = new ArrayList<>();
         for (String k : List.of("url", "url2")) {
             if (c.get(k) != null && !c.get(k).isBlank()) {
-                urls.add(c.get(k).trim());
+                urls.add(c.get(k));
             }
         }
         if (urls.isEmpty()) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "URL du serveur du répartiteur non renseignée");
         }
-        ApiException last = null;
         for (String u : urls) {
             try {
-                URI uri = checkUrl(u);
-                HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(30))
-                        .header("Content-Type", "application/xml; charset=utf-8").header("Accept", "application/xml, text/xml")
-                        .header("User-Agent", "IGS-Pharma/2").header("X-PharmaML-Officine", c.getOrDefault("idOff", ""))
-                        .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-                if (c.get("login") != null && !c.get("login").isBlank()) {
-                    b.header("Authorization", "Basic " + Base64.getEncoder().encodeToString((c.get("login") + ":" + pwd)
-                            .getBytes(StandardCharsets.UTF_8)));
-                }
-                if (!key.isEmpty()) {
-                    b.header("X-PharmaML-Signature", hmacMd5(key, body));
-                }
-                HttpResponse<String> res = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
-                String text = res.body() == null ? "" : res.body().length() > 200_000 ? res.body().substring(0, 200_000) : res.body();
-                if (res.statusCode() == 401 || res.statusCode() == 403) {
-                    throw new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Accès refusé par le répartiteur : vérifiez identifiant, mot de passe et clé");
-                }
-                if (res.statusCode() / 100 != 2) {
-                    throw new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Le répartiteur a répondu " + res.statusCode());
-                }
-                List<LineAnswer> out = parse(text, req.kind(), lines.size());
-                audit.record("PHARMAML_SENT", "Supplier", req.sup(), Map.of("supplier", supplierName(req.sup()), "kind", req.kind(),
-                        "reference", ref, "lines", lines.size(), "at", Instant.now().toString()));
-                return new SendResponse(true, body, text, out);
+                checkUrl(u, httpHere); // schéma et adresse interne refusés d'emblée ; adresse introuvable : vue à l'échange
             } catch (ApiException e) {
-                last = e;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                last = new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Envoi interrompu");
-            } catch (java.net.http.HttpTimeoutException e) {
-                last = new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Le répartiteur ne répond pas (délai dépassé)");
-            } catch (Exception e) {
-                last = new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Serveur du répartiteur injoignable : vérifiez l'URL et la connexion Internet du serveur");
+                if (e.code() != ErrorCode.REMOTE_UNAVAILABLE) {
+                    throw e;
+                }
             }
         }
-        throw last;
+        if (blank(c.get("idOff")) || blank(c.get("code")) || blank(c.get("idRep"))) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Identifiant officine, code répartiteur et identifiant répartiteur à renseigner "
+                    + "(fournis par le répartiteur)");
+        }
+        JsonNode sec = documents.data("pharmaml_secrets").path(sup);
+        String secret = props.jwt().secret();
+        PharmaMlClient.Access access = new PharmaMlClient.Access(c.get("login"),
+                sec.hasNonNull("pwd") ? SecretBox.open(secret, PURPOSE, sec.get("pwd").asText()) : "",
+                sec.hasNonNull("key") ? SecretBox.open(secret, PURPOSE, sec.get("key").asText()) : "",
+                sec.hasNonNull("sig") ? sec.get("sig").asText() : null);
+        String office = jdbc.queryForObject("select name from tenants where id = ?", String.class, TenantContext.requireTenantId());
+        String version = "3.0".equals(c.get("version")) ? "3.0" : "1.0";
+        PharmaMlProtocol.Settings settings = new PharmaMlProtocol.Settings(version, c.get("idOff"), c.get("code"), c.get("idRep"),
+                office == null ? "Pharmacie" : office);
+        PharmaMlClient client = new PharmaMlClient(http, u -> checkUrl(u, httpHere));
+        String ref = req.ref() == null ? "" : req.ref();
+        PharmaMlClient.Outcome o;
+        int n = 0;
+        if ("test".equals(req.kind())) {
+            o = client.test(settings, access, urls);
+        } else {
+            List<PharmaMlProtocol.Item> items = items(req.sup(), req.lines());
+            n = items.size();
+            if (ref.isBlank()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Référence de commande manquante");
+            }
+            o = client.order(settings, access, urls, ref, items);
+        }
+        if (!java.util.Objects.equals(o.sig(), access.sig())) {
+            saveSignature(sup, o.sig());
+        }
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("supplier", supplierName(req.sup()));
+        details.put("kind", req.kind());
+        details.put("reference", ref);
+        details.put("lines", n);
+        details.put("ok", o.ok());
+        details.put("info", PharmaMlProtocol.cut(o.info(), 300));
+        details.put("at", Instant.now().toString());
+        audit.record("test".equals(req.kind()) ? "PHARMAML_TESTED" : "PHARMAML_SENT", "Supplier", req.sup(), details);
+        return new SendResponse(o.ok(), o.req(), o.res(), o.lines(), o.info());
+    }
+
+    /** Lignes de commande : code connu du répartiteur (fiche, BL appris, référentiel), sinon code-barres EAN13. */
+    private List<PharmaMlProtocol.Item> items(java.util.UUID supplierId, List<Line> lines) {
+        Map<String, String> known = codes(supplierId);
+        List<PharmaMlProtocol.Item> out = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        for (Line l : lines == null ? List.<Line>of() : lines) {
+            String name = l.name() == null ? "Produit" : l.name();
+            if (l.qty() < 1) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Quantité à commander manquante : " + name);
+            }
+            String code = PharmaMlProtocol.usableCode(l.code());
+            if (code == null && l.productId() != null) {
+                code = PharmaMlProtocol.usableCode(known.get(l.productId().toString()));
+            }
+            if (code == null) {
+                code = PharmaMlProtocol.usableCode(l.ean());
+            }
+            if (code == null) {
+                missing.add(name);
+            } else {
+                out.add(new PharmaMlProtocol.Item(code, name, l.qty()));
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Sans code connu de ce répartiteur (CIP à 7 chiffres ou EAN13), commande non envoyée : "
+                    + String.join(", ", missing.subList(0, Math.min(8, missing.size()))) + (missing.size() > 8 ? "…" : ""));
+        }
+        if (out.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Aucune ligne à commander");
+        }
+        return out;
+    }
+
+    /** Formule de signature reconnue (ou refusée) : gardée avec les secrets du répartiteur, sans en être un. */
+    private void saveSignature(String sup, String sig) {
+        ObjectNode all = documents.data("pharmaml_secrets").deepCopy();
+        ObjectNode cur = all.has(sup) && all.get(sup).isObject() ? (ObjectNode) all.get(sup) : mapper.createObjectNode();
+        if (sig == null) {
+            cur.remove("sig");
+        } else {
+            cur.put("sig", sig);
+        }
+        all.set(sup, cur);
+        documents.saveInternal("pharmaml_secrets", all);
+    }
+
+    private static boolean blank(String s) {
+        return s == null || s.isBlank();
     }
 
     /** Codes des articles chez un répartiteur (appris des BL validés ou saisis sur la fiche) : product_id -> code. */
@@ -230,21 +290,29 @@ public class PharmaMlService {
         return jdbc.queryForList("select name from suppliers where id = ?", String.class, id).stream().findFirst().orElse("");
     }
 
-    /** Adresse du répartiteur : https (http seulement si autorisé), jamais une adresse interne du serveur. */
-    URI checkUrl(String u) {
+    /** Schéma de l'adresse : https, ou http si le répartiteur n'offre que http (ou si le serveur IGS l'autorise partout). */
+    void checkScheme(String u, boolean httpHere) {
         URI uri;
         try {
-            uri = URI.create(u);
+            uri = URI.create(u.trim());
         } catch (IllegalArgumentException e) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "URL du répartiteur invalide");
         }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
-        if (!"https".equals(scheme) && !("http".equals(scheme) && allowHttp)) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "L'URL du répartiteur doit commencer par https://");
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        if (!"https".equals(scheme) && !("http".equals(scheme) && (allowHttp || httpHere))) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "http".equals(scheme)
+                    ? "Adresse en http : cochez « Serveur en http » si le répartiteur ne propose pas https"
+                    : "L'URL du répartiteur doit commencer par https://");
         }
         if (uri.getHost() == null || uri.getUserInfo() != null) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "URL du répartiteur invalide");
         }
+    }
+
+    /** Adresse du répartiteur : schéma admis, jamais une adresse interne du serveur. */
+    URI checkUrl(String u, boolean httpHere) {
+        checkScheme(u, httpHere);
+        URI uri = URI.create(u.trim());
         if (!allowPrivate) {
             try {
                 for (InetAddress a : InetAddress.getAllByName(uri.getHost())) {
@@ -270,85 +338,5 @@ public class PharmaMlService {
         int first = b[0] & 0xff;
         int second = b[1] & 0xff;
         return first == 0 || first == 100 && second >= 64 && second <= 127 || first == 169 && second == 254;
-    }
-
-    static String xml(Map<String, String> c, String office, String kind, String ref, List<Line> lines) {
-        StringBuilder s = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PHARMAML version=\"")
-                .append(esc(c.getOrDefault("version", "2.1"))).append("\" type=\"")
-                .append(Map.of("dispo", "INTERROGATION_DISPONIBILITE", "commande", "COMMANDE", "test", "TEST").get(kind)).append("\">\n")
-                .append("  <ENTETE>\n    <ID_OFFICINE>").append(esc(c.get("idOff"))).append("</ID_OFFICINE>\n    <ID_REPARTITEUR>")
-                .append(esc(c.get("idRep"))).append("</ID_REPARTITEUR>\n    <CODE_REPARTITEUR>").append(esc(c.get("code")))
-                .append("</CODE_REPARTITEUR>\n    <OFFICINE>").append(esc(office)).append("</OFFICINE>\n");
-        if (!ref.isBlank()) {
-            s.append("    <REF_COMMANDE>").append(esc(ref)).append("</REF_COMMANDE>\n");
-        }
-        s.append("    <DATE>").append(Instant.now()).append("</DATE>\n    <LOGICIEL>IGS Pharma</LOGICIEL>\n  </ENTETE>\n  <LIGNES>\n");
-        for (int i = 0; i < lines.size(); i++) {
-            Line l = lines.get(i);
-            s.append("    <LIGNE NUM=\"").append(i + 1).append("\">\n      <CODE_PRODUIT TYPE=\"EAN13\">").append(esc(l.ean()))
-                    .append("</CODE_PRODUIT>\n      <CODE_REPARTITEUR>").append(esc(l.code())).append("</CODE_REPARTITEUR>\n      <LIBELLE>")
-                    .append(esc(l.name())).append("</LIBELLE>\n      <QUANTITE>").append(Math.max(0, l.qty())).append("</QUANTITE>\n    </LIGNE>\n");
-        }
-        return s.append("  </LIGNES>\n</PHARMAML>").toString();
-    }
-
-    /** Lecture tolérante de la réponse : une balise LIGNE par produit, dans l'ordre envoyé. */
-    static List<LineAnswer> parse(String body, String kind, int n) {
-        String head = tag(body, "ENTETE", "HEADER");
-        String statut = tag(head.isEmpty() ? body : head, "STATUT", "STATUS", "CODE_RETOUR");
-        if (statut.toUpperCase().matches(".*(ERR|KO|REFUS).*")) {
-            String why = tag(body, "MESSAGE", "LIBELLE_ERREUR", "ERREUR", "MOTIF");
-            throw new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Le répartiteur a refusé le message : " + (why.isEmpty() ? statut : why));
-        }
-        List<LineAnswer> out = new ArrayList<>();
-        Matcher m = java.util.regex.Pattern.compile("<LIGNE\\b[^>]*>([\\s\\S]*?)</LIGNE>", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(body);
-        while (m.find()) {
-            String x = m.group(1);
-            String etat = tag(x, "ETAT", "STATUT", "DISPONIBILITE").toUpperCase();
-            int q = (int) number(tag(x, "QUANTITE_SERVIE", "QUANTITE_LIVREE", "QUANTITE_DISPONIBLE", "QTE_SERVIE", "QTE_DISPO", "QUANTITE"));
-            String st = etat.matches(".*(INCONNU|UNKNOWN).*") ? "inconnu" : etat.contains("PART") ? "part"
-                    : etat.matches(".*(RUPT|MANQ|INDISPO|KO).*") ? "rupt" : "ok";
-            out.add(new LineAnswer(st, q, "commande".equals(kind) ? q : null, Math.round(number(tag(x, "PRIX", "PRIX_CESSION", "PU"))),
-                    tag(x, "MOTIF", "LIBELLE_ERREUR", "COMMENTAIRE", "MESSAGE")));
-        }
-        if (out.isEmpty() && !"test".equals(kind) && n > 0) {
-            throw new ApiException(ErrorCode.REMOTE_UNAVAILABLE, "Réponse du répartiteur sans lignes : format à valider avec lui");
-        }
-        return out;
-    }
-
-    private static String tag(String s, String... names) {
-        for (String t : names) {
-            Matcher m = java.util.regex.Pattern.compile("<" + t + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + t + ">", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(s);
-            if (m.find()) {
-                return m.group(1).trim();
-            }
-        }
-        return "";
-    }
-
-    private static double number(String v) {
-        try {
-            return v.isBlank() ? 0 : Double.parseDouble(v.replace(',', '.').trim());
-        } catch (NumberFormatException e) {
-            return 0;
-        }
-    }
-
-    private static String esc(String t) {
-        if (t == null) {
-            return "";
-        }
-        return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;");
-    }
-
-    private static String hmacMd5(String key, String body) {
-        try {
-            Mac mac = Mac.getInstance("HmacMD5");
-            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacMD5"));
-            return HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            throw new ApiException(ErrorCode.INTERNAL_ERROR, "Signature Pharma ML impossible");
-        }
     }
 }

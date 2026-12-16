@@ -65,7 +65,7 @@ const canFix = computed(() => session.isAdmin || perms.value.includes('stock:adj
 const at = (v) => (v ? new Date(v).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const cols = [
   { key: 'day', label: 'Date', format: (v, r) => at(r.createdAt) }, { key: 'number', label: 'Contrôle' }, { key: 'userName', label: 'Compté par' },
-  { key: 'scopeLabel', label: 'Où' }, { key: 'productName', label: 'Produit' },
+  { key: 'scopeLabel', label: 'Où', format: (v, r) => (r.referenceSession ? v + ' · après la ' + r.referenceSession : v) }, { key: 'productName', label: 'Produit' },
   { key: 'systemQty', label: 'Logiciel', num: true, format: fmtNum }, { key: 'countedQty', label: 'Compté', num: true, format: fmtNum },
   { key: 'diff', label: 'Écart', num: true }, { key: 'gapValue', label: 'Valeur', num: true, format: (v) => m(v) }, { key: 'state', label: 'Suite', format: (v, r) => (r.resolution ? (r.resolution === 'ADJUSTED' ? 'Stock ajusté' : 'Classé') : 'À traiter') }
 ];

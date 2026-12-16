@@ -29,13 +29,13 @@ public class PharmaMlController {
 
     @Operation(summary = "Mot de passe et clé enregistrés pour chaque répartiteur (jamais leur valeur)")
     @GetMapping("/config")
-    public Map<String, Map<String, Boolean>> config() {
+    public Map<String, Map<String, Object>> config() {
         return service.config();
     }
 
     @Operation(summary = "Enregistre le mot de passe et la clé de cryptage d'un répartiteur (chiffrés)")
     @PutMapping("/config/{supplierId}")
-    public Map<String, Map<String, Boolean>> saveSecrets(@PathVariable java.util.UUID supplierId, @Valid @RequestBody PharmaMlService.SecretInput in) {
+    public Map<String, Map<String, Object>> saveSecrets(@PathVariable java.util.UUID supplierId, @Valid @RequestBody PharmaMlService.SecretInput in) {
         return service.saveSecrets(supplierId, in);
     }
 
