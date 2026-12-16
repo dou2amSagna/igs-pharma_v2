@@ -48,6 +48,21 @@ route('GET', '/bills/payments', async ({ query }) => {
   };
 });
 
+/** Reçu ou facture envoyé par e-mail : le PDF produit sur le poste part en pièce jointe, au nom de la pharmacie. */
+route('POST', '/bills/:id/email', async ({ params, body }) => {
+  const title = (body.kind === 'invoice' ? 'Facture ' : 'Reçu ') + (body.number || '');
+  return java.post('/documents/email', {
+    to: String(body.email || '').trim(), fileName: body.fileName || title.trim().replace(/[^\w.-]+/g, '_') + '.pdf', pdfBase64: body.pdfBase64,
+    title: title.trim(), message: body.message || null, refType: 'Sale', refId: params.id
+  });
+});
+
+/** Client inscrit sur la facture d'une vente faite sans client du fichier (« Client fidèle » sinon). */
+route('PUT', '/bills/:id/contact', async ({ params, body }) => {
+  const s = await java.put('/sales/' + params.id + '/invoice-contact', { name: String(body.name || '').trim() || null, phone: String(body.phone || '').trim() || null });
+  return saleFromJava(s, knownProducts());
+});
+
 route('POST', '/bills/:id/void', async ({ params, body }) => {
   await java.post('/sales/' + params.id + '/void', { reason: String(body.reason || '').trim() || 'Annulation', approvalToken: body.approvalToken || null });
   return {};

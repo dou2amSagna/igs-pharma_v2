@@ -101,7 +101,7 @@ class CrossTenantApiIT extends IntegrationTest {
                 where c.table_schema = 'public' and c.column_name = 'id' and c.data_type = 'uuid'
                   and exists (select 1 from information_schema.columns k where k.table_schema = 'public'
                               and k.table_name = c.table_name and k.column_name = 'tenant_id')
-                  and c.table_name not in ('refresh_tokens', 'device_enrollments', 'email_outbox')
+                  and c.table_name not in ('refresh_tokens', 'device_enrollments', 'email_outbox', 'email_attachments')
                 order by 1
                 """, String.class);
         Map<String, String> ids = new LinkedHashMap<>();

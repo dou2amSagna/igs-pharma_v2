@@ -231,6 +231,71 @@ class ParityModulesIT extends IntegrationTest {
         assertThat(before.path("lines").size()).isZero();
     }
 
+    /**
+     * Contrôle après vente : avant d'ouvrir, l'équipe du matin recompte les produits vendus pendant la dernière caisse
+     * fermée (équipe du soir) ; ventes VISA et lignes retournées exclues ; contrôle rattaché à la caisse vérifiée.
+     */
+    @Test
+    void stockControlAfterLastClosedSession() throws Exception {
+        String tag = UUID.randomUUID().toString().substring(0, 6);
+        UUID sold = product("Contrôle vendu " + tag, 6);
+        UUID visa = product("Contrôle visa " + tag, 6);
+        UUID returned = product("Contrôle retourné " + tag, 6);
+        UUID session = UUID.randomUUID();
+        as(() -> {
+            jdbc.update("""
+                    insert into cash_sessions (id, tenant_id, number, team, cashier_id, cashier_name, status, opened_at, closed_at)
+                    values (?, ?, ?, 'SOIR', ?, 'Caissier soir', 'CLOSED', now() - interval '6 hours', now() + interval '1 minute')
+                    """, session, demo.getId(), "CS-T" + tag, ids.get("caissier"));
+            Object[][] sales = {{sold, "SALE", 2, 0}, {visa, "VISA", 1, 0}, {returned, "SALE", 1, 1}};
+            for (Object[] s : sales) {
+                UUID sale = UUID.randomUUID();
+                jdbc.update("insert into sales (id, tenant_id, kind, status, session_id, total) values (?, ?, ?, 'COMPLETED', ?, 3000)",
+                        sale, demo.getId(), s[1], session);
+                jdbc.update("""
+                        insert into sale_lines (id, tenant_id, sale_id, line_no, product_id, label, mode, quantity, unit_price,
+                                                line_total, returned_qty)
+                        values (?, ?, ?, 1, ?, 'Ligne', 'BOX', ?, 3000, 3000, ?)
+                        """, UUID.randomUUID(), demo.getId(), sale, s[0], s[2], s[3]);
+            }
+            return null;
+        });
+
+        JsonNode list = call("GET", "/api/v1/stock/controls/sessions", "caissier", null).body();
+        JsonNode ref = null;
+        for (JsonNode s : list) {
+            if (s.path("id").asText().equals(session.toString())) {
+                ref = s;
+            }
+        }
+        assertThat(ref).as("dernière caisse fermée proposée").isNotNull();
+        assertThat(ref.path("products").asInt()).isEqualTo(1);
+        assertThat(ref.path("label").asText()).contains("CS-T" + tag).contains("Soir").contains("Caissier soir").contains("fermée le");
+        JsonNode products = call("GET", "/api/v1/stock/controls/sessions/" + session + "/products", "caissier", null).body();
+        assertThat(products.size()).isEqualTo(1);
+        assertThat(products.get(0).path("productId").asText()).isEqualTo(sold.toString());
+        assertThat(products.get(0).path("sold").asLong()).isEqualTo(2);
+        assertThat(call("GET", "/api/v1/stock/controls/sessions/" + UUID.randomUUID() + "/products", "caissier", null).status()).isEqualTo(404);
+        assertThat(call("GET", "/api/v1/stock/controls/sessions", "rh", null).status()).isEqualTo(403);
+
+        // comptage à l'aveugle : une boîte de moins que le logiciel, rattaché à la caisse vérifiée
+        double shelf = shelfRow(sold, "Contrôle vendu " + tag).path("shelf").asDouble();
+        Res gap = call("POST", "/api/v1/stock/controls", "caissier", Map.of("scope", "SHELF", "referenceSessionId", session.toString(),
+                "lines", List.of(Map.of("productId", sold, "counted", shelf - 1))));
+        assertThat(gap.body().path("status").asText()).isEqualTo("GAP");
+        assertThat(gap.body().path("referenceSessionId").asText()).isEqualTo(session.toString());
+        assertThat(gap.body().path("referenceSession").asText()).startsWith("caisse CS-T" + tag);
+        boolean listed = false;
+        for (JsonNode g : call("GET", "/api/v1/stock/controls/gaps", "titulaire", null).body()) {
+            if (g.path("controlId").asText().equals(gap.body().path("id").asText())) {
+                listed = g.path("referenceSession").asText().startsWith("caisse CS-T" + tag);
+            }
+        }
+        assertThat(listed).as("écart avec la caisse vérifiée").isTrue();
+        assertThat(call("POST", "/api/v1/stock/controls", "caissier", Map.of("scope", "SHELF", "referenceSessionId", UUID.randomUUID().toString(),
+                "lines", List.of(Map.of("productId", sold, "counted", shelf)))).status()).isEqualTo(404);
+    }
+
     @Test
     void messagingAndCalls() throws Exception {
         UUID owner = ids.get("titulaire");
@@ -587,8 +652,19 @@ class ParityModulesIT extends IntegrationTest {
                 "lines", List.of(), "cfg", Map.of("mode", "reel", "url", "https://127.0.0.1/pharmaml")));
         assertThat(internal.status()).isEqualTo(400);
         assertThat(internal.body().toString()).contains("interne");
-        assertThat(call("POST", "/api/v1/pharmaml/send", "titulaire", Map.of("sup", laborex, "kind", "test",
-                "lines", List.of(), "cfg", Map.of("mode", "reel", "url", "http://example.com/pharmaml"))).status()).isEqualTo(400);
+        Res plainHttp = call("POST", "/api/v1/pharmaml/send", "titulaire", Map.of("sup", laborex, "kind", "test",
+                "lines", List.of(), "cfg", Map.of("mode", "reel", "url", "http://example.com/pharmaml")));
+        assertThat(plainHttp.status()).isEqualTo(400);
+        assertThat(plainHttp.body().toString()).contains("Serveur en http");
+        // http admis pour ce répartiteur (case cochée) : il faut encore ses identifiants ; interrogation de disponibilité refusée
+        Res noIds = call("POST", "/api/v1/pharmaml/send", "titulaire", Map.of("sup", laborex, "kind", "test",
+                "lines", List.of(), "cfg", Map.of("mode", "reel", "http", true, "url", "http://example.com/pharmaml")));
+        assertThat(noIds.status()).isEqualTo(400);
+        assertThat(noIds.body().toString()).contains("Identifiant officine");
+        assertThat(call("POST", "/api/v1/pharmaml/send", "titulaire", Map.of("sup", laborex, "kind", "dispo",
+                "lines", List.of(), "cfg", Map.of("mode", "reel", "url", "https://example.com/pharmaml"))).body().toString()).contains("disponibilité");
+        assertThat(cfg.body().path(laborex.toString()).path("hasKey").asBoolean()).isTrue();
+        assertThat(cfg.body().path(laborex.toString()).path("sig").isTextual()).as("aucune formule de signature avant le test").isFalse();
         assertThat(call("GET", "/api/v1/geo/route?from=abc&to=1,2", "caissier", null).status()).isEqualTo(400);
     }
 }

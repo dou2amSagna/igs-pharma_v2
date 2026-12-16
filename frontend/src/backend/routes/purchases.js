@@ -282,12 +282,15 @@ route('GET', '/suppliers/:id/ledger', async ({ params }) => {
 const importLine = (l) => ({ code: l.code || '', barcode: l.barcode || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
   productId: l.productId || '', productName: l.productName || '', score: l.score, factor: 1, lastCost: l.lastCost || 0,
   suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })),
-  refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0 });
+  refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0,
+  // unités gratuites et TVA lues dans le fichier du grossiste
+  free: l.free || 0, vat: l.vat === null || l.vat === undefined ? null : l.vat });
 route('POST', '/supply/import/preview', async ({ body }) => {
   // fournisseur déjà choisi : ses codes article reconnaissent les lignes
   const r = await java.post('/purchasing/deliveries/import/preview', body.kind === 'pdf'
     ? { kind: 'pdf', base64: body.base64, supplierId: body.supplierId || null }
-    : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {}, supplierId: body.supplierId || null });
+    : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {}, supplierId: body.supplierId || null,
+      base64: body.base64 || null, fileName: body.fileName || null });
   return { head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
     columns: r.columns || [], mapping: r.mapping || {}, lines: r.lines.map(importLine), aiUsed: false, ai: false, text: r.text || '', stats: r.stats };
 });
@@ -327,8 +330,9 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
   let d = await java.post('/purchasing/deliveries', {
     supplierId: body.supplierId, orderId: body.orderId || null, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(),
     notes: ('Import ' + (body.fileName || '')).trim(),
-    lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: 0,
-      lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0), vatRate: Number(l.taxRate) || 0 }))
+    lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: Math.max(0, Math.round(Number(l.free) || 0)),
+      lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0),
+      vatRate: l.vat !== null && l.vat !== undefined && l.vat !== '' ? Number(l.vat) : Number(l.taxRate) || 0 }))
   });
   d = await validateOrDiscard(d, { allowMissingExpiry: true, storeMode: body.storeMode || null });
   return { mode: 'reception', purchaseId: d.number, created: 0 };

@@ -41,8 +41,8 @@
     </tr>
 </table>
 
-<div class="box" th:if="${s.customerName() != null}">
-    <strong>Client :</strong> <span th:text="${s.customerName()}"/>
+<div class="box" th:if="${s.customerName() != null or title != 'FACTURE PROFORMA'}">
+    <strong>Client :</strong> <span th:text="${s.customerName() != null ? s.customerName() : 'Client fidèle'}"/>
     <span th:if="${s.customerPhone() != null}" th:text="${' - ' + s.customerPhone()}"/>
 </div>
 

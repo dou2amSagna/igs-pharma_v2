@@ -2,6 +2,7 @@
 // en PDF vectoriel au nom de la pharmacie. Repris de la version de référence (lib/core.js), sans le rendu canvas de démo :
 // l'aperçu affiche le PDF lui-même.
 import { jsPDF as JsPDF } from 'jspdf';
+import { signPdf } from './brand.js';
 
 // Documents utiles imprimés vierges (ou en partie remplis) au nom de la pharmacie, en PDF vectoriel (jsPDF) :
 // cahier de coupure, facturier numéroté, notes de conseil patient, fiches de suivi patient.
@@ -359,7 +360,7 @@ async function buildUsefulDoc(opts, s) {
       else CELLS.forEach((c) => (o.kind === 'suivi' ? suiviCell : conseilCell)(doc, s, o, K, c));
     }
   }
-  return doc;
+  return signPdf(doc);
 }
 const docFileName = (kind, o = {}) => ({ coupure: 'Cahier_de_coupure', facturier: 'Facturier', conseil: 'Notes_de_conseil_patient', suivi: 'Fiches_de_suivi_patient', temp: 'Releve_temperatures' + (o.month ? '_' + o.month : '') }[kind] || 'Document') + (o.numbers && o.numbers.length ? `_${o.numbers[0]}_a_${o.numbers[o.numbers.length - 1]}` : '') + '.pdf';
 
@@ -433,7 +434,7 @@ async function buildAttestation(a, opts, s) {
   K.txt(`${ATT_TITLES[type] ? ATT_TITLES[type].charAt(0) + ATT_TITLES[type].slice(1).toLowerCase() : 'Attestation'}${a.No ? ' n° ' + a.No : ''} : authenticité vérifiable auprès de ${er.name || 'la pharmacie'}${er.phone ? ' (' + er.phone + ')' : ''}.`, 105, 281, 7, false, GREY, 'center');
   if (type === 'certificat') K.txt('Certificat exempt de droits de timbre et d\'enregistrement (art. 140).', 105, 285, 7, false, GREY, 'center');
   }
-  return doc;
+  return signPdf(doc);
 }
 const attestationFileName = (a) => `${{ travail: 'Attestation_de_travail', stage: 'Attestation_de_stage', certificat: 'Certificat_de_travail' }[a.Type] || 'Attestation'}_${String((a.Data && a.Data.person && a.Data.person.name) || '').replace(/[^\p{L}\p{N}]+/gu, '_')}${a.No ? '_' + a.No : ''}.pdf`;
 
@@ -682,7 +683,7 @@ async function buildFinancialSummary(r, opts, s) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
   doc.setProperties({ title: `Résumé financier ${r.period.label}`, creator: 'IGS Pharma' });
   finSummaryPages(doc, s, o, kit(doc, s, o), r);
-  return doc;
+  return signPdf(doc);
 }
 const finSummaryFileName = (r) => `Resume_financier_${r.period.kind === 'year' ? r.period.key : r.period.key.replace('-', '_')}.pdf`;
 

@@ -120,6 +120,13 @@ public class SaleController {
         return service.get(id);
     }
 
+    @Operation(summary = "Client inscrit sur la facture d'une vente sans client enregistré (nom, téléphone)")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_finance:read')")
+    @org.springframework.web.bind.annotation.PutMapping("/{id}/invoice-contact")
+    public SaleDtos.SaleResponse invoiceContact(@PathVariable UUID id, @Valid @RequestBody SaleDtos.InvoiceContactRequest req) {
+        return service.setInvoiceContact(id, req);
+    }
+
     @Operation(summary = "Annuler une vente de la session en cours (droit pos:void ou validation d'un responsable)")
     @PreAuthorize("hasAuthority('PERM_pos:sell')")
     @PostMapping("/{id}/void")

@@ -34,6 +34,10 @@ export function billStamp(bill) {
   return paid + 0.5 >= num(bill.GrandTotal) ? { text: 'PAYÉ', cls: 'paid' } : null;
 }
 
+/** Vente sans client du fichier ni nom saisi : la facture porte « Client fidèle » (le reçu n'affiche pas de client). */
+export const isWalkIn = (bill) => !bill.CustomerID && (!bill.CustomerName || bill.CustomerName === 'Client de passage' || bill.CustomerName === 'Client fidèle');
+export const invoiceCustomer = (bill) => (isWalkIn(bill) ? 'Client fidèle' : bill.CustomerName);
+
 /** Vente (format Bills / BillItems) -> données de la facture. */
 export function billDoc(bill, items, payments) {
   const pays = (payments && payments.length ? payments.filter((p) => num(p.Amount)).map((p) => ({ mode: p.PaymentMode, amount: num(p.Amount) }))
@@ -44,7 +48,7 @@ export function billDoc(bill, items, payments) {
   if (bill.Provisional) extra.push('Facture provisoire (vente hors ligne) : le numéro définitif est attribué au retour du réseau.');
   return {
     kind: 'invoice', title: bill.Provisional ? 'FACTURE PROVISOIRE' : 'FACTURE', no: bill.BillNo, date: fmtDate(bill.DateTime), cashier: bill.Cashier,
-    cli: { name: bill.CustomerName, phone: bill.Mobile, address: bill.CustomerAddress || '' },
+    cli: { name: invoiceCustomer(bill), phone: bill.Mobile, address: bill.CustomerAddress || '' },
     items: (items || []).map((it) => ({
       name: it.ProductName + (it.SaleUnit === 'unit' && it.UnitName ? ' (' + it.UnitName + ')' : ''), qty: num(it.Qty), price: num(it.Price),
       amount: lineGross(it), disc: lineDiscount(it), sub: [it.BatchNo ? 'Lot ' + it.BatchNo : '', it.ExpiryDate ? 'Exp. ' + fmtDate(it.ExpiryDate) : ''].filter(Boolean).join(' · ')
@@ -160,7 +164,7 @@ export function invoiceHtml(D, s, { title } = {}) {
 <div class="ivMeta"><div>
 <div class="k"><span>${isQuote ? 'Proforma n°' : 'Facture n°'}</span><b>${esc(D.no)}</b></div><div class="k"><span>Date</span><b>${esc(D.date)}</b></div>
 ${D.until ? `<div class="k"><span>Valable jusqu'au</span><b>${esc(D.until)}</b></div>` : ''}${D.cashier ? `<div class="k"><span>${isQuote ? 'Établi par' : 'Caissier'}</span><b>${esc(D.cashier)}</b></div>` : ''}</div>
-<div class="ivCli"><span>Facturé à</span><b>${esc(D.cli.name || 'Client de passage')}</b>${D.cli.phone ? `<div>Tél. ${esc(D.cli.phone)}</div>` : ''}${D.cli.address ? `<div>${esc(D.cli.address)}</div>` : ''}</div></div>
+<div class="ivCli"><span>Facturé à</span><b>${esc(D.cli.name || (D.kind === 'quote' ? 'Client de passage' : 'Client fidèle'))}</b>${D.cli.phone ? `<div>Tél. ${esc(D.cli.phone)}</div>` : ''}${D.cli.address ? `<div>${esc(D.cli.address)}</div>` : ''}</div></div>
 ${extra.length ? `<div class="ivNote">${extra.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : ''}
 <table class="ivT"><thead><tr><th style="width:36px">N°</th><th>Désignation</th><th class="n">Prix unitaire</th><th class="n">Qté</th><th class="n">Total</th></tr></thead><tbody>
 ${D.items.map((it, i) => `<tr><td>${String(i + 1).padStart(2, '0')}</td><td>${esc(it.name)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</td><td class="n">${n0(it.price)}</td><td class="n">${esc(it.qty)}</td><td class="n">${n0(it.amount)}${it.disc ? `<small>remise -${n0(it.disc)}</small>` : ''}</td></tr>`).join('')}

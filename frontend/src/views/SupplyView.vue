@@ -76,7 +76,7 @@
       <div class="drop" :class="{ over: dragOver }" @click="fileEl.click()" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
         <AppIcon name="upload" :size="28" />
         <b>Déposez une facture, un bon de livraison ou un état de stock</b>
-        <small>PDF du fournisseur, CSV ou Excel (.xlsx). Les colonnes sont reconnues par leur nom : code / CIP, désignation, quantité, prix, lot, péremption.</small>
+        <small>PDF du fournisseur, CSV, texte ou Excel. Les fichiers des grossistes (BL, factures, BL valorisés) sont reconnus d'office ; sinon les colonnes sont reconnues par leur nom : code / CIP, désignation, quantité, prix, lot, péremption.</small>
       </div>
       <input ref="fileEl" type="file" accept=".pdf,.csv,.txt,.xlsx,.xls" style="display:none" @change="(e) => readFile(e.target.files[0])">
       <div class="fGrid" style="margin-top:12px">
@@ -88,6 +88,9 @@
     <template v-if="pv">
       <div class="card mb14"><div class="cardBody">
         <div class="sumChips"><div class="sumChip">Fichier<b style="font-size:13px">{{ imp.fileName }}</b></div><div class="sumChip">Lignes lues<b>{{ pv.stats.total }}</b></div>
+          <div v-if="pv.stats.format" class="sumChip">Format reconnu<b style="font-size:13px">{{ pv.stats.format }}</b></div>
+          <div v-if="pv.stats.missing" class="sumChip" title="Lignes du document livrées à 0 (manquants) : non reprises">Non livrées<b>{{ pv.stats.missing }}</b></div>
+          <div v-if="pv.stats.credit" class="sumChip" title="Quantités négatives : avoir du grossiste, à saisir en retour fournisseur">Lignes d'avoir<b>{{ pv.stats.credit }}</b></div>
           <div class="sumChip">Produits reconnus<b :style="{ color: unmatched ? 'var(--warn-ink)' : 'var(--price)' }">{{ pv.lines.filter((l) => l.productId).length }} / {{ pv.lines.length }}</b>
             <button v-if="unmatched" class="linkBtn" @click="toUnknown">{{ unmatched }} non reconnu(s) : voir</button></div>
           <div class="sumChip">Montant<b>{{ m(pv.lines.filter((l) => !l.skip).reduce((a, l) => a + num(l.qty) * num(l.price), 0)) }}</b></div>
@@ -405,9 +408,10 @@ async function readFile(file) {
   if (file.size > 15 * 1024 * 1024) { ui.toast('Fichier trop lourd (15 Mo au plus).', true); return; }
   imp.fileName = file.name; imp.mapping = {}; imp.base64 = ''; imp.rows = null;
   const ext = file.name.toLowerCase().split('.').pop();
+  // fichier d'origine joint dans tous les cas : le serveur y reconnaît les formats des grossistes (CSV sans en-tête, texte, Excel, PDF)
+  imp.base64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(file); });
   if (ext === 'pdf') {
     imp.kind = 'pdf';
-    imp.base64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(file); });
   } else {
     imp.kind = 'csv';
     if (ext === 'csv' || ext === 'txt') { const buf = await file.arrayBuffer(); let txt = new TextDecoder('utf-8').decode(buf); if (txt.includes('�')) txt = new TextDecoder('windows-1252').decode(buf); imp.rows = parseCsv(txt.replace(/^﻿/, '')); }
@@ -416,7 +420,8 @@ async function readFile(file) {
   preview();
 }
 async function preview() {
-  const body = imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi } : { kind: 'csv', rows: imp.rows, mapping: imp.mapping, supplierId: imp.supplierId || null };
+  const body = imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi, supplierId: imp.supplierId || null }
+    : { kind: 'csv', rows: imp.rows, mapping: imp.mapping, supplierId: imp.supplierId || null, base64: imp.base64, fileName: imp.fileName };
   const r = await ui.run(imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
   if (!r) return;
   // produit non reconnu : désignation de la future fiche (celle du référentiel si le code y figure), prix de vente proposé

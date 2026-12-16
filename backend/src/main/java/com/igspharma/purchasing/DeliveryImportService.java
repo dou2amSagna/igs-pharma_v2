@@ -12,6 +12,7 @@ import com.igspharma.catalog.domain.ProductBarcodeRepository;
 import com.igspharma.catalog.domain.ProductRepository;
 import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
+import com.igspharma.purchasing.domain.ExchangeConfig;
 import com.igspharma.purchasing.domain.Supplier;
 import com.igspharma.reference.domain.GlobalProduct;
 import com.igspharma.reference.domain.GlobalProductRepository;
@@ -28,6 +29,7 @@ import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -52,8 +54,21 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class DeliveryImportService {
 
+    /**
+     * Fichier déposé : PDF (base64) ou tableau (rows lues par l'écran, avec en option le fichier d'origine en base64
+     * et son nom, pour les formats des fournisseurs : fichiers sans en-tête, texte, Excel).
+     */
     public record PreviewRequest(String kind, List<Map<String, String>> rows, Map<String, String> mapping, String base64,
-                                 UUID supplierId) {
+                                 UUID supplierId, String fileName) {
+        public PreviewRequest(String kind, List<Map<String, String>> rows, Map<String, String> mapping, String base64,
+                              UUID supplierId) {
+            this(kind, rows, mapping, base64, supplierId, null);
+        }
+    }
+
+    /** Fichier lu par le profil d'un fournisseur (choisi, ou reconnu à la signature du fichier). */
+    private record ProfileRead(UUID supplierId, UUID globalSupplierId, String supplierName,
+                               ExchangeFormats.ParsedDelivery parsed) {
     }
 
     public record Suggestion(UUID productId, String name, double score) {
@@ -66,7 +81,9 @@ public class DeliveryImportService {
     public record Line(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw,
                        UUID productId, String productName, double score, long lastCost, List<Suggestion> suggestions,
                        UUID refId, String refName, long refPrice,
-                       @Schema(description = "Code-barres lu dans une colonne à part (EAN, GTIN, gencod)") String barcode) {
+                       @Schema(description = "Code-barres lu dans une colonne à part (EAN, GTIN, gencod)") String barcode,
+                       @Schema(description = "Unités gratuites (UG) lues dans le fichier du fournisseur") double free,
+                       @Schema(description = "Taux de TVA lu dans le fichier du fournisseur (absent : null)") Double vat) {
     }
 
     /** Produit du BL absent du catalogue : désignation (du BL ou du référentiel), code lu, prix d'achat et de vente. */
@@ -95,13 +112,19 @@ public class DeliveryImportService {
     public record MatchLine(String code, String name, Double qty) {
     }
 
-    record Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw, String barcode) {
+    /** Ligne lue ; alt : autres codes du produit donnés par le fichier du fournisseur (ancien CIP, EAN, CIP 7 / 13). */
+    record Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw, String barcode,
+                  List<String> alt, double free, Double vat) {
+        Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw, String barcode) {
+            this(code, name, qty, price, lot, expiry, raw, barcode, List.of(), 0, null);
+        }
+
         Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw) {
             this(code, name, qty, price, lot, expiry, raw, "");
         }
 
         Parsed withRaw(String r) {
-            return new Parsed(code, name, qty, price, lot, expiry, r, barcode);
+            return new Parsed(code, name, qty, price, lot, expiry, r, barcode, alt, free, vat);
         }
     }
 
@@ -151,21 +174,51 @@ public class DeliveryImportService {
         List<String> columns = List.of();
         Map<String, String> mapping = Map.of();
         String text = "";
-        if ("pdf".equalsIgnoreCase(r.kind())) {
-            String b64 = r.base64() == null ? "" : r.base64().replaceFirst("^data:[^,]*,", "");
-            if (b64.isBlank()) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Fichier PDF manquant");
+        boolean pdf = "pdf".equalsIgnoreCase(r.kind());
+        String b64 = r.base64() == null ? "" : r.base64().replaceFirst("^data:[^,]*,", "");
+        if (pdf && b64.isBlank()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Fichier PDF manquant");
+        }
+        byte[] bytes = b64.isBlank() ? null : Base64.getDecoder().decode(b64);
+        if (bytes != null && bytes.length > 15 * 1024 * 1024) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Fichier trop lourd (15 Mo au plus)");
+        }
+        ExchangeFormats.Source src = bytes == null ? null : pdf
+                ? ExchangeFormats.Source.ofPdfText(DeliveryService.pdfText(bytes))
+                : new ExchangeFormats.Source(bytes, r.fileName() == null ? "fichier.csv" : r.fileName());
+        // format d'un fournisseur (choisi, ou reconnu à la signature du fichier) : il passe avant la lecture automatique,
+        // sauf si l'utilisateur a choisi lui-même les colonnes
+        boolean manual = r.mapping() != null && r.mapping().values().stream().anyMatch(v -> v != null && !v.isBlank());
+        ProfileRead byProfile = src == null || manual && !pdf ? null : fromProfile(r.supplierId(), src).orElse(null);
+        if (byProfile != null) {
+            ExchangeFormats.ParsedDelivery d = byProfile.parsed();
+            text = pdf ? src.text() : "";
+            Head read = pdf ? headOf(text) : new Head("", null, "", null);
+            head = new Head(d.reference() != null ? d.reference() : read.invoiceNo(),
+                    d.date() != null ? d.date() : read.date(), byProfile.supplierName(), byProfile.supplierId());
+            parsed = d.lines().stream().filter(l -> l.quantity() > 0 || l.freeQuantity() > 0)
+                    .map(l -> new Parsed(nz(l.code()), nz(l.label()), l.quantity(),
+                            l.unitPrice() == null ? 0 : l.unitPrice(), nz(l.lot()), l.expiry(), d.format(),
+                            nz(l.barcode()), l.codes().stream().filter(c -> !c.equals(l.code()) && !c.equals(l.barcode()))
+                            .toList(), l.freeQuantity(),
+                            l.vatRate() == null ? null : l.vatRate().doubleValue())).toList();
+            if (parsed.isEmpty()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, d.lines().stream().anyMatch(l -> l.quantity() < 0)
+                        ? "Document d'avoir (quantités négatives) : il se saisit en retour fournisseur, pas en réception"
+                        : "Aucun produit livré dans ce document (lignes en manquant seulement)");
             }
-            byte[] bytes = Base64.getDecoder().decode(b64);
-            if (bytes.length > 15 * 1024 * 1024) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF trop lourd (15 Mo au plus)");
-            }
-            text = DeliveryService.pdfText(bytes);
-            parsed = fromProfile(r.supplierId(), text).orElse(null);
+            List<Line> lines = matchAll(parsed, byProfile.supplierId(), byProfile.globalSupplierId());
+            Map<String, Object> stats = stats(lines);
+            stats.put("format", byProfile.supplierName() + " · " + d.format());
+            stats.put("missing", d.lines().stream().filter(l -> l.quantity() == 0 && l.freeQuantity() <= 0).count());
+            stats.put("credit", d.lines().stream().filter(l -> l.quantity() < 0).count());
+            return new Preview(head, List.of(), Map.of(), lines, text.length() > 20000 ? text.substring(0, 20000) : text,
+                    stats);
+        }
+        if (pdf) {
+            text = src.text();
+            parsed = parseText(text);
             head = headOf(text);
-            if (parsed == null || parsed.isEmpty()) {
-                parsed = parseText(text);
-            }
         } else {
             if (r.rows() == null || r.rows().isEmpty()) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "Le fichier est vide");
@@ -210,17 +263,24 @@ public class DeliveryImportService {
         if (parsed.isEmpty()) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Aucune ligne de produit reconnue : vérifiez le fichier ou choisissez les colonnes");
         }
-        List<Cat> cat = catalog();
         // fournisseur connu (choisi ou lu dans le PDF) : ses codes article reconnaissent les lignes
         UUID sup = r.supplierId() != null ? r.supplierId() : guessSupplier(head.supplierGuess());
-        UUID globalSup = globalSupplierOf(sup);
-        List<Line> lines = parsed.stream().map(p -> match(p, cat, sup, globalSup)).toList();
+        List<Line> lines = matchAll(parsed, sup, globalSupplierOf(sup));
+        return new Preview(new Head(head.invoiceNo(), head.date(), head.supplierGuess(), sup), columns, mapping, lines,
+                text.length() > 20000 ? text.substring(0, 20000) : text, stats(lines));
+    }
+
+    private List<Line> matchAll(List<Parsed> parsed, UUID supplierId, UUID globalSupplierId) {
+        List<Cat> cat = catalog();
+        return parsed.stream().map(p -> match(p, cat, supplierId, globalSupplierId)).toList();
+    }
+
+    private static Map<String, Object> stats(List<Line> lines) {
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("total", lines.size());
         stats.put("matched", lines.stream().filter(l -> l.productId() != null).count());
         stats.put("amount", Math.round(lines.stream().mapToDouble(l -> l.qty() * l.price()).sum()));
-        return new Preview(new Head(head.invoiceNo(), head.date(), head.supplierGuess(), sup), columns, mapping, lines,
-                text.length() > 20000 ? text.substring(0, 20000) : text, stats);
+        return stats;
     }
 
     @Transactional(readOnly = true)
@@ -356,19 +416,50 @@ public class DeliveryImportService {
         }
     }
 
-    /** Le profil du fournisseur (format PDF connu) passe avant la lecture automatique. */
-    private Optional<List<Parsed>> fromProfile(UUID supplierId, String text) {
-        if (supplierId == null) {
-            return Optional.empty();
+    /**
+     * Lecture par le profil d'un fournisseur : celui choisi, puis ceux dont un format reconnaît la signature du fichier
+     * (BL Sodipharm, BL valorisé Ubipharm…) ; le fournisseur reconnu est proposé s'il figure chez la pharmacie.
+     */
+    private Optional<ProfileRead> fromProfile(UUID supplierId, ExchangeFormats.Source src) {
+        UUID chosenGlobal = null;
+        if (supplierId != null) {
+            try {
+                Supplier s = suppliers.load(supplierId);
+                chosenGlobal = s.getGlobalSupplierId();
+                Optional<ExchangeFormats.ParsedDelivery> d = suppliers.activeProfile(s)
+                        .flatMap(p -> ExchangeFormats.read(p.getConfig(), src));
+                if (d.isPresent()) {
+                    return Optional.of(new ProfileRead(s.getId(), chosenGlobal, s.getName(), d.get()));
+                }
+            } catch (ApiException e) {
+                // format du fournisseur choisi inapplicable : reconnaissance par la signature, puis lecture automatique
+            }
         }
-        try {
-            Supplier s = suppliers.load(supplierId);
-            return suppliers.activeProfile(s).map(p -> p.getConfig().deliveryPdf()).map(f -> ExchangeFormats.parseText(text, f).lines()
-                    .stream().map(l -> new Parsed(nz(l.code()), nz(l.label()), l.quantity(),
-                            l.unitPrice() == null ? 0 : l.unitPrice(), nz(l.lot()), l.expiry(), "profil")).toList());
-        } catch (RuntimeException e) {
-            return Optional.empty();
+        for (var p : suppliers.activeProfiles()) {
+            if (p.getSupplierId().equals(chosenGlobal) || p.getConfig() == null) {
+                continue;
+            }
+            // seuls les formats signés : un format générique ne désigne pas un fournisseur
+            List<ExchangeConfig.DeliveryFormat> signed = p.getConfig().deliveryFormats().stream()
+                    .filter(f -> f.signature() != null && !f.signature().isBlank()).toList();
+            if (signed.isEmpty()) {
+                continue;
+            }
+            try {
+                Optional<ExchangeFormats.ParsedDelivery> d = ExchangeFormats.read(
+                        new ExchangeConfig(null, null, null, signed), src);
+                if (d.isPresent()) {
+                    var own = suppliers.list().stream().filter(x -> p.getSupplierId().equals(x.globalSupplierId()))
+                            .sorted((a, b) -> Boolean.compare(b.active(), a.active())).findFirst();
+                    return Optional.of(new ProfileRead(own.map(PurchasingDtos.SupplierResponse::id).orElse(null),
+                            p.getSupplierId(), own.map(PurchasingDtos.SupplierResponse::name)
+                            .orElseGet(() -> suppliers.globalSupplierName(p.getSupplierId())), d.get()));
+                }
+            } catch (ApiException e) {
+                // signature reconnue mais lignes illisibles : profil suivant
+            }
         }
+        return Optional.empty();
     }
 
     private UUID guessSupplier(String guess) {
@@ -600,6 +691,11 @@ public class DeliveryImportService {
         if (!l.code().isBlank() || !l.barcode().isBlank()) {
             // code du fournisseur, puis code-barres universel ; une désignation seulement proche ne vaut pas « code reconnu »
             best = resolver.match(l.code(), l.barcode(), null, supplierId, globalSupplierId).map(ProductCodeResolver.Match::product).orElse(null);
+            // autres codes donnés par le fichier du fournisseur (ancien CIP, EAN, CIP 7 / CIP 13)
+            for (int i = 0; best == null && i < l.alt().size(); i++) {
+                best = resolver.match(l.alt().get(i), null, null, supplierId, globalSupplierId)
+                        .map(ProductCodeResolver.Match::product).orElse(null);
+            }
             score = best == null ? 0 : 1;
         }
         Set<String> ta = tokens(l.name());
@@ -614,12 +710,25 @@ public class DeliveryImportService {
         }
         List<Suggestion> sugg = ranked.stream().map(e -> new Suggestion(e.getKey().p().getId(), e.getKey().p().getName(),
                 Math.round(e.getValue() * 100) / 100.0)).toList();
-        GlobalProduct ref = best == null ? reference(l.code(), globalSupplierId)
-                .or(() -> reference(l.barcode(), globalSupplierId)).orElse(null) : null;
+        GlobalProduct ref = null;
+        if (best == null) {
+            for (String c : ExchangeFormats.codeVariants(concat(Arrays.asList(l.code(), l.barcode()), l.alt()))) {
+                ref = reference(c, globalSupplierId).orElse(null);
+                if (ref != null) {
+                    break;
+                }
+            }
+        }
         return new Line(l.code(), l.name(), l.qty(), l.price(), l.lot(), l.expiry(), l.raw(), best == null ? null : best.getId(),
                 best == null ? "" : best.getName(), score, best == null ? 0 : best.getPurchasePriceBox(), sugg,
                 ref == null ? null : ref.getId(), ref == null ? "" : refName(ref),
-                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox(), l.barcode());
+                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox(), l.barcode(), l.free(), l.vat());
+    }
+
+    private static List<String> concat(List<String> a, List<String> b) {
+        List<String> out = new ArrayList<>(a);
+        out.addAll(b == null ? List.of() : b);
+        return out;
     }
 
     /**

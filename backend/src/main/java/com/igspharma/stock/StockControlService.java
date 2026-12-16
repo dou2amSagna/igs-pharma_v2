@@ -43,8 +43,24 @@ public class StockControlService {
     public record CountLine(@NotNull UUID productId, @NotNull @DecimalMin("0") BigDecimal counted) {
     }
 
+    /**
+     * @param sessionId          caisse ouverte au moment du comptage (aucune avant l'ouverture)
+     * @param referenceSessionId caisse dont on recompte les produits vendus (en cours ou dernière fermée), facultatif
+     */
     public record ControlRequest(Scope scope, UUID sessionId,
-                                 @NotNull @Size(min = 1, max = 300) List<@Valid CountLine> lines) {
+                                 @NotNull @Size(min = 1, max = 300) List<@Valid CountLine> lines, UUID referenceSessionId) {
+        public ControlRequest(Scope scope, UUID sessionId, List<CountLine> lines) {
+            this(scope, sessionId, lines, null);
+        }
+    }
+
+    /** Caisse proposée pour un contrôle après vente : ouverte, ou fermée récemment ; produits suivis vendus. */
+    public record SessionRef(UUID id, String number, String team, String cashierName, String status, Instant openedAt,
+                             Instant closedAt, int products, String label) {
+    }
+
+    /** Produit vendu pendant une caisse (suivi de stock) : à recompter. */
+    public record SoldProduct(UUID productId, String productName, String rack, long sold) {
     }
 
     public record LineResponse(UUID id, UUID productId, String productName, BigDecimal systemQty, BigDecimal countedQty,
@@ -53,7 +69,8 @@ public class StockControlService {
     }
 
     public record ControlResponse(UUID id, String number, Scope scope, String status, String userName, Instant createdAt,
-                                  int linesCount, int gapsCount, int openGaps, long gapValue, List<LineResponse> lines) {
+                                  int linesCount, int gapsCount, int openGaps, long gapValue, List<LineResponse> lines,
+                                  UUID referenceSessionId, String referenceSession) {
     }
 
     public record ResolveRequest(@NotNull @Pattern(regexp = "ADJUST|KEEP") String action, UUID batchId,
@@ -63,7 +80,8 @@ public class StockControlService {
     /** Écart à régulariser, pour la liste « Écarts de stock (caisse) ». */
     public record GapRow(UUID lineId, UUID controlId, String number, Instant createdAt, String userName, Scope scope,
                          UUID productId, String productName, BigDecimal systemQty, BigDecimal countedQty, BigDecimal diff,
-                         long gapValue, String resolution, String resolutionNote, String resolvedBy, Instant resolvedAt) {
+                         long gapValue, String resolution, String resolutionNote, String resolvedBy, Instant resolvedAt,
+                         String referenceSession) {
     }
 
     private final JdbcTemplate jdbc;
@@ -84,6 +102,10 @@ public class StockControlService {
         }
         Map<UUID, ShelfReserveService.Row> rows = shelfReserve.rowsFor(counted.keySet());
         UUID tenant = TenantContext.requireTenantId();
+        if (req.referenceSessionId() != null && jdbc.queryForObject("select count(*) from cash_sessions where id = ?",
+                Integer.class, req.referenceSessionId()) == 0) {
+            throw ApiException.notFound("Caisse");
+        }
         UUID id = UUID.randomUUID();
         String number = numbers.next(DocumentNumberService.DocType.CTL);
         List<Object[]> lines = new ArrayList<>();
@@ -111,9 +133,11 @@ public class StockControlService {
         }
         String status = gaps == 0 ? "OK" : "GAP";
         jdbc.update("""
-                insert into stock_controls (id, tenant_id, number, scope, status, session_id, user_id, user_name)
-                values (?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, tenant, number, scope.name(), status, req.sessionId(), TenantContext.actorId(), TenantContext.actorName());
+                insert into stock_controls (id, tenant_id, number, scope, status, session_id, user_id, user_name,
+                                            reference_session_id)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, tenant, number, scope.name(), status, req.sessionId(), TenantContext.actorId(), TenantContext.actorName(),
+                req.referenceSessionId());
         jdbc.batchUpdate("""
                 insert into stock_control_lines (id, tenant_id, control_id, product_id, product_name, system_qty, counted_qty,
                                                  diff, gap_value)
@@ -123,11 +147,13 @@ public class StockControlService {
                 "gapValue", gapValue));
         if (gaps > 0) {
             String who = TenantContext.actorName() == null ? "La caisse" : TenantContext.actorName();
-            String detail = String.join(" ; ", gapText);
+            String ref = req.referenceSessionId() == null ? null : sessionLabel(req.referenceSessionId());
+            String detail = (ref == null ? "" : "Après la " + ref + " · ") + String.join(" ; ", gapText);
             ownerAlerts.alert("STOCK_CONTROL_GAP", "Écart de stock " + number + " (" + gaps + " article" + (gaps > 1 ? "s" : "") + ")",
                     who + " · " + detail, "/stock?tab=ecarts",
                     "📦 " + ownerAlerts.pharmacyName() + "\nContrôle de stock " + number + " par " + who + " : " + gaps
-                            + " écart" + (gaps > 1 ? "s" : "") + " (" + (scope == Scope.SHELF ? "rayon" : "stock total") + ")\n"
+                            + " écart" + (gaps > 1 ? "s" : "") + " (" + (scope == Scope.SHELF ? "rayon" : "stock total") + ")"
+                            + (ref == null ? "" : ", produits vendus pendant la " + ref) + "\n"
                             + gapText.stream().limit(8).collect(Collectors.joining("\n"))
                             + (gapText.size() > 8 ? "\n… et " + (gapText.size() - 8) + " autre(s)" : "")
                             + "\nValeur au prix d'achat : " + OwnerAlertService.money(gapValue),
@@ -172,17 +198,21 @@ public class StockControlService {
 
     private List<ControlResponse> query(String where, List<Object> args, boolean withLines) {
         List<ControlResponse> out = jdbc.query("""
-                select c.id, c.number, c.scope, c.status, c.user_name, c.created_at,
+                select c.id, c.number, c.scope, c.status, c.user_name, c.created_at, c.reference_session_id,
+                       s.number as ref_number, s.team as ref_team, s.cashier_name as ref_cashier, s.closed_at as ref_closed,
                        count(l.id) as lines_count,
                        count(l.id) filter (where l.diff <> 0) as gaps,
                        count(l.id) filter (where l.diff <> 0 and l.resolution is null) as open_gaps,
                        coalesce(sum(l.gap_value), 0) as gap_value
                 from stock_controls c left join stock_control_lines l on l.control_id = c.id
-                """ + where + " group by c.id order by c.created_at desc limit 500",
+                left join cash_sessions s on s.id = c.reference_session_id
+                """ + where + " group by c.id, s.id order by c.created_at desc limit 500",
                 (rs, i) -> new ControlResponse(rs.getObject("id", UUID.class), rs.getString("number"),
                         Scope.valueOf(rs.getString("scope")), rs.getString("status"), rs.getString("user_name"),
                         rs.getTimestamp("created_at").toInstant(), rs.getInt("lines_count"), rs.getInt("gaps"),
-                        rs.getInt("open_gaps"), rs.getLong("gap_value"), List.of()), args.toArray());
+                        rs.getInt("open_gaps"), rs.getLong("gap_value"), List.of(), rs.getObject("reference_session_id", UUID.class),
+                        rs.getString("ref_number") == null ? null : label(rs.getString("ref_number"), rs.getString("ref_team"),
+                                rs.getString("ref_cashier"), rs.getTimestamp("ref_closed"))), args.toArray());
         if (!withLines) {
             return out;
         }
@@ -196,7 +226,7 @@ public class StockControlService {
                     rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6), rs.getLong(7), rs.getString(8),
                     rs.getString(9), rs.getString(10), rs.getTimestamp(11) == null ? null : rs.getTimestamp(11).toInstant()), c.id());
             full.add(new ControlResponse(c.id(), c.number(), c.scope(), c.status(), c.userName(), c.createdAt(),
-                    c.linesCount(), c.gapsCount(), c.openGaps(), c.gapValue(), lines));
+                    c.linesCount(), c.gapsCount(), c.openGaps(), c.gapValue(), lines, c.referenceSessionId(), c.referenceSession()));
         }
         return full;
     }
@@ -221,14 +251,87 @@ public class StockControlService {
         return jdbc.query("""
                 select l.id, c.id as control_id, c.number, c.created_at, c.user_name, c.scope, l.product_id, l.product_name,
                        l.system_qty, l.counted_qty, l.diff, l.gap_value, l.resolution, l.resolution_note, l.resolved_by,
-                       l.resolved_at
+                       l.resolved_at, s.number as ref_number, s.team as ref_team, s.cashier_name as ref_cashier,
+                       s.closed_at as ref_closed
                 from stock_control_lines l join stock_controls c on c.id = l.control_id
+                left join cash_sessions s on s.id = c.reference_session_id
                 """ + w + " order by c.created_at desc, l.product_name limit 1000",
                 (rs, i) -> new GapRow(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
                         rs.getTimestamp(4).toInstant(), rs.getString(5), Scope.valueOf(rs.getString(6)),
                         rs.getObject(7, UUID.class), rs.getString(8), rs.getBigDecimal(9), rs.getBigDecimal(10),
                         rs.getBigDecimal(11), rs.getLong(12), rs.getString(13), rs.getString(14), rs.getString(15),
-                        rs.getTimestamp(16) == null ? null : rs.getTimestamp(16).toInstant()), args.toArray());
+                        rs.getTimestamp(16) == null ? null : rs.getTimestamp(16).toInstant(),
+                        rs.getString(17) == null ? null : label(rs.getString(17), rs.getString(18), rs.getString(19), rs.getTimestamp(20))),
+                args.toArray());
+    }
+
+    /**
+     * Caisses à proposer pour un contrôle après vente : les caisses ouvertes, puis les dernières fermées (la plus récente
+     * d'abord), avec le nombre de produits suivis vendus. Avant d'ouvrir, l'équipe du matin recompte ainsi ce qu'a vendu
+     * l'équipe du soir, et inversement.
+     */
+    @Transactional(readOnly = true)
+    public List<SessionRef> recentSessions() {
+        return jdbc.query("""
+                select s.id, s.number, s.team, s.cashier_name, s.status, s.opened_at, s.closed_at,
+                       (select count(distinct sl.product_id)
+                        from sales v join sale_lines sl on sl.sale_id = v.id join products p on p.id = sl.product_id
+                        where v.session_id = s.id and v.status = 'COMPLETED' and v.kind = 'SALE' and p.track_stock
+                          and p.status <> 'MERGED' and sl.quantity > sl.returned_qty) as products
+                from cash_sessions s
+                where s.status = 'OPEN' or s.id in (select x.id from cash_sessions x where x.status <> 'OPEN'
+                                                    order by x.closed_at desc nulls last limit 6)
+                order by (s.status = 'OPEN') desc, s.closed_at desc nulls last, s.opened_at desc
+                limit 12
+                """, (rs, i) -> new SessionRef(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
+                rs.getString(5), rs.getTimestamp(6).toInstant(), rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant(),
+                rs.getInt(8), label(rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(7))));
+    }
+
+    /** Produits suivis vendus pendant une caisse (ventes encaissées, hors VISA et retours), par rayon puis nom. */
+    @Transactional(readOnly = true)
+    public List<SoldProduct> soldProducts(UUID sessionId) {
+        if (jdbc.queryForObject("select count(*) from cash_sessions where id = ?", Integer.class, sessionId) == 0) {
+            throw ApiException.notFound("Caisse");
+        }
+        return jdbc.query("""
+                select p.id, p.name, sh.name as rack, sum(sl.quantity - sl.returned_qty) as sold
+                from sales v join sale_lines sl on sl.sale_id = v.id join products p on p.id = sl.product_id
+                left join shelves sh on sh.id = p.shelf_id
+                where v.session_id = ? and v.status = 'COMPLETED' and v.kind = 'SALE' and p.track_stock
+                  and p.status <> 'MERGED' and sl.quantity > sl.returned_qty
+                group by p.id, p.name, sh.name
+                order by sh.name nulls last, p.name
+                limit 300
+                """, (rs, i) -> new SoldProduct(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getLong(4)),
+                sessionId);
+    }
+
+    private String sessionLabel(UUID sessionId) {
+        return jdbc.query("select number, team, cashier_name, closed_at from cash_sessions where id = ?",
+                rs -> rs.next() ? label(rs.getString(1), rs.getString(2), rs.getString(3), rs.getTimestamp(4)) : null, sessionId);
+    }
+
+    /** « caisse CS-… · Soir · Awa Diop · fermée le 15/12 à 22:10 » (ou « · en cours »). */
+    static String label(String number, String team, String cashier, Timestamp closedAt) {
+        StringBuilder b = new StringBuilder("caisse ").append(number);
+        if (team != null && !team.isBlank()) {
+            b.append(" · ").append(switch (team) {
+                case "MATIN" -> "Matin";
+                case "SOIR" -> "Soir";
+                case "GARDE" -> "Garde";
+                case "JOURNEE" -> "Journée";
+                default -> team.charAt(0) + team.substring(1).toLowerCase(java.util.Locale.FRENCH);
+            });
+        }
+        if (cashier != null && !cashier.isBlank()) {
+            b.append(" · ").append(cashier);
+        }
+        if (closedAt == null) {
+            return b.append(" · en cours").toString();
+        }
+        return b.append(" · fermée le ").append(java.time.format.DateTimeFormatter.ofPattern("dd/MM 'à' HH:mm")
+                .withZone(ZoneId.of("Africa/Dakar")).format(closedAt.toInstant())).toString();
     }
 
     /**

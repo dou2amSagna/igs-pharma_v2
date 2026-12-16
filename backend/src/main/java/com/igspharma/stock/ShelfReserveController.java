@@ -101,6 +101,20 @@ public class ShelfReserveController {
         return controls.list(from, to, status);
     }
 
+    @Operation(summary = "Contrôle après vente : caisses ouvertes et dernières caisses fermées, avec le nombre de produits vendus")
+    @GetMapping("/controls/sessions")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_stock:adjust')")
+    public List<StockControlService.SessionRef> controlSessions() {
+        return controls.recentSessions();
+    }
+
+    @Operation(summary = "Contrôle après vente : produits suivis vendus pendant une caisse, à recompter")
+    @GetMapping("/controls/sessions/{sessionId}/products")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_stock:adjust')")
+    public List<StockControlService.SoldProduct> controlSessionProducts(@PathVariable UUID sessionId) {
+        return controls.soldProducts(sessionId);
+    }
+
     @GetMapping("/controls/{id}")
     @PreAuthorize("hasAnyAuthority('PERM_stock:read','PERM_inventory:validate','PERM_pos:sell')")
     public StockControlService.ControlResponse control(@PathVariable UUID id) {

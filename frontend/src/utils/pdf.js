@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { money, num, fmtDate, lineGross, lineDiscount } from './format.js';
 import { billDoc, billStamp, quoteDoc } from './invoiceDoc.js';
 import { numberToWords } from './print.js';
+import { signPdf, TICKET_SIGNATURE_MM } from './brand.js';
 
 // Les polices standard des PDF ne gèrent pas les espaces fines insécables du format français.
 const t = (v) => String(v ?? '').replace(/[  ]/g, ' ');
@@ -15,14 +16,14 @@ export const pdfFileName = (bill, kind) => `${kind === 'invoice' ? 'Facture' : '
 export async function makeQuotePdf(q, s) {
   const { jsPDF } = await import('jspdf');
   const imgs = { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL) };
-  const doc = invoicePdf(jsPDF, {}, [], s, imgs, quoteDoc(q));
+  const doc = signPdf(invoicePdf(jsPDF, {}, [], s, imgs, quoteDoc(q)));
   return { blob: doc.output('blob'), name: ('Proforma_' + q.QuoteID).replace(/[^\w.-]+/g, '_') + '.pdf' };
 }
 
 export async function makeBillPdf(bill, items, s, kind) {
   const { jsPDF } = await import('jspdf');
   const imgs = kind === 'invoice' ? { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL) } : {};
-  const doc = kind === 'invoice' ? invoicePdf(jsPDF, bill, items, s, imgs) : receiptPdf(jsPDF, bill, items, s);
+  const doc = signPdf(kind === 'invoice' ? invoicePdf(jsPDF, bill, items, s, imgs) : receiptPdf(jsPDF, bill, items, s));
   const blob = doc.output('blob');
   const base64 = doc.output('datauristring').split(',')[1];
   return { blob, base64, name: pdfFileName(bill, kind) };
@@ -35,7 +36,7 @@ function receiptPdf(jsPDF, b, items, s) {
   const m = (v) => t(money(v, s));
   const W = 80, L = 4, R = W - 4;
   const extra = [b.DiscountAmount, b.TaxAmount, b.ServiceCharge, b.ChangeDue].filter((v) => num(v)).length;
-  const H = 96 + items.length * 9 + extra * 4.5 + (rxLine(b) ? 8 : 0) + (billStamp(b) ? 16 : 0) + (num(b.RefundAmount) ? 4.5 : 0);
+  const H = 96 + items.length * 9 + extra * 4.5 + (rxLine(b) ? 8 : 0) + (billStamp(b) ? 16 : 0) + (num(b.RefundAmount) ? 4.5 : 0) + TICKET_SIGNATURE_MM;
   const doc = new jsPDF({ unit: 'mm', format: [W, H] });
   let y = 7;
   const center = (txt, size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size); doc.splitTextToSize(t(txt), W - 8).forEach((l) => { doc.text(l, W / 2, y, { align: 'center' }); y += size * 0.42; }); };
@@ -168,7 +169,7 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
   const ch = 11 + cliLines.length * 4.5;
   doc.setFillColor(246, 249, 250).rect(cx, y - 4.5, R - cx, ch, 'F'); doc.setFillColor(...C1).rect(cx, y - 4.5, 1, ch, 'F');
   doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(107, 119, 133).text('FACTURÉ À', cx + 4, y - 0.5);
-  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(29, 39, 51).text(t(D.cli.name || 'Client de passage'), cx + 4, y + 4.5);
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(29, 39, 51).text(t(D.cli.name || (quote ? 'Client de passage' : 'Client fidèle')), cx + 4, y + 4.5);
   doc.setFont('helvetica', 'normal').setFontSize(9); cliLines.forEach((l, i) => doc.text(t(l), cx + 4, y + 9 + i * 4.5));
   y += Math.max(meta.length * 5.2, ch - 4) + 3;
   const notes = [...(D.extra || [])];
@@ -388,6 +389,7 @@ export async function makeManualPdf(d, s) {
   bandsBottom();
   const pages = doc.getNumberOfPages();
   if (pages > 1) for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(130); doc.text(t(d.no + ' · page ' + i + ' / ' + pages), R, 287, { align: 'right' }); }
+  signPdf(doc);
   doc.setProperties({ title: T.l + ' ' + d.no, creator: 'IGS Pharma' });
   return { blob: doc.output('blob'), name: fileName(d) };
 }
@@ -402,7 +404,7 @@ export async function makeShiftTicketPdf(sum, s, opts = {}) {
     const a = probe.splitTextToSize(t(k), LW), b = probe.splitTextToSize(t(v ?? ''), VW);
     return { a, b, h: Math.max(a.length, b.length) * 3.4 + 1.4 };
   });
-  const H = 36 + lay.reduce((x, r) => x + r.h, 0) + (sum.closed ? 26 : 0) + 8;
+  const H = 36 + lay.reduce((x, r) => x + r.h, 0) + (sum.closed ? 26 : 0) + 8 + TICKET_SIGNATURE_MM;
   const doc = new jsPDF({ unit: 'mm', format: [W, Math.max(H, 90)] });
   let y = 8;
   const center = (txt, size, bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size); doc.splitTextToSize(t(txt), W - 8).forEach((l) => { doc.text(l, W / 2, y, { align: 'center' }); y += size * 0.42; }); };
@@ -420,5 +422,6 @@ export async function makeShiftTicketPdf(sum, s, opts = {}) {
     y += 15; doc.setLineDashPattern([0.8, 0.8], 0).line(L, y, L + 30, y).line(R - 30, y, R, y); y += 6;
   }
   center('Édité le ' + new Date().toLocaleString('fr-FR'), 7);
+  signPdf(doc);
   return { blob: doc.output('blob'), name: ((sum.closed ? 'Cloture_' : 'Resume_caisse_') + (sum.id || '')).replace(/[^\w.-]+/g, '_') + '.pdf' };
 }

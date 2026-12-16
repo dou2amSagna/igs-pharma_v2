@@ -56,13 +56,36 @@ public class PdfService {
         return renderHtml(html(template, model), template);
     }
 
-    /** Rendu d'un XHTML déjà produit. */
+    /** Signature portée par tous les documents produits par IGS Pharma. */
+    public static final String SIGNATURE = "Généré par IGS Pharma · igs-pharma.tech";
+
+    /**
+     * Ajoute la signature IGS Pharma : dans la marge basse de chaque page pour les documents A4 (à droite du numéro de
+     * page), en dernière ligne pour un ticket. Sans balise de fin de corps, le document est rendu tel quel.
+     */
+    static String sign(String html) {
+        int body = html.lastIndexOf("</body>");
+        if (body < 0 || html.contains("data-igs-signature")) {
+            return html;
+        }
+        int head = html.indexOf("</head>");
+        if (html.contains("@bottom-center") && head >= 0) {
+            String style = "<style data-igs-signature=\"1\">@page { @bottom-right { content: \"" + SIGNATURE
+                    + "\"; font-size: 6.5pt; color: #8a94a0; font-family: Helvetica, Arial, sans-serif; } }</style>";
+            return html.substring(0, head) + style + html.substring(head);
+        }
+        String line = "<div data-igs-signature=\"1\" style=\"margin-top: 2.5mm; text-align: center; font-size: 6.5pt; color: #777;"
+                + " font-family: Helvetica, Arial, sans-serif;\">Généré par <b>IGS Pharma</b> · igs-pharma.tech</div>";
+        return html.substring(0, body) + line + html.substring(body);
+    }
+
+    /** Rendu d'un XHTML déjà produit (signé IGS Pharma). */
     public byte[] renderHtml(String html, String name) {
         String template = name;
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PdfRendererBuilder builder = new PdfRendererBuilder();
             builder.useFastMode();
-            builder.withHtmlContent(html, "/");
+            builder.withHtmlContent(sign(html), "/");
             builder.toStream(out);
             builder.run();
             return out.toByteArray();

@@ -30,7 +30,8 @@ class SchemaSecurityIT extends IntegrationTest {
      * Tables avec tenant_id volontairement sans RLS : recherche par empreinte avant de connaître la
      * pharmacie (jetons), ou file traitée par le système (emails). Jamais exposées par une API tenant.
      */
-    static final Set<String> TENANT_TABLES_WITHOUT_RLS = Set.of("refresh_tokens", "device_enrollments", "email_outbox");
+    static final Set<String> TENANT_TABLES_WITHOUT_RLS = Set.of("refresh_tokens", "device_enrollments", "email_outbox",
+            "email_attachments");
 
     @Autowired
     JdbcTemplate jdbc;

@@ -58,6 +58,7 @@ public class UserManagementService {
     private final AuditService audit;
     private final AppProperties props;
     private final PermissionResolver resolver;
+    private final org.springframework.beans.factory.ObjectProvider<com.igspharma.notification.OwnerAlertService> owners;
 
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> search(String q, User.Status status, Pageable pageable) {
@@ -93,6 +94,7 @@ public class UserManagementService {
         u.setTempPasswordExpiresAt(expires);
         users.save(u);
         boolean emailSent = sendCredentials(tenant, u, temp, "USER_CREATED");
+        accountCreatedOwnerEmail(tenant, u);
         audit.record("USER_CREATED", "User", u.getId(), Map.of("username", u.getUsername(),
                 "roles", u.getRoles().stream().map(Role::getCode).toList()));
         // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre par WhatsApp si l'e-mail n'arrive pas
@@ -147,11 +149,59 @@ public class UserManagementService {
             }
         }
         List<String> before = u.getRoles().stream().map(Role::getCode).sorted().toList();
+        String beforeNames = roleNames(u.getRoles());
         u.setRoles(newRoles);
         users.save(u);
         audit.record("USER_ROLES_CHANGED", "User", u.getId(), Map.of("before", before,
                 "after", newRoles.stream().map(Role::getCode).sorted().toList()));
+        if (!before.equals(newRoles.stream().map(Role::getCode).sorted().toList())) {
+            profileChangedEmail(u, beforeNames, roleNames(newRoles));
+        }
         return UserResponse.of(u);
+    }
+
+    private static String roleNames(Set<Role> rs) {
+        return rs.stream().map(Role::getName).sorted().reduce((a, b) -> a + ", " + b).orElse("aucun");
+    }
+
+    /** La personne est prévenue par e-mail quand son profil change (ses droits changent avec). */
+    private void profileChangedEmail(User u, String before, String after) {
+        if (u.getEmail() == null || u.getEmail().isBlank()) {
+            return;
+        }
+        Tenant tenant = currentTenant();
+        notifications.queueEmail(tenant.getId(), "USER_PROFILE_CHANGED", u.getEmail(),
+                "IGS Pharma - Votre profil a changé · " + tenant.getName(),
+                com.igspharma.notification.MailTemplates.card(tenant.getName(), "Votre profil a changé")
+                        .hello(u.getFirstName())
+                        .para("Votre profil dans IGS Pharma a été modifié par " + TenantContext.actorName()
+                                + ". Vos accès changent avec lui à votre prochaine connexion.")
+                        .row("Ancien profil", before)
+                        .row("Nouveau profil", after)
+                        .button("Ouvrir IGS Pharma", props.publicUrl() == null ? null : props.publicUrl().replaceAll("/$", "") + "/login")
+                        .html());
+    }
+
+    /** Le titulaire est prévenu par e-mail de chaque compte créé pour sa pharmacie (par l'équipe IGS). */
+    private void accountCreatedOwnerEmail(Tenant tenant, User u) {
+        if (u.getRoles().stream().anyMatch(r -> TITULAIRE.equals(r.getCode()))) {
+            return;
+        }
+        owners.ifAvailable(o -> {
+            String html = com.igspharma.notification.MailTemplates.card(tenant.getName(), "Nouveau compte créé")
+                    .para("Un compte IGS Pharma vient d'être créé pour votre pharmacie. La personne a reçu ses accès "
+                            + (u.getEmail() == null || u.getEmail().isBlank() ? "par l'équipe IGS (pas d'e-mail sur son compte)." : "par e-mail."))
+                    .row("Nom", u.fullName())
+                    .row("Identifiant", u.getUsername())
+                    .row("Profil", roleNames(u.getRoles()))
+                    .row("E-mail", u.getEmail())
+                    .row("Téléphone", u.getPhone())
+                    .para("Vous pouvez changer son profil ou lui accorder des droits dans Administration › Équipe et droits.")
+                    .button("Équipe et droits", props.publicUrl() == null ? null : props.publicUrl().replaceAll("/$", "") + "/users")
+                    .html();
+            o.email("USER_CREATED_OWNER", "Nouveau compte : " + u.fullName() + " · " + tenant.getName(), html,
+                    List.of(), "User", u.getId().toString());
+        });
     }
 
     @Transactional
@@ -295,9 +345,12 @@ public class UserManagementService {
         String subject = "PASSWORD_RESET".equals(messageType)
                 ? "IGS Pharma - Réinitialisation de votre mot de passe"
                 : "IGS Pharma - Votre compte " + tenant.getName();
-        notifications.queueEmail(tenant.getId(), messageType, u.getEmail(), subject,
-                NotificationService.accountCreatedEmail(tenant.getName(), u.fullName(), tenant.getCode(),
-                        u.getUsername(), temp, props.publicUrl() + "/login", hours));
+        String html = "PASSWORD_RESET".equals(messageType)
+                ? NotificationService.passwordResetEmail(tenant.getName(), u.fullName(), tenant.getCode(),
+                        u.getUsername(), temp, props.publicUrl() + "/login", hours)
+                : NotificationService.accountCreatedEmail(tenant.getName(), u.fullName(), tenant.getCode(),
+                        u.getUsername(), temp, props.publicUrl() + "/login", hours);
+        notifications.queueEmail(tenant.getId(), messageType, u.getEmail(), subject, html);
         return true;
     }
 

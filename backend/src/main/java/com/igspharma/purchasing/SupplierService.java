@@ -138,6 +138,19 @@ public class SupplierService {
                 : profiles.findFirstBySupplierIdAndActiveTrueOrderByVersionDesc(s.getGlobalSupplierId());
     }
 
+    /** Dernière version active du profil de chaque fournisseur du référentiel (reconnaissance d'un BL déposé). */
+    public List<SupplierExchangeProfile> activeProfiles() {
+        Map<UUID, SupplierExchangeProfile> latest = new java.util.LinkedHashMap<>();
+        profiles.findAll().stream().filter(SupplierExchangeProfile::isActive)
+                .forEach(p -> latest.merge(p.getSupplierId(), p, (a, b) -> a.getVersion() >= b.getVersion() ? a : b));
+        return List.copyOf(latest.values());
+    }
+
+    /** Nom d'un fournisseur du référentiel. */
+    public String globalSupplierName(UUID globalSupplierId) {
+        return globalSuppliers.findById(globalSupplierId).map(GlobalSupplier::getName).orElse("");
+    }
+
     public SupplierExchangeProfile requireProfile(Supplier s) {
         return activeProfile(s).orElseThrow(() -> new ApiException(ErrorCode.EXCHANGE_PROFILE_MISSING,
                 "Aucun profil d'échange actif pour " + s.getName()));

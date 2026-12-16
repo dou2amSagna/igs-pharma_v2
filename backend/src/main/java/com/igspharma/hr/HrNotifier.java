@@ -58,8 +58,9 @@ public class HrNotifier {
         HrSettings s = settings.current();
         String pharmacy = tenants.findById(TenantContext.requireTenantId()).map(Tenant::getName).orElse("La pharmacie");
         boolean mail = false;
-        if (s.isNotifyEmail() && e.isNotifyEmail() && e.getEmail() != null && !e.getEmail().isBlank()) {
-            notifications.queueEmail(TenantContext.requireTenantId(), m.type(), e.getEmail(), m.subject() + " — " + pharmacy,
+        String email = staffEmail(e);
+        if (s.isNotifyEmail() && e.isNotifyEmail() && email != null) {
+            notifications.queueEmail(TenantContext.requireTenantId(), m.type(), email, m.subject() + " — " + pharmacy,
                     html(pharmacy, e.getFirstName(), m));
             mail = true;
         }
@@ -106,13 +107,57 @@ public class HrNotifier {
         return whatsappNumber(e.getPhone());
     }
 
-    /** Notification dans l'application aux responsables RH (demande de congé, d'avance…). */
+    /**
+     * E-mail seul au salarié (accusé de réception d'une demande…) : pas de WhatsApp ni de notification, pour ne pas
+     * doubler un message qu'il vient d'envoyer lui-même. Renvoie vrai si l'e-mail est mis en file.
+     */
+    public boolean emailOnly(Employee e, Message m) {
+        HrSettings s = settings.current();
+        String email = staffEmail(e);
+        if (!s.isNotifyEmail() || !e.isNotifyEmail() || email == null) {
+            return false;
+        }
+        String pharmacy = tenants.findById(TenantContext.requireTenantId()).map(Tenant::getName).orElse("La pharmacie");
+        notifications.queueEmail(TenantContext.requireTenantId(), m.type(), email, m.subject() + " — " + pharmacy,
+                html(pharmacy, e.getFirstName(), m));
+        return true;
+    }
+
+    /** E-mail de la fiche du salarié, sinon celui de son compte utilisateur. */
+    private String staffEmail(Employee e) {
+        if (e.getEmail() != null && !e.getEmail().isBlank()) {
+            return e.getEmail().trim();
+        }
+        if (e.getUserId() != null) {
+            List<String> w = jdbc.queryForList("select nullif(trim(email), '') from users where id = ?", String.class, e.getUserId());
+            return w.isEmpty() ? null : w.get(0);
+        }
+        return null;
+    }
+
+    /**
+     * Responsables RH (demande de congé, d'avance…) : notification dans l'application et e-mail à chacun (droits
+     * hr:manage / payroll:manage, titulaire compris), avec le bouton vers la page à traiter.
+     */
     public void notifyManagers(String type, String title, String body, String link) {
-        List<UUID> ids = jdbc.queryForList("""
-                SELECT DISTINCT u.id FROM users u JOIN user_roles ur ON ur.user_id = u.id
-                JOIN role_permissions rp ON rp.role_id = ur.role_id
-                WHERE rp.permission_code IN ('hr:manage', 'payroll:manage') AND u.status = 'ACTIVE'""", UUID.class);
-        ids.forEach(id -> notifications.notifyUser(id, type, title, body, link));
+        List<java.util.Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT DISTINCT u.id, u.first_name, nullif(trim(u.email), '') AS email FROM users u
+                JOIN user_roles ur ON ur.user_id = u.id
+                LEFT JOIN role_permissions rp ON rp.role_id = ur.role_id
+                JOIN roles r ON r.id = ur.role_id
+                WHERE u.status = 'ACTIVE' AND (rp.permission_code IN ('hr:manage', 'payroll:manage') OR r.code = 'TITULAIRE')""");
+        String pharmacy = tenants.findById(TenantContext.requireTenantId()).map(Tenant::getName).orElse("La pharmacie");
+        java.util.Set<String> mailed = new java.util.HashSet<>();
+        for (java.util.Map<String, Object> r : rows) {
+            UUID id = (UUID) r.get("id");
+            notifications.notifyUser(id, type, title, body, link);
+            String email = (String) r.get("email");
+            if (email != null && mailed.add(email.toLowerCase(java.util.Locale.ROOT))) {
+                Message m = new Message(type, title, body, List.of(), List.of(), null, body, link, "Traiter la demande");
+                notifications.queueEmail(TenantContext.requireTenantId(), type, email, title + " — " + pharmacy,
+                        html(pharmacy, (String) r.get("first_name"), m));
+            }
+        }
     }
 
     private static String waUrl(String phone, String firstName, String text, String pharmacy) {

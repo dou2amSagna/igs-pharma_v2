@@ -597,4 +597,71 @@ class PurchasingFlowIT extends IntegrationTest {
         assertThat(last.lastLot()).isEqualTo("L" + tag);
         assertThat(last.lastUnitPrice()).isEqualTo(1100);
     }
+
+    private PurchasingDtos.SupplierResponse supplier(String code) {
+        return asDemo(() -> suppliers.list()).stream().filter(s -> s.code().equals(code)).findFirst().orElseThrow();
+    }
+
+    private static byte[] sample(String name) {
+        try (var in = PurchasingFlowIT.class.getResourceAsStream("/exchange-samples/" + name)) {
+            return in.readAllBytes();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void wholesalerFormatsVersion2() {
+        var sodipharm = supplier("SODIPHARM");
+        var duopharm = supplier("DUOPHARM");
+        assertThat(sodipharm.exchangeProfileVersion()).isEqualTo(2);
+        assertThat(supplier("UBIPHARM").exchangeProfileVersion()).isEqualTo(2);
+        assertThat(duopharm.exchangeProfileVersion()).isEqualTo(2);
+
+        // produit connu par son seul CIP 13 ; Sodipharm parle en CIP 7
+        String tag = String.valueOf(System.nanoTime() % 100000);
+        String cip7 = "39" + String.format("%05d", Integer.parseInt(tag));
+        String cip13 = com.igspharma.purchasing.ExchangeFormats.codeVariants(List.of(cip7)).get(1);
+        UUID pid = product("GROSSISTE Produit " + tag, cip13, 3, 10);
+
+        // BC : fichier « code;quantité; » sans en-tête, code de repli CIP faute de code Sodipharm
+        var order = asDemo(() -> orders.fromSuggestions(new PurchasingDtos.FromSuggestionsRequest(sodipharm.id(),
+                List.of(pid), 15, 30, false)));
+        var file = asDemo(() -> orders.exportCsv(order.id(), false));
+        assertThat(new String(file.content(), StandardCharsets.UTF_8)).isEqualTo(cip13 + ";10;\n");
+
+        // facture CSV Sodipharm sans en-tête : CIP 7 reconnu par son CIP 13, référence de la facture reprise
+        String csv = "1;GROSSISTE PRODUIT " + tag + ";" + cip7 + ";1000.0;1500.0;0.0;4;0;R99" + tag + ";\n"
+                + "2;XQWZ KLOMBRA SIROP;98" + String.format("%05d", Integer.parseInt(tag)) + ";500.0;700.0;18.0;1;0;R99" + tag + ";\n";
+        var d = asDemo(() -> deliveries.importFile(sodipharm.id(), null,
+                new MockMultipartFile("file", "export_facture.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8))));
+        assertThat(d.supplierReference()).isEqualTo("R99" + tag);
+        assertThat(d.profileVersion()).isEqualTo(2);
+        assertThat(d.lines()).hasSize(2);
+        assertThat(d.lines().get(0).productId()).isEqualTo(pid);
+        assertThat(d.lines().get(0).quantity()).isEqualTo(4);
+        assertThat(d.lines().get(0).unitPrice()).isEqualTo(1000);
+        assertThat(d.lines().get(1).productId()).isNull();
+        assertThat(d.lines().get(1).vatRate()).isEqualByComparingTo("18");
+
+        // écran d'import : BL CSV Duopharm déposé sans choisir le fournisseur, reconnu à sa forme
+        byte[] duo = sample("duopharm-bl.csv");
+        var pv = asDemo(() -> deliveryImport.preview(new DeliveryImportService.PreviewRequest("csv", List.of(Map.of("x", "y")),
+                Map.of(), java.util.Base64.getEncoder().encodeToString(duo), null, "Export_BL.csv")));
+        assertThat(pv.head().supplierId()).isEqualTo(duopharm.id());
+        assertThat(pv.head().invoiceNo()).isEqualTo("733073");
+        assertThat(pv.head().date()).isEqualTo(LocalDate.of(2026, 12, 15));
+        assertThat(pv.lines()).hasSize(3);
+        assertThat(pv.columns()).isEmpty();
+        assertThat((String) pv.stats().get("format")).contains("BL CSV");
+
+        // avoir Ubipharm (quantités négatives) : refusé en réception
+        String avoir = "Etablissement;N° Facture;N° ligne;CIP/EAN13;Libellé du produit;Qté commandée;Qté UG;Qté livrée;"
+                + "Prix de cession;Prix public;N° commande;Tva;CIP/EAN13\r\nBEL;914266;1;8003848;CETAMYL 500MG CPR B/20;-10;0;-10;"
+                + "328.0;0.0;59417;0.0;8080518\r\n";
+        byte[] avoirBytes = avoir.getBytes(Charset.forName("windows-1252"));
+        assertThatThrownBy(() -> asDemo(() -> deliveryImport.preview(new DeliveryImportService.PreviewRequest("csv",
+                List.of(Map.of("x", "y")), Map.of(), java.util.Base64.getEncoder().encodeToString(avoirBytes), null,
+                "BLV_914266.csv")))).hasMessageContaining("avoir");
+    }
 }

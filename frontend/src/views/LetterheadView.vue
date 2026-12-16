@@ -58,6 +58,7 @@ import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { useOfficeDoc, download } from '../utils/officeDoc.js';
 import { LH_MODELS, LH_COLORS, LH_K, lhLayers, lhDocxBlob, lhPage, lhDefaults, lhOptions } from '../utils/officeRender.js';
+import { signPdf, SIGNATURE } from '../utils/brand.js';
 import '../assets/office.css';
 
 const session = useSession();
@@ -102,6 +103,7 @@ async function pdf() {
       p.text(o.city + ', le ' + o.dateLong, 188, y0, { align: 'right' }); p.text('À l\'attention de :', 107, y0 + 12);
       p.setFont('helvetica', 'bold'); p.text('Objet :', 22, y0 + 30); p.setFont('helvetica', 'normal'); p.text('Madame, Monsieur,', 22, y0 + 42);
     }
+    signPdf(p, { x: 20, y: 297 - L.fH - 1.6 });
     p.setProperties({ title: 'Papier à en-tête · ' + o.name, creator: 'IGS Pharma' });
     download(p.output('blob'), fileName('pdf'));
   } catch (e) { ui.toast('PDF impossible : ' + e.message, true); }
@@ -118,7 +120,7 @@ async function print() {
   try {
     const o = await opts(), L = await lhLayers(o), im = lhPage(L, o, LH_K, true).toDataURL('image/png');
     const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0'; document.body.appendChild(f);
-    f.contentDocument.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Papier à en-tête</title><style>@page{size:A4 portrait;margin:0}html,body{margin:0}img{display:block;width:210mm;height:297mm}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}</style></head><body><img src="' + im + '"></body></html>');
+    f.contentDocument.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Papier à en-tête</title><style>@page{size:A4 portrait;margin:0}html,body{margin:0}img{display:block;width:210mm;height:297mm}.sg{position:absolute;left:20mm;top:' + (297 - L.fH - 3.6).toFixed(1) + 'mm;font:6.5pt Arial,Helvetica,sans-serif;color:#8a94a0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}</style></head><body><img src="' + im + '"><div class="sg">' + SIGNATURE + '</div></body></html>');
     f.contentDocument.close();
     await new Promise((ok) => setTimeout(ok, 300));
     f.contentWindow.focus(); f.contentWindow.print();

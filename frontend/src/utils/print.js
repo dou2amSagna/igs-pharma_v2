@@ -1,6 +1,7 @@
 // Impression des reçus (80 mm / 100 mm / A4), tickets de dispensation, résumés de caisse et rapports.
 import { num, money, fmtDate, statusLabel } from './format.js';
 import { saleDocHtml, invoiceHtml, quoteDoc } from './invoiceDoc.js';
+import { signHtml } from './brand.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -14,7 +15,7 @@ export function printHtml(html) {
     document.body.appendChild(f);
   }
   const doc = f.contentWindow.document;
-  doc.open(); doc.write(html); doc.close();
+  doc.open(); doc.write(signHtml(html)); doc.close();
   setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); }, 350);
 }
 

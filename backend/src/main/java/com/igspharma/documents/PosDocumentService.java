@@ -58,7 +58,8 @@ public class PosDocumentService {
         model.put("title", "TICKET");
         model.put("qr", PdfService.qrDataUri(signer.verificationUrl(saleId), 220));
         int extra = s.lines().size() * 9 + s.payments().size() * 4 + (s.payerAmount() > 0 ? 10 : 0);
-        model.put("pageHeight", 135 + extra);
+        // + 6 mm : ligne « Généré par IGS Pharma » ajoutée en bas de chaque document (PdfService)
+        model.put("pageHeight", 141 + extra);
         return pdf.render("receipt", model);
     }
 

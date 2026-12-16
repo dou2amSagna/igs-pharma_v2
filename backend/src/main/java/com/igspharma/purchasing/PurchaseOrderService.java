@@ -294,7 +294,8 @@ public class PurchaseOrderService {
         List<String> missing = ls.stream().filter(l -> !mapped.containsKey(l.getProductId())).map(PurchaseOrderLine::getLabel).toList();
         if (!missing.isEmpty() && !allowPartial) {
             throw new ApiException(ErrorCode.UNMAPPED_CODES, missing.size() + " article(s) sans code "
-                    + format.codeType() + " pour " + s.getName(), GlobalExceptionHandler.details("articles", missing));
+                    + ExchangeFormats.orderCodeTypes(format).stream().map(Enum::name).collect(Collectors.joining(" / "))
+                    + " pour " + s.getName(), GlobalExceptionHandler.details("articles", missing));
         }
         List<ExchangeFormats.OrderRow> rows = ls.stream().filter(l -> mapped.containsKey(l.getProductId()))
                 .map(l -> new ExchangeFormats.OrderRow(mapped.get(l.getProductId()), l.getLabel(), l.getQuantity(),
@@ -389,9 +390,17 @@ public class PurchaseOrderService {
         if (profile.isEmpty() || profile.get().getConfig().order() == null || ls.isEmpty()) {
             return Map.of();
         }
-        CodeType type = CodeType.valueOf(profile.get().getConfig().order().codeType());
-        return codes.codesFor(productsById(ls.stream().map(PurchaseOrderLine::getProductId).toList()).values(), type,
-                s.getId(), s.getGlobalSupplierId());
+        // type de code de l'extranet, puis ceux de repli (code fournisseur absent : CIP, puis EAN…)
+        Map<UUID, Product> byId = productsById(ls.stream().map(PurchaseOrderLine::getProductId).toList());
+        Map<UUID, String> out = new HashMap<>();
+        for (CodeType type : ExchangeFormats.orderCodeTypes(profile.get().getConfig().order())) {
+            List<Product> todo = byId.values().stream().filter(p -> !out.containsKey(p.getId())).toList();
+            if (todo.isEmpty()) {
+                break;
+            }
+            codes.codesFor(todo, type, s.getId(), s.getGlobalSupplierId()).forEach(out::putIfAbsent);
+        }
+        return out;
     }
 
     private Map<UUID, Product> productsById(Collection<UUID> ids) {

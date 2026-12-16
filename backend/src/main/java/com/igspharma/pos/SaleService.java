@@ -891,6 +891,31 @@ public class SaleService {
         }
     }
 
+    /**
+     * Client inscrit sur la facture d'une vente faite sans client du fichier (« Client fidèle » par défaut) : nom et
+     * téléphone saisis au moment d'imprimer ou d'envoyer la facture, gardés pour les réimpressions. Le reçu n'en dépend
+     * pas. Refusé pour une vente rattachée à un client enregistré (c'est sa fiche qui fait foi).
+     */
+    @Transactional
+    public SaleResponse setInvoiceContact(UUID id, SaleDtos.InvoiceContactRequest req) {
+        Sale s = load(id);
+        if (s.getCustomerId() != null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Vente d'un client enregistré : modifiez plutôt sa fiche client");
+        }
+        if (s.getStatus() != SaleStatus.COMPLETED && s.getStatus() != SaleStatus.VOIDED) {
+            throw new ApiException(ErrorCode.SALE_STATE, "Seule une vente encaissée a une facture");
+        }
+        String name = req.name() == null || req.name().isBlank() ? null : req.name().trim().replaceAll("\\s+", " ");
+        String phone = req.phone() == null || req.phone().isBlank() ? null : req.phone().trim();
+        String before = s.getCustomerName();
+        s.setCustomerName(name);
+        s.setCustomerPhone(phone);
+        sales.save(s);
+        audit.record("SALE_INVOICE_CONTACT", "Sale", s.getId(), Map.of("number", String.valueOf(s.getNumber()),
+                "before", String.valueOf(before), "after", String.valueOf(name)));
+        return get(id);
+    }
+
     // ================================================================ lecture
 
     @Transactional(readOnly = true)

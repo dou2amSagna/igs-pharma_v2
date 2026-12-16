@@ -41,11 +41,11 @@
       <tbody><template v-for="o in d.orders" :key="o.ref"><tr>
         <td><b>{{ o.ref }}</b><br><small class="muted">{{ o.mode === 'simulation' ? 'Simulation' : 'Transmission réelle' }}{{ o.relOf ? ' · relance de ' + o.relOf : '' }}</small></td><td>{{ o.supName || supName(o.sup) }}<br><small class="muted">{{ o.tour }}</small></td><td>{{ when(o.at) }}<br><small class="muted">{{ o.by }}</small></td>
         <td class="num">{{ o.lines.length }}</td><td class="num">{{ o.lines.reduce((a, l) => a + l.served, 0) }}/{{ o.lines.reduce((a, l) => a + l.qty, 0) }}</td><td class="num"><b :style="{ color: miss(o) ? 'var(--danger)' : '' }">{{ miss(o) }}</b></td>
-        <td><span class="pill" :class="{ ok: o.status === 'Servie' || o.status === 'Réceptionnée', warn: o.status === 'Partielle' || o.status === 'Non servie' }">{{ o.status }}</span></td>
-        <td style="white-space:nowrap"><button class="btn secondary sm" @click="det = det === o.ref ? null : o.ref">{{ det === o.ref ? 'Fermer' : 'Détail' }}</button> <button v-if="o.status !== 'Réceptionnée' && o.lines.some((l) => l.served > 0)" class="btn primary sm" @click="receive(o)">Réceptionner</button></td></tr>
+        <td><span class="pill" :class="{ ok: o.status === 'Servie' || o.status === 'Réceptionnée', warn: o.status === 'Partielle' || o.status === 'Non servie' }" :title="o.status === 'Transmise' ? 'Commande acceptée par le répartiteur : les quantités servies arrivent avec le BL' : ''">{{ o.status }}</span></td>
+        <td style="white-space:nowrap"><button class="btn secondary sm" @click="det = det === o.ref ? null : o.ref">{{ det === o.ref ? 'Fermer' : 'Détail' }}</button> <button v-if="o.status !== 'Réceptionnée' && o.lines.some((l) => l.served > 0 || l.wait)" class="btn primary sm" @click="receive(o)">Réceptionner</button></td></tr>
         <tr v-if="det === o.ref"><td colspan="8" style="background:var(--card2)">
           <table class="dt" style="margin-bottom:10px"><thead><tr><th>Produit</th><th class="num">Commandé</th><th class="num">Servi</th><th class="num">Prix</th><th>Réponse</th></tr></thead>
-            <tbody><tr v-for="l in o.lines" :key="l.id"><td>{{ l.name }}<br><small class="muted">{{ l.ean }}</small></td><td class="num">{{ l.qty }}</td><td class="num"><b :style="{ color: l.served < l.qty ? 'var(--danger)' : '' }">{{ l.served }}</b></td><td class="num">{{ l.prix ? m(l.prix) : '—' }}</td><td style="font-size:12.5px">{{ l.note || 'Servi' }}</td></tr></tbody></table>
+            <tbody><tr v-for="l in o.lines" :key="l.id"><td>{{ l.name }}<br><small class="muted">{{ l.ean }}</small></td><td class="num">{{ l.qty }}</td><td class="num"><b v-if="l.wait" class="muted" title="Quantité servie indiquée sur le BL">—</b><b v-else :style="{ color: l.served < l.qty ? 'var(--danger)' : '' }">{{ l.served }}</b></td><td class="num">{{ l.prix ? m(l.prix) : '—' }}</td><td style="font-size:12.5px">{{ l.note || 'Servi' }}</td></tr></tbody></table>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><template v-if="miss(o)"><span style="font-size:13px">Relancer les {{ miss(o) }} manquant(s) chez</span><button v-for="s in active.filter((x) => x.id !== o.sup)" :key="s.id" class="btn secondary sm" @click="relance(o, s.id)">{{ s.name }}</button></template>
             <button class="btn secondary sm" @click="xml = { t: 'Message envoyé · ' + o.ref, x: o.req }">Message envoyé</button><button class="btn secondary sm" @click="xml = { t: 'Réponse du répartiteur · ' + o.ref, x: o.res }">Réponse reçue</button></div>
         </td></tr></template></tbody></table></div>
@@ -53,24 +53,25 @@
   </template>
 
   <template v-if="tab === 'rep'">
-    <p class="fHint" style="margin:0 0 12px">Les répartiteurs sont vos fournisseurs (menu Fournisseurs). Chacun vous fournit ses paramètres Pharma ML : identifiant officine, identifiant et code répartiteur, adresse (URL) du serveur, identifiant de connexion, mot de passe et clé de cryptage. <b>Simulation</b> : réponses fictives pour s'entraîner. <b>Réel</b> : transmission par le serveur IGS au serveur du répartiteur (https uniquement).</p>
-    <div v-for="s in sups" :key="s.id" class="pmlSup"><header><div><b style="font-size:15.5px">{{ s.name }}</b> <span class="pill" :class="cfg(s.id).on ? 'ok' : ''">{{ cfg(s.id).on ? 'Actif' : 'Inactif' }}</span> <span class="pill" :class="cfg(s.id).mode === 'reel' ? 'warn' : ''">{{ cfg(s.id).mode === 'reel' ? 'Réel' : 'Simulation' }}</span></div>
+    <p class="fHint" style="margin:0 0 12px">Les répartiteurs sont vos fournisseurs (menu Fournisseurs). Chacun vous fournit ses paramètres Pharma ML (sur son extranet, rubrique Pharma ML du compte) : identifiant officine, code et identifiant répartiteur, adresse (URL) du serveur et clé secrète. <b>Simulation</b> : réponses fictives pour s'entraîner. <b>Réel</b> : transmission par le serveur IGS au serveur du répartiteur, message signé avec la clé (la clé elle-même ne circule jamais). <b>Tester la connexion</b> vérifie le serveur et la signature sans rien commander.</p>
+    <div v-for="s in sups" :key="s.id" class="pmlSup"><header><div><b style="font-size:15.5px">{{ s.name }}</b> <span class="pill" :class="cfg(s.id).on ? 'ok' : ''">{{ cfg(s.id).on ? 'Actif' : 'Inactif' }}</span> <span class="pill" :class="cfg(s.id).mode === 'reel' ? 'warn' : ''">{{ cfg(s.id).mode === 'reel' ? 'Réel' : 'Simulation' }}</span> <span v-if="cfg(s.id).mode === 'reel' && (srv[s.id] || {}).sig" class="pill ok" :title="'Signature reconnue au test de connexion : ' + srv[s.id].sig">Signature vérifiée</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn secondary sm" @click="cfg(s.id).on = !cfg(s.id).on; doc.save()">{{ cfg(s.id).on ? 'Désactiver' : 'Activer' }}</button><button class="btn secondary sm" :disabled="!!busy" @click="test(s.id)">{{ busy === 'test' + s.id ? 'Essai…' : 'Tester la connexion' }}</button><button class="btn ghost sm" @click="open[s.id] = !open[s.id]">{{ open[s.id] ? 'Replier' : 'Paramètres' }}</button></div></header>
       <div v-if="open[s.id]"><div class="grid2" style="gap:0 14px">
         <div class="field"><label>Mode</label><select v-model="cfg(s.id).mode" @change="doc.save"><option value="simulation">Simulation (entraînement)</option><option value="reel">Réel (serveur du répartiteur)</option></select></div>
-        <div class="field"><label>Version du protocole</label><select v-model="cfg(s.id).version" @change="doc.save"><option>2.1</option><option>3.0</option></select></div>
+        <div class="field"><label>Version du protocole</label><select v-model="cfg(s.id).version" @change="doc.save"><option value="1.0">1.0 (CSRP : Sodipharm…)</option><option value="3.0">3.0 (SRP)</option></select></div>
         <div class="field"><label>Identifiant officine</label><input v-model="cfg(s.id).idOff" type="text" @change="doc.save"></div>
         <div class="field"><label>Code répartiteur</label><input v-model="cfg(s.id).code" type="text" @change="doc.save"></div>
         <div class="field"><label>Identifiant répartiteur</label><input v-model="cfg(s.id).idRep" type="text" @change="doc.save"></div>
         <div class="field"><label>Identifiant de connexion</label><input v-model="cfg(s.id).login" type="text" autocomplete="off" @change="doc.save"></div>
         <div class="field" style="grid-column:1/-1"><label>URL principale</label><input v-model="cfg(s.id).url" type="url" placeholder="https://… fournie par le répartiteur" @change="doc.save"></div>
         <div class="field" style="grid-column:1/-1"><label>URL de secours</label><input v-model="cfg(s.id).url2" type="url" placeholder="facultatif" @change="doc.save"></div>
+        <label class="field" style="grid-column:1/-1;display:flex;gap:8px;align-items:center;font-size:13px"><input v-model="cfg(s.id).http" type="checkbox" style="width:auto" @change="doc.save">Serveur en http (non chiffré) : à cocher seulement si le répartiteur ne propose pas https (cas de Sodipharm)</label>
         <div class="field"><label>Mot de passe {{ secHint(s.id, 'hasPwd') }}</label><input v-model="sec(s.id).pwd" type="password" autocomplete="new-password" placeholder="laisser vide pour ne pas changer"></div>
-        <div class="field"><label>Clé de cryptage {{ secHint(s.id, 'hasKey') }}</label><input v-model="sec(s.id).key" type="password" autocomplete="new-password" placeholder="laisser vide pour ne pas changer"></div>
+        <div class="field"><label>Clé secrète {{ secHint(s.id, 'hasKey') }}</label><input v-model="sec(s.id).key" type="password" autocomplete="new-password" placeholder="laisser vide pour ne pas changer"></div>
         <div class="field"><label>Heure limite, livraison du midi</label><input v-model="cfg(s.id).cut1" type="text" placeholder="10:30" @change="doc.save"></div>
         <div class="field"><label>Heure limite, livraison du soir</label><input v-model="cfg(s.id).cut2" type="text" placeholder="16:00" @change="doc.save"></div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn primary sm" :disabled="!sec(s.id).pwd && !sec(s.id).key" @click="saveSec(s.id)">Enregistrer les accès</button><small class="muted">Mot de passe et clé gardés chiffrés sur le serveur, jamais renvoyés aux postes.</small></div></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn primary sm" :disabled="!sec(s.id).pwd && !sec(s.id).key" @click="saveSec(s.id)">Enregistrer les accès</button><small class="muted">Mot de passe et clé gardés chiffrés sur le serveur, jamais renvoyés aux postes. Identifiant de connexion et mot de passe : seulement si le répartiteur en demande.</small></div></div>
     </div>
     <p v-if="!sups.length" class="fHint">Aucun fournisseur actif : créez vos répartiteurs dans le menu Fournisseurs.</p>
     <div v-if="msg" class="fHint">{{ msg }}</div>
@@ -84,7 +85,7 @@
       <p v-else class="fHint" style="padding:14px;margin:0">Aucun échange pour l'instant.</p></div>
   </template>
 
-  <div v-if="xml" class="card" style="margin-top:14px"><div class="cardHead"><h3>{{ xml.t }}</h3><button class="btn secondary sm" @click="xml = null">Fermer</button></div><div class="cardBody"><div class="pmlXml">{{ xml.x || '(vide)' }}</div><p class="fHint" style="margin:8px 0 0">Message au format XML d'IGS Pharma, structuré comme un échange Pharma ML. Le format exact et la signature se valident avec chaque répartiteur avant la mise en service réelle.</p></div></div>
+  <div v-if="xml" class="card" style="margin-top:14px"><div class="cardHead"><h3>{{ xml.t }}</h3><button class="btn secondary sm" @click="xml = null">Fermer</button></div><div class="cardBody"><div class="pmlXml">{{ xml.x || '(vide)' }}</div><p class="fHint" style="margin:8px 0 0">Message Pharma ML (enveloppe CSRP 1.0 ou SRP 3.0) tel qu'envoyé au répartiteur ; en simulation, aperçu du message qui partirait.</p></div></div>
 </template>
 
 <script setup>
@@ -134,10 +135,10 @@ function keep() { try { localStorage.setItem(LINES_KEY, JSON.stringify(lines.val
 
 const sups = computed(() => suppliers.value.filter((s) => s.Status === 'Active').map((s) => ({ id: s.SupplierID, name: s.SupplierName })));
 const DEFAULT_ON = /laborex|ubipharm|duopharm|sodipharm|copharmed/i;
-const blankCfg = (s) => ({ on: !!(s && DEFAULT_ON.test(s.name)), mode: 'simulation', code: s ? s.name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() : '', idRep: '', idOff: '', url: '', url2: '', login: '', version: '2.1', cut1: '10:30', cut2: '16:00' });
+const blankCfg = (s) => ({ on: !!(s && DEFAULT_ON.test(s.name)), mode: 'simulation', code: s ? s.name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() : '', idRep: '', idOff: '', url: '', url2: '', login: '', version: '1.0', http: false, cut1: '10:30', cut2: '16:00' });
 /** Paramètres d'un répartiteur (créés par ensureCfg, jamais pendant l'affichage). */
 const cfg = (id) => d.cfg[id] || blankCfg(sups.value.find((x) => x.id === id));
-function ensureCfg() { sups.value.forEach((s) => { if (!d.cfg[s.id]) d.cfg[s.id] = blankCfg(s); }); }
+function ensureCfg() { sups.value.forEach((s) => { if (!d.cfg[s.id]) d.cfg[s.id] = blankCfg(s); else if (d.cfg[s.id].version !== '1.0' && d.cfg[s.id].version !== '3.0') d.cfg[s.id].version = '1.0'; }); }
 watch(() => [sups.value.length, doc.state.version, doc.state.ready], ensureCfg, { immediate: true });
 const active = computed(() => sups.value.filter((s) => cfg(s.id).on));
 const supName = (id) => (sups.value.find((s) => s.id === id) || {}).name || 'Répartiteur';
@@ -149,7 +150,7 @@ const hits = computed(() => {
 });
 const hasAv = computed(() => lines.value.some((l) => Object.keys(l.av).length));
 const groups = computed(() => { const g = {}; lines.value.filter((l) => l.qty > 0 && l.sup).forEach((l) => { (g[l.sup] = g[l.sup] || []).push(l); }); return Object.entries(g).map(([sup, ls]) => ({ sup, lines: ls })); });
-const miss = (o) => o.lines.reduce((a, l) => a + Math.max(0, l.qty - l.served), 0);
+const miss = (o) => o.lines.reduce((a, l) => a + (l.wait ? 0 : Math.max(0, l.qty - l.served)), 0);
 const stats = computed(() => {
   const lim = Date.now() - 30 * 864e5, o = d.orders.filter((x) => x.at >= lim);
   const qt = o.reduce((a, x) => a + x.lines.reduce((b, l) => b + l.qty, 0), 0), sv = o.reduce((a, x) => a + x.lines.reduce((b, l) => b + l.served, 0), 0);
@@ -193,7 +194,10 @@ async function codesOf(sup) {
   return codes[sup];
 }
 function xmlOf(sup, kind, ls, ref, cds) {
-  const c = cfg(sup), e = escHtml;
+  const c = cfg(sup), e = escHtml, v3 = c.version === '3.0', d0 = new Date().toISOString().slice(0, 19);
+  const code = (l) => (/^\d{7}$|^\d{13}$/.test(cds[l.id] || '') ? cds[l.id] : l.ean || '');
+  const lines = kind === 'commande' ? '<COMMANDE Ref_Cde_Client="' + e(ref) + '">' + (v3 ? '' : '<NORMALE>') + ls.map((l, i) => '\n        <' + (v3 ? 'LIGNE_CDE' : 'LIGNE_N') + ' Num_Ligne="' + (i + 1) + '" Type_Codification="' + (code(l).length === 7 ? (v3 ? 'CIP/ACL7' : 'CIP39') : 'EAN13') + '" Code_Produit="' + e(code(l)) + '" Quantite="' + l.qty + '" />').join('') + '\n      ' + (v3 ? '' : '</NORMALE>') + '</COMMANDE>' : '';
+  if (kind !== 'dispo') return '<?xml version="1.0" encoding="UTF-8"?>\n<' + (v3 ? 'SRP_ENVELOPPE xmlns="urn:x-srp:fr.srp.protocole:enveloppe-v30"' : 'CSRP_ENVELOPPE xmlns="urn:x-csrp:fr.csrp.protocole:enveloppe"') + ' Nature_Action="REQ_EMISSION" Version_Protocole="' + (v3 ? '3.0.0.0' : '1.0.0.0') + '" Id_Logiciel="IGSPHARMA" Version_Logiciel="2.0.0.0" Usage="' + (kind === 'test' ? 'T' : 'P') + '">\n  <ENTETE><EMETTEUR Nature="OF" Code="00" Id="' + e(c.idOff) + '" /><RECEPTEUR Nature="RE" Code="' + e(c.code) + '" Id="' + e(c.idRep) + '" /><DATE>' + d0 + '</DATE></ENTETE>\n  <CORPS><MESSAGE_OFFICINE>\n    <ENTETE><EMETTEUR Nature_Partenaire="OF" Id_Client="' + e(c.idOff) + '" /><DESTINATAIRE Nature_Partenaire="RE" Code_Societe="' + e(c.code) + '" Id_Societe="' + e(c.idRep) + '" /></ENTETE>\n    <CORPS>' + lines + '</CORPS>\n  </MESSAGE_OFFICINE></CORPS>\n</' + (v3 ? 'SRP_ENVELOPPE' : 'CSRP_ENVELOPPE') + '>\n<!-- en-tête HTTP Content-PharmaML : empreinte MD5 calculée avec la clé secrète -->';
   return '<?xml version="1.0" encoding="UTF-8"?>\n<PHARMAML version="' + e(c.version || '2.1') + '" type="' + ({ dispo: 'INTERROGATION_DISPONIBILITE', commande: 'COMMANDE', test: 'TEST' }[kind]) + '">\n  <ENTETE>\n    <ID_OFFICINE>' + e(c.idOff) + '</ID_OFFICINE>\n    <ID_REPARTITEUR>' + e(c.idRep) + '</ID_REPARTITEUR>\n    <CODE_REPARTITEUR>' + e(c.code) + '</CODE_REPARTITEUR>\n    <OFFICINE>' + e(session.settings && session.settings.BusinessName) + '</OFFICINE>\n'
     + (ref ? '    <REF_COMMANDE>' + e(ref) + '</REF_COMMANDE>\n' : '') + '    <DATE>' + new Date().toISOString() + '</DATE>\n    <LOGICIEL>IGS Pharma</LOGICIEL>\n  </ENTETE>\n  <LIGNES>\n'
     + ls.map((l, i) => '    <LIGNE NUM="' + (i + 1) + '">\n      <CODE_PRODUIT TYPE="EAN13">' + e(l.ean) + '</CODE_PRODUIT>\n      <CODE_REPARTITEUR>' + e(cds[l.id] || '') + '</CODE_REPARTITEUR>\n      <LIBELLE>' + e(l.name) + '</LIBELLE>\n      <QUANTITE>' + l.qty + '</QUANTITE>\n    </LIGNE>').join('\n') + (ls.length ? '\n' : '') + '  </LIGNES>\n</PHARMAML>';
@@ -226,8 +230,10 @@ async function call(sup, kind, ls, ref) {
     if (c.mode === 'reel') {
       if (!c.url) throw new Error('URL du serveur ' + supName(sup) + ' non renseignée (onglet Répartiteurs).');
       const r = await java.post('/pharmaml/send', { sup, kind, ref: ref || null, lines: ls.map((l) => ({ productId: l.id, ean: l.ean, code: cds[l.id] || '', name: l.name, qty: l.qty })),
-        cfg: { mode: c.mode, code: c.code, idRep: c.idRep, idOff: c.idOff, url: c.url, url2: c.url2, login: c.login, version: c.version } });
-      entry.req = r.req || entry.req; entry.res = r.res || '';
+        cfg: { mode: c.mode, code: c.code, idRep: c.idRep, idOff: c.idOff, url: c.url, url2: c.url2, login: c.login, version: c.version, http: !!c.http } });
+      entry.req = r.req || entry.req; entry.res = r.res || ''; entry.info = r.info || '';
+      if (r.ok === false) throw new Error(r.info || 'Échange refusé par le répartiteur');
+      if (kind === 'test') java.get('/pharmaml/config').then((x) => { srv.value = x || {}; }).catch(() => {});
       out = (r.lines || []).map((x) => ({ st: x.st || 'ok', q: +x.q || 0, served: x.served != null ? +x.served : undefined, prix: +x.prix || 0, note: x.note || '' }));
     } else {
       await new Promise((ok) => setTimeout(ok, 350 + Math.random() * 400));
@@ -235,18 +241,19 @@ async function call(sup, kind, ls, ref) {
       if (kind === 'commande') out.forEach((r, i) => { r.served = r.st === 'ok' ? ls[i].qty : Math.min(ls[i].qty, r.q); });
       entry.res = simXml(sup, kind, out, ref);
     }
-    entry.ok = true; await log(); return { out, entry };
+    entry.ok = true; await log(); return { out, entry, info: entry.info || '' };
   } catch (e) { entry.err = e.message; await log(); throw e; }
 }
 async function test(sup) {
   busy.value = 'test' + sup; msg.value = '';
-  try { await call(sup, 'test', [], ''); msg.value = supName(sup) + ' : connexion réussie' + (cfg(sup).mode === 'simulation' ? ' (simulation).' : '.'); } catch (e) { msg.value = supName(sup) + ' : ' + e.message; }
+  try { const { info } = await call(sup, 'test', [], ''); msg.value = supName(sup) + ' : connexion réussie' + (cfg(sup).mode === 'simulation' ? ' (simulation).' : ' · ' + info); } catch (e) { msg.value = supName(sup) + ' : ' + e.message; }
   busy.value = '';
 }
 async function dispo(all) {
-  const list = all ? active.value.map((s) => s.id) : [...new Set(lines.value.map((l) => l.sup).filter(Boolean))];
+  const asked = all ? active.value.map((s) => s.id) : [...new Set(lines.value.map((l) => l.sup).filter(Boolean))];
+  const list = asked.filter((sup) => cfg(sup).mode !== 'reel');
   busy.value = all ? 'dispoAll' : 'dispo1'; err.value = '';
-  const errs = [];
+  const errs = asked.filter((sup) => cfg(sup).mode === 'reel').map((sup) => supName(sup) + ' : interrogation de disponibilité non proposée en Pharma ML réel (la réponse à la commande donne les quantités servies)');
   await Promise.all(list.map(async (sup) => {
     const ls = all ? lines.value : lines.value.filter((l) => l.sup === sup);
     try { const { out } = await call(sup, 'dispo', ls, ''); out.forEach((r, i) => { if (ls[i]) ls[i].av[sup] = { st: r.st, q: r.q, prix: r.prix, note: r.note }; }); } catch (e) { errs.push(supName(sup) + ' : ' + e.message); }
@@ -279,16 +286,16 @@ async function transmit() {
     await doc.commit((x) => { x.seq = (x.seq || 0) + 1; ref = 'PML-' + todayStr().replace(/-/g, '') + '-' + String(x.seq).padStart(4, '0'); });
     try {
       const { out, entry } = await call(g.sup, 'commande', g.lines, ref);
-      const ls = g.lines.map((l, i) => { const r = out[i] || {}; const served = Math.max(0, Math.min(l.qty, r.served != null ? r.served : (r.st === 'ok' ? l.qty : r.q || 0))); return { id: l.id, name: l.name, ean: l.ean, qty: l.qty, served, prix: r.prix || 0, note: served < l.qty ? (r.note || 'Manquant') : '' }; });
-      const sv = ls.reduce((a, l) => a + l.served, 0), qt = ls.reduce((a, l) => a + l.qty, 0);
-      const order = { ref, sup: g.sup, supName: supName(g.sup), at: Date.now(), by: (session.user && session.user.name) || '', mode: cfg(g.sup).mode, tour: tourOf(g.sup), lines: ls, status: sv === qt ? 'Servie' : sv ? 'Partielle' : 'Non servie', relOf: relOf.value || '', req: cut(entry.req), res: cut(entry.res) };
+      const ls = g.lines.map((l, i) => { const r = out[i] || {}; const wait = r.st === 'attente'; const served = wait ? 0 : Math.max(0, Math.min(l.qty, r.served != null ? r.served : (r.st === 'ok' ? l.qty : r.q || 0))); return { id: l.id, name: l.name, ean: l.ean, qty: l.qty, served, wait, prix: r.prix || 0, note: wait ? (r.note || 'En attente du BL') : served < l.qty ? (r.note || 'Manquant') : '' }; });
+      const sv = ls.reduce((a, l) => a + l.served, 0), qt = ls.reduce((a, l) => a + l.qty, 0), waiting = ls.every((l) => l.wait);
+      const order = { ref, sup: g.sup, supName: supName(g.sup), at: Date.now(), by: (session.user && session.user.name) || '', mode: cfg(g.sup).mode, tour: tourOf(g.sup), lines: ls, status: waiting ? 'Transmise' : sv === qt ? 'Servie' : sv ? 'Partielle' : 'Non servie', relOf: relOf.value || '', req: cut(entry.req), res: cut(entry.res) };
       const rel = relOf.value;
       await doc.commit((x) => {
         if (!x.orders.some((o) => o.ref === ref)) x.orders.unshift(order);
         if (x.orders.length > 200) x.orders.length = 200;
         if (rel) { const o = x.orders.find((y) => y.ref === rel); if (o) o.relanced = true; }
       });
-      done.push(supName(g.sup) + ' ' + ref + ' (' + sv + '/' + qt + ' servis)');
+      done.push(supName(g.sup) + ' ' + ref + (waiting ? ' (acceptée, quantités sur le BL)' : ' (' + sv + '/' + qt + ' servis)'));
       const ids = new Set(g.lines.map((l) => l.id)); lines.value = lines.value.filter((l) => !(ids.has(l.id) && l.sup === g.sup));
     } catch (e) { errs.push(supName(g.sup) + ' : ' + e.message); }
   }
@@ -308,7 +315,7 @@ async function relance(o, sup) {
 }
 /** Réception : saisie manuelle du BL préremplie (Achat - BL) avec les quantités servies et les prix du répartiteur. */
 async function receive(o) {
-  const prefill = { supplierId: o.sup, supplierName: o.supName || supName(o.sup), invoiceNo: o.ref, notes: 'Pharma ML ' + o.ref, lines: o.lines.filter((l) => l.served > 0).map((l) => ({ productId: l.id, name: l.name, qty: l.served, rate: l.prix || 0 })) };
+  const prefill = { supplierId: o.sup, supplierName: o.supName || supName(o.sup), invoiceNo: o.ref, notes: 'Pharma ML ' + o.ref, lines: o.lines.filter((l) => l.served > 0 || l.wait).map((l) => ({ productId: l.id, name: l.name, qty: l.wait ? l.qty : l.served, rate: l.prix || 0 })) };
   try { sessionStorage.setItem('igs.blPrefill', JSON.stringify(prefill)); } catch (e) { ui.error(e); return; }
   await doc.commit((x) => { const y = x.orders.find((z) => z.ref === o.ref); if (y) y.status = 'Réceptionnée'; });
   ui.toast('Réception préparée : vérifiez les quantités, saisissez lots et péremptions, puis enregistrez l\'entrée en stock.');

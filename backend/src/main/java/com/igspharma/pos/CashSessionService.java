@@ -155,6 +155,17 @@ public class CashSessionService {
                         + (s.getTeam() == null ? "" : " (équipe " + s.getTeam() + ")")
                         + "\nFond de caisse : " + com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()),
                 seller.userId(), "CashSession", s.getId().toString());
+        // e-mail au titulaire pour chaque ouverture (archive de la pharmacie, même s'il ouvre lui-même)
+        ownerAlerts.email("CASH_SESSION_OPENED", "Ouverture de la caisse " + s.getNumber() + " · " + ownerAlerts.pharmacyName(),
+                com.igspharma.notification.MailTemplates.card(ownerAlerts.pharmacyName(), "Caisse " + s.getNumber() + " ouverte")
+                        .para(seller.name() + " a ouvert une caisse.")
+                        .row("Caisse", s.getNumber())
+                        .row("Ouverte par", seller.name())
+                        .row("Le", ownerAlerts.dateTime(Instant.now()))
+                        .row("Équipe", s.getTeam() == null ? null : teamLabel(s.getTeam()))
+                        .row("Fond de caisse", com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()))
+                        .button("Suivre les caisses", ownerAlerts.link("/shifts"))
+                        .html(), List.of(), "CashSession", s.getId().toString());
         return toResponse(s);
     }
 
@@ -245,6 +256,7 @@ public class CashSessionService {
         ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, counted, difference,
                 req.differenceReason()), seller.userId(), "CashSession", s.getId().toString(),
                 com.igspharma.whatsapp.WhatsAppAttachments.CASH_REPORT, s.getId().toString());
+        closeEmail(s, summary, expected, counted, difference, req.differenceReason());
         audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "expected", expected, "counted", counted, "difference", difference, "floatIncluded", floatIncluded,
                 "floatSetAside", setAside));
@@ -385,6 +397,74 @@ public class CashSessionService {
         // seule la part rendue en espèces sort du tiroir (un avoir peut être réparti entre espèces et Wave…)
         long cashRefunds = creditNotes.findBySessionId(s.getId()).stream().mapToLong(c -> c.refundedBy("CASH")).sum();
         return s.getOpeningFloat() + cashSales + cashCollected + in - out - cashRefunds;
+    }
+
+    /**
+     * E-mail de clôture au titulaire : chiffres clés de la caisse et rapport de clôture complet en PDF joint (produit au
+     * moment de l'envoi, comme pour WhatsApp).
+     */
+    private void closeEmail(CashSession s, Map<String, Object> sum, long expected, long counted, long difference, String why) {
+        long movesIn = ((Number) sum.getOrDefault("cashIn", 0L)).longValue();
+        long movesOut = ((Number) sum.getOrDefault("cashOut", 0L)).longValue();
+        var card = com.igspharma.notification.MailTemplates.card(ownerAlerts.pharmacyName(), "Caisse " + s.getNumber() + " clôturée")
+                .para(s.getCashierName() + " a clôturé sa caisse. Le rapport de clôture complet est joint en PDF.")
+                .row("Caisse", s.getNumber())
+                .row("Caissier", s.getCashierName())
+                .row("Équipe", s.getTeam() == null ? null : teamLabel(s.getTeam()))
+                .row("Ouverture", ownerAlerts.dateTime(s.getOpenedAt()))
+                .row("Clôture", ownerAlerts.dateTime(s.getClosedAt()))
+                .row("Ventes", String.valueOf(sum.getOrDefault("salesCount", 0)))
+                .row("Chiffre d'affaires", money(sum.get("revenue")))
+                .row("Fond de caisse", com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()))
+                .row("Recette nette espèces", com.igspharma.notification.OwnerAlertService.money(
+                        netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)))
+                .row("Espèces attendues", com.igspharma.notification.OwnerAlertService.money(expected))
+                .row("Espèces comptées", com.igspharma.notification.OwnerAlertService.money(counted))
+                .row("Écart", difference == 0 ? "Aucun" : (difference > 0 ? "+" : "")
+                        + com.igspharma.notification.OwnerAlertService.money(difference));
+        if (sum.get("byPaymentMethod") instanceof Map<?, ?> byMethod) {
+            byMethod.forEach((k, v) -> card.row("Encaissé · " + methodLabel(String.valueOf(k)), money(v)));
+        }
+        if (difference != 0) {
+            card.warn("Écart de caisse", (difference > 0 ? "Excédent de " : "Manque de ")
+                    + com.igspharma.notification.OwnerAlertService.money(Math.abs(difference))
+                    + (why == null || why.isBlank() ? "" : ". Motif donné : " + why.trim()));
+        }
+        card.button("Voir les caisses", ownerAlerts.link("/shifts"));
+        ownerAlerts.email("CASH_SESSION_CLOSED", (difference == 0 ? "Clôture" : "Clôture avec écart") + " de la caisse "
+                        + s.getNumber() + " · " + ownerAlerts.pharmacyName(), card.html(),
+                List.of(com.igspharma.notification.NotificationService.Doc.rendered(
+                        com.igspharma.whatsapp.WhatsAppAttachments.CASH_REPORT, s.getId().toString(),
+                        "Cloture_caisse_" + s.getNumber() + ".pdf")),
+                "CashSession", s.getId().toString());
+    }
+
+    private static String money(Object v) {
+        return v instanceof Number n ? com.igspharma.notification.OwnerAlertService.money(n.longValue()) : null;
+    }
+
+    private static String teamLabel(String team) {
+        return switch (team) {
+            case "MATIN" -> "Matin";
+            case "SOIR" -> "Soir";
+            case "GARDE" -> "Garde";
+            case "JOURNEE" -> "Journée";
+            default -> team.charAt(0) + team.substring(1).toLowerCase(java.util.Locale.FRENCH);
+        };
+    }
+
+    private static String methodLabel(String code) {
+        return switch (code) {
+            case "CASH" -> "espèces";
+            case "WAVE" -> "Wave";
+            case "ORANGE_MONEY", "OM" -> "Orange Money";
+            case "FREE_MONEY" -> "Free Money";
+            case "CARD" -> "carte";
+            case "CHEQUE", "CHECK" -> "chèque";
+            case "TRANSFER" -> "virement";
+            case "CREDIT", "ACCOUNT" -> "crédit client";
+            default -> code.toLowerCase(java.util.Locale.FRENCH).replace('_', ' ');
+        };
     }
 
     /** Légende du message WhatsApp qui porte le PDF du rapport de clôture (le détail est dans le PDF). */

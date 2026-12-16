@@ -82,4 +82,10 @@ route('POST', '/insurance/claims/:id/payment', async ({ params, body }) => {
 });
 
 route('POST', '/insurance/claims/:id/send', async ({ params }) => { await java.post('/finance/payer-invoices/' + params.id + '/send', {}); return {}; });
+/** Documents transmis par e-mail à l'organisme (PDF joints) : bordereau, récapitulatif mensuel ou annuel, factures des patients. */
+route('POST', '/insurance/payers/:id/email', async ({ params, body }) => java.post('/third-party-payers/' + params.id + '/email', {
+  to: String(body.to || '').trim(), kind: body.kind, claimId: body.claimId || null, period: body.period || null,
+  includeBills: !!body.includeBills, message: body.message || null
+}));
+route('GET', '/insurance/mail-history', async ({ query }) => ({ rows: await java.get('/documents/email-history', { refType: query.refType, refId: query.refId }) }));
 route('POST', '/insurance/claims/:id/cancel', async ({ params }) => { await java.post('/finance/payer-invoices/' + params.id + '/cancel', {}); return {}; });

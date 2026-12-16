@@ -1,0 +1,17 @@
+SODIPHARM
+S.A. au capital social de 2.603.180.400 FCFA
+CLIENT N°       00000
+Réf cde client :  I2_133915 ENT
+FACTURE N° R30404819 ENT
+du 27/11/26 16H19 Tournée N° :     B1440 Page :      1 / 1
+N° BP/BL : 035923950 035923949 ENT
+QT PRIX PU Remisé PU Facturé Mt Facturé Prix Pub.
+CODE CIP DESIGNATION PRODUIT FAC. UNIT HT TVA REM HT NET HT NET HT Indicatif ENT
+6384958 AIDA CREM ECLAIRCIS 40ML        1       2879  18,00       2879        2879 ENT
+8411197 AZITHRO PDR SUSP BUV 200MG BT3        3       2124       2124        6372         3029
+2473271 LOTARIDEX SOL BUV 2,5MG/5ML        2       1196   0,04%       1196       1196        2392         1683 ENT
+3412447 CELESTENE CPR 2MG  SECA BT20        6       2161       2161       12966         3081 ENT
+3337875586269 CICAPLAST B5 GEL REPARAT  40ML        1       4992  18,00       4992        4992 ENT
+TVA
+Facture comptabilisée sur votre relevé du 30/11/26       7   Lignes      17   Articles Total Brut H.T     38015 TVA
+TAUX DE TVA EXONERE  0,00 18,00 TOTAL HT:    38015

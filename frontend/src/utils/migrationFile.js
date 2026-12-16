@@ -2,6 +2,7 @@
 // ligne des intitulés détectée (les exports ont souvent un titre au-dessus), encodage des CSV
 // (UTF-8 ou Windows / Latin-1 des vieux logiciels), séparateur ; , ou tabulation.
 import { todayStr } from './format.js';
+import { isSignatureRow } from './brand.js';
 
 const lib = () => import('xlsx');
 const isText = (n) => /\.(csv|tsv|txt)$/i.test(n);
@@ -46,7 +47,7 @@ export async function readTable(file, o = {}) {
   const seen = {};
   const headers = (aoa[headerRow] || []).map((h, i) => { let n = String(h ?? '').trim() || `Colonne ${i + 1}`; if (seen[n]) n = `${n} (${++seen[n]})`; else seen[n] = 1; return n; });
   const rows = aoa.slice(headerRow + 1)
-    .filter((r) => r.some((c) => String(c ?? '').trim() !== ''))
+    .filter((r) => r.some((c) => String(c ?? '').trim() !== '') && !isSignatureRow(r))
     .map((r) => Object.fromEntries(headers.map((h, i) => [h, typeof r[i] === 'string' ? r[i].trim() : r[i] ?? ''])));
   return { sheets, sheet, encoding, isText: isText(file.name), raw: aoa.slice(0, 15), headerRow, headers, rows };
 }
