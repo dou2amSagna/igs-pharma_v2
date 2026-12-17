@@ -5,6 +5,7 @@ import { route } from '../registry.js';
 import { java } from '../http.js';
 import { dt, day, alias } from '../mappers.js';
 import { loadCatalog } from './catalog.js';
+import { stockLabel } from '../../utils/packaging.js';
 import { settingsCache } from '../settings.js';
 
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
@@ -83,12 +84,13 @@ const declared = (id) => { try { return JSON.parse(localStorage.getItem(DECLARED
 const addDeclared = (id, pid) => { try { const s = new Set(declared(id)); s.add(pid); localStorage.setItem(DECLARED + id, JSON.stringify([...s])); } catch (e) { /* stockage indisponible */ } };
 
 async function detail(id) {
-  const [c, counts, catalog, phones, scope] = await Promise.all([
+  const [c, counts, catalog, phones, scope, dupGroups] = await Promise.all([
     java.get('/inventories/' + id),
     java.all('/inventories/' + id + '/counts', {}, 500, 40).catch(() => []),
     loadCatalog(),
     java.get('/inventories/' + id + '/phones').catch(() => ({ qrActive: false, counters: [], unknowns: [] })),
-    scopeOf(id)
+    scopeOf(id),
+    java.get('/inventories/' + id + '/duplicates').catch(() => [])
   ]);
   const byKey = {};
   counts.forEach((x) => { const k = x.productId + '|' + (x.batchId || ''); (byKey[k] = byKey[k] || []).push(x); });
@@ -110,7 +112,7 @@ async function detail(id) {
       const entries = entriesOf(k, p);
       if (p.Status !== 'Active' && !entries.length) return;
       const counted = entries.length ? Math.round(entries.reduce((a, e) => a + e.Qty, 0) * 10000) / 10000 : null;
-      items.push({ ItemID: k, ProductID: p.ProductID, ProductName: p.ProductName, LotNo: l.LotNo, ExpiryDate: l.ExpiryDate, Zone: p.RackLocation || '', StartQty: l.Qty,
+      items.push({ ItemID: k, ProductID: p.ProductID, ProductName: p.ProductName, UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName, LotNo: l.LotNo, ExpiryDate: l.ExpiryDate, Zone: p.RackLocation || '', StartQty: l.Qty,
         Declared: l.LotNo === '(lot déclaré)' ? 'YES' : 'NO', counted, expected: l.Qty, gap: counted === null ? null : Math.round((counted - l.Qty) * 10000) / 10000, constat: '', pendingSales: [], entries,
         countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
     });
@@ -121,7 +123,7 @@ async function detail(id) {
     const p = catalog.find((q) => q.ProductID === x.productId) || { ProductName: x.productName, UnitsPerBox: 0 };
     const entries = entriesOf(k, p);
     const counted = entries.reduce((a, e) => a + e.Qty, 0);
-    items.push({ ItemID: k, ProductID: x.productId, ProductName: x.productName, LotNo: '', ExpiryDate: '', Zone: '', StartQty: 0, Declared: 'YES', counted, expected: 0, gap: counted, constat: '', pendingSales: [], entries,
+    items.push({ ItemID: k, ProductID: x.productId, ProductName: x.productName, UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName, LotNo: '', ExpiryDate: '', Zone: '', StartQty: 0, Declared: 'YES', counted, expected: 0, gap: counted, constat: '', pendingSales: [], entries,
       countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
   });
   items.sort((a, b) => a.ProductName.localeCompare(b.ProductName, 'fr') || (a.ExpiryDate || '').localeCompare(b.ExpiryDate || ''));
@@ -151,14 +153,25 @@ async function detail(id) {
       const rest = its.filter((x) => x.counted === null && Number(x.expected) > 0);
       if (!rest.length) return;
       const lot = (x) => (x.LotNo || 'sans n°') + (x.ExpiryDate ? ' · ' + String(x.ExpiryDate).slice(0, 7) : ' · sans date');
+      const q = (v) => stockLabel(its[0], v);
       partlyCounted.push({
         productId: its[0].ProductID, name: its[0].ProductName,
-        counted: counted.map((x) => lot(x) + ' : ' + x.counted).join(' ; '),
-        rest: rest.map((x) => lot(x) + ' : ' + x.expected).join(' ; '),
-        restQty: Math.round(rest.reduce((a, x) => a + Number(x.expected), 0) * 10000) / 10000
+        counted: counted.map((x) => lot(x) + ' : ' + q(x.counted)).join(' ; '),
+        rest: rest.map((x) => lot(x) + ' : ' + q(x.expected)).join(' ; '),
+        restLots: rest.length
       });
     });
   }
+  // garde-fou : articles comptés plusieurs fois (même lot, même date, même quantité ; ou même compteur au même rayon)
+  const byPid = Object.fromEntries(catalog.map((p) => [p.ProductID, p]));
+  const duplicates = (dupGroups || []).map((g) => {
+    const p = byPid[g.productId] || {};
+    return {
+      kind: g.kind, productId: g.productId, name: g.productName, UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName, lotNo: g.lotNumber || '', expiryDate: g.expiryDate || '',
+      itemId: g.productId + '|' + (g.batchId || ''),
+      counts: g.counts.map((x) => ({ id: x.id, qty: Math.round((x.boxes + x.units / perBox(p)) * 10000) / 10000, by: x.countedBy || '', at: dt(x.countedAt), zone: x.shelf || '' }))
+    };
+  });
   const counters = (phones.counters || []).map((ctr) => {
     const scoped = (ctr.zones || []).length || ctr.RangeFrom || ctr.RangeTo;
     const part = scoped ? items.filter((it) => inPart(ctr, it)) : [];
@@ -169,6 +182,7 @@ async function detail(id) {
     items,
     counters,
     unknowns: phones.unknowns || [],
+    duplicates,
     owner: true,
     results,
     summary: {
@@ -193,6 +207,12 @@ route('POST', '/inventories/:id/entries', async ({ params, body }) => {
   return {};
 });
 
+// saisie en double retirée (garde-fou avant la validation)
+route('DELETE', '/inventories/:id/entries/:entryId', async ({ params }) => {
+  await java.del('/inventories/' + params.id + '/counts/' + params.entryId);
+  return {};
+});
+
 // correction (erreur de saisie, heure gardée) ou recomptage (remplace, heure du nouveau comptage)
 route('PUT', '/inventories/:id/entries/:entryId', async ({ params, body }) => {
   await java.put('/inventories/' + params.id + '/counts/' + params.entryId, { qty: Number(body.qty), mode: body.mode === 'recount' ? 'recount' : 'correct',
@@ -204,8 +224,8 @@ route('PUT', '/inventories/:id/entries/:entryId', async ({ params, body }) => {
 route('POST', '/inventories/:id/validate', async ({ params, body }) => {
   const d = await detail(params.id);
   if (d.summary.overThreshold && !body.confirmGaps) throw new Error(d.summary.overThreshold + ' écart(s) au-delà du seuil : confirmez-les avant la validation.');
-  // otherLotsToZero : les articles comptés sur une partie de leurs lots sont comptés en entier (autres lots à zéro)
-  await java.post('/inventories/' + params.id + '/close', { otherLotsToZero: !!body.otherLotsToZero });
+  // un article compté prend la quantité comptée (ses lots non comptés passent à zéro) ; les doublons restants doivent être confirmés
+  await java.post('/inventories/' + params.id + '/close', { confirmDuplicates: !!body.confirmDuplicates });
   setFinished(params.id, false);
   const r = await java.get('/inventories/' + params.id + '/results').catch(() => null);
   return { corrected: r ? r.linesWithGap : 0 };

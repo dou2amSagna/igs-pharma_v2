@@ -30,14 +30,22 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
   const cip = (p.barcodes || []).find((b) => b.codeType === 'CIP');
   let stockBoxes;
   let lots;
+  // boîtes fermées et unités au détail (boîtes entamées) : affichage « 4 boîtes + 1 entamée (31 plaquettes) »
+  let sealed;
+  let loose;
   if (Array.isArray(batches)) {
-    lots = batches.map((b) => ({ LotID: b.id, LotNo: b.lotNumber || '', ExpiryDate: day(b.expiryDate), Qty: Math.round(((b.sealedBoxes || 0) + (b.looseUnits || 0) / upb) * 10000) / 10000 }))
+    lots = batches.map((b) => ({ LotID: b.id, LotNo: b.lotNumber || '', ExpiryDate: day(b.expiryDate), Qty: Math.round(((b.sealedBoxes || 0) + (b.looseUnits || 0) / upb) * 10000) / 10000,
+      SealedBoxes: b.sealedBoxes || 0, LooseUnits: upb > 1 ? b.looseUnits || 0 : 0 }))
       .filter((l) => l.Qty > 0)
       .sort((a, b) => (a.ExpiryDate || '9999').localeCompare(b.ExpiryDate || '9999'));
     stockBoxes = lots.reduce((a, l) => a + l.Qty, 0);
+    sealed = lots.reduce((a, l) => a + l.SealedBoxes, 0);
+    loose = lots.reduce((a, l) => a + l.LooseUnits, 0);
   } else {
     const st = p.stock || {};
     stockBoxes = upb > 1 ? (st.totalUnits || 0) / upb : (st.boxes || 0);
+    sealed = st.boxes || 0;
+    loose = upb > 1 ? st.units || 0 : 0;
     lots = [];
   }
   const cat = categories[p.categoryId];
@@ -61,6 +69,8 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
     TaxRate: n(p.vatRate),
     StockTracking: yn(p.trackStock !== false),
     CurrentStock: Math.round(stockBoxes * 10000) / 10000,
+    SealedBoxes: sealed,
+    LooseUnits: loose,
     ReorderLevel: n(p.reorderMin),
     MaxStock: n(p.reorderMax),
     PrescriptionRequired: yn(p.rxRequired),

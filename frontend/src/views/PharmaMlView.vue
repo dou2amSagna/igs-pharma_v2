@@ -13,7 +13,7 @@
       <div v-if="!active.length" class="ofErr" style="background:var(--warn-bg);color:var(--warn-ink)">Aucun répartiteur actif : activez-en un dans l'onglet Répartiteurs (fournisseurs de la pharmacie).</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">
         <div class="pmlSearch" style="flex:1;min-width:240px"><label style="display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin-bottom:6px">Ajouter un produit</label><input v-model="q" type="text" placeholder="Nom, DCI ou code-barres" @keyup.enter="hits[0] && add(hits[0])">
-          <ul v-if="q && hits.length"><li v-for="p in hits" :key="p.ProductID" @click="add(p)"><b>{{ p.ProductName }}</b> <small class="muted">· stock {{ p.CurrentStock }}{{ p.Barcode ? ' · ' + p.Barcode : '' }}</small></li></ul></div>
+          <ul v-if="q && hits.length"><li v-for="p in hits" :key="p.ProductID" @click="add(p)"><b>{{ p.ProductName }}</b> <small class="muted">· stock {{ stockLabel(p, p.CurrentStock) }}{{ p.Barcode ? ' · ' + p.Barcode : '' }}</small></li></ul></div>
         <div class="field" style="margin:0;min-width:180px"><label>Répartiteur par défaut</label><select v-model="defSup"><option v-for="s in active" :key="s.id" :value="s.id">{{ s.name }}</option></select></div>
       </div>
       <div v-if="lines.length" class="tScroll"><table class="dt">
@@ -98,6 +98,7 @@ import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { money, todayStr, fmtDate } from '../utils/format.js';
+import { stockLabel } from '../utils/packaging.js';
 import { useOfficeDoc, escHtml, uid } from '../utils/officeDoc.js';
 import '../assets/office.css';
 

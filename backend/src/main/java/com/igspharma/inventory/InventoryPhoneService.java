@@ -89,6 +89,15 @@ public class InventoryPhoneService {
                    List<String> zones, String rangeFrom, String rangeTo, String campaignStatus) {
     }
 
+    /**
+     * Compteurs de la campagne qui portent le même nom que le compteur donné (casse et espaces ignorés) : une personne
+     * qui rouvre le lien retrouve ses comptages au lieu de tout recompter.
+     */
+    static final String SAME_NAME = """
+            select c2.id from inventory_counters c2 join inventory_counters me on me.id = ?
+            where c2.campaign_id = me.campaign_id
+              and lower(regexp_replace(trim(c2.name), '\\s+', ' ', 'g')) = lower(regexp_replace(trim(me.name), '\\s+', ' ', 'g'))""";
+
     private final JdbcTemplate jdbc;
     private final InventoryService inventories;
     private final AuditService audit;
@@ -263,8 +272,8 @@ public class InventoryPhoneService {
     private void apply(UUID countId, UUID campaignId, UUID deviceId, CorrectRequest req) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 select k.product_id, p.units_per_box, p.retail_enabled from inventory_counts k join products p on p.id = k.product_id
-                where k.id = ? and k.campaign_id = ? and (cast(? as uuid) is null or k.device_id = ?)
-                """, countId, campaignId, deviceId, deviceId);
+                where k.id = ? and k.campaign_id = ? and (cast(? as uuid) is null or k.device_id in (%s))
+                """.formatted(SAME_NAME), countId, campaignId, deviceId, deviceId);
         if (rows.isEmpty()) {
             throw ApiException.notFound("Comptage");
         }
@@ -438,15 +447,19 @@ public class InventoryPhoneService {
         UUID campaign = (UUID) s.get(0).get("campaign_id");
         UUID session = (UUID) s.get(0).get("id");
         String token = newToken();
-        TenantContext.call(TenantContext.system(tenant, null), () -> {
+        String clean = name.replaceAll("\\s+", " ");
+        Integer already = TenantContext.call(TenantContext.system(tenant, null), () -> {
             requireCounting(campaign);
+            UUID id = UUID.randomUUID();
             jdbc.update("""
                     insert into inventory_counters (id, tenant_id, campaign_id, session_id, via, name, token_hash, last_seen)
                     values (?, ?, ?, ?, 'phone', ?, ?, now())
-                    """, UUID.randomUUID(), tenant, campaign, session, name.substring(0, Math.min(120, name.length())), hash(token));
-            return null;
+                    """, id, tenant, campaign, session, clean.substring(0, Math.min(120, clean.length())), hash(token));
+            // même personne reconnectée (même nom) : ses comptages déjà reçus restent les siens
+            return jdbc.queryForObject("select count(*) from inventory_counts where campaign_id = ? and device_id in (" + SAME_NAME + ")",
+                    Integer.class, campaign, id);
         });
-        return Map.of("ok", true, "counterToken", token, "name", name);
+        return Map.of("ok", true, "counterToken", token, "name", clean, "alreadyCounted", already == null ? 0 : already);
     }
 
     private static String status(String s) {
@@ -549,8 +562,8 @@ public class InventoryPhoneService {
                            k.counted_boxes, k.counted_units, k.counted_at, sh.name as shelf, k.expiry_date
                     from inventory_counts k join products p on p.id = k.product_id
                     left join batches b on b.id = k.batch_id left join shelves sh on sh.id = k.shelf_id
-                    where k.campaign_id = ? and k.device_id = ? order by k.counted_at desc limit 300
-                    """, (rs, i) -> {
+                    where k.campaign_id = ? and k.device_id in (%s) order by k.counted_at desc limit 300
+                    """.formatted(SAME_NAME), (rs, i) -> {
                 int upb = Math.max(1, rs.getInt("units_per_box"));
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("EntryID", rs.getObject("id", UUID.class));
@@ -616,6 +629,36 @@ public class InventoryPhoneService {
                     bu[0], bu[1], c.id(), exp)));
             jdbc.update("update inventory_counters set last_seen = now(), current_item = null where id = ?", c.id());
             return Map.of("ok", true);
+        });
+    }
+
+    /** Comptages déjà reçus pour un article, tous compteurs confondus (mine : faits sous mon nom). */
+    public Map<String, Object> productCounts(String token, UUID productId) {
+        Counter c = counter(token);
+        return as(c, () -> {
+            List<Map<String, Object>> rows = jdbc.query("""
+                    select k.id, k.product_id, k.batch_id, b.lot_number, p.units_per_box, k.counted_boxes, k.counted_units,
+                           k.counted_by_name, k.counted_at, coalesce(k.expiry_date, b.expiry_date) as expiry, sh.name as shelf,
+                           k.device_id in (%s) as mine
+                    from inventory_counts k join products p on p.id = k.product_id
+                    left join batches b on b.id = k.batch_id left join shelves sh on sh.id = k.shelf_id
+                    where k.campaign_id = ? and k.product_id = ? order by k.counted_at
+                    """.formatted(SAME_NAME), (rs, i) -> {
+                int upb = Math.max(1, rs.getInt("units_per_box"));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("EntryID", rs.getObject("id", UUID.class));
+                m.put("ItemID", rs.getObject("product_id", UUID.class) + "|" + (rs.getObject("batch_id") == null ? "" : rs.getObject("batch_id", UUID.class)));
+                m.put("LotNo", rs.getString("lot_number") == null ? "" : rs.getString("lot_number"));
+                m.put("ExpiryDate", rs.getDate("expiry") == null ? "" : rs.getDate("expiry").toString());
+                m.put("Qty", BigDecimal.valueOf(rs.getInt("counted_boxes")).add(BigDecimal.valueOf(rs.getInt("counted_units"))
+                        .divide(BigDecimal.valueOf(upb), 4, RoundingMode.HALF_UP)).stripTrailingZeros());
+                m.put("CounterName", rs.getString("counted_by_name") == null ? "" : rs.getString("counted_by_name"));
+                m.put("CountedAt", local(rs.getTimestamp("counted_at")));
+                m.put("Zone", rs.getString("shelf") == null ? "" : rs.getString("shelf"));
+                m.put("Mine", rs.getBoolean("mine"));
+                return m;
+            }, c.id(), c.campaignId(), productId);
+            return Map.of("ok", true, "counts", rows);
         });
     }
 

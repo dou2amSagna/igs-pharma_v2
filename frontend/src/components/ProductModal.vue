@@ -41,7 +41,7 @@
       <div class="field"><label>Suivi du stock ?</label><select v-model="f.StockTracking"><option value="YES">OUI</option><option value="NO">NON</option></select></div>
       <div v-if="!fromPurchase" class="field"><label>{{ p.ProductID ? 'Stock actuel (via ajustement)' : 'Stock initial' }}</label>
         <input v-if="!p.ProductID" v-model.number="f.OpeningStock" type="number" step="any">
-        <input v-else :value="p.CurrentStock" type="number" readonly></div>
+        <input v-else :value="stockLabel(p, p.CurrentStock)" type="text" readonly></div>
       <div class="field"><label>Seuil minimum (« Stock bas »)</label><input v-model.number="f.ReorderLevel" type="number" step="any"></div>
       <div class="field"><label>Stock maximum (« Surstock »)</label><input v-model.number="f.MaxStock" type="number" step="any" min="0" placeholder="facultatif"></div>
       <div class="field"><label>Unité d'achat</label><input v-model="f.PurchaseUnit" type="text" placeholder="Carton / Boîte"></div>
@@ -78,7 +78,7 @@
 import { ref, reactive, computed, onMounted } from 'vue';
 import AppModal from './AppModal.vue';
 import AppIcon from './AppIcon.vue';
-import { packLevels, NO_UNIT_SALE } from '../utils/packaging.js';
+import { packLevels, NO_UNIT_SALE, stockLabel } from '../utils/packaging.js';
 import ComboBox from './ComboBox.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';

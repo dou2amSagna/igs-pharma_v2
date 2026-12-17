@@ -73,13 +73,36 @@ public class InventoryController {
         return service.listCounts(id, PageRequest.of(page, Math.min(size, 200)));
     }
 
-    @Operation(summary = "Clôturer : calcul des écarts, ajustement du stock, résultats figés. Option otherLotsToZero : "
-            + "un article compté sur une partie de ses lots est compté en entier (ses lots non comptés passent à zéro)")
+    @Operation(summary = "Clôturer : chaque article compté prend la quantité comptée (ses lots repartent de zéro, aucun lot créé "
+            + "s'il en a un), écarts figés. Refusé tant que des comptages en double ne sont ni retirés ni confirmés (confirmDuplicates)")
     @PreAuthorize("hasAuthority('PERM_inventory:validate')")
     @PostMapping("/{id}/close")
     public InventoryService.ResultsResponse close(@PathVariable UUID id,
                                                   @RequestBody(required = false) InventoryService.CloseRequest req) {
-        return service.close(id, req != null && Boolean.TRUE.equals(req.otherLotsToZero()));
+        return service.close(id, req);
+    }
+
+    @Operation(summary = "Comptages suspects : même lot, même date, même quantité saisis plusieurs fois (EXACT), ou même compteur "
+            + "au même rayon avec des quantités différentes (SAME_PLACE). La clôture est refusée tant qu'ils ne sont ni retirés ni confirmés")
+    @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
+    @GetMapping("/{id}/duplicates")
+    public java.util.List<InventoryService.DuplicateGroup> duplicates(@PathVariable UUID id) {
+        return service.duplicates(id);
+    }
+
+    @Operation(summary = "Retirer une saisie (doublon) d'un inventaire en cours")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @org.springframework.web.bind.annotation.DeleteMapping("/{id}/counts/{countId}")
+    public java.util.Map<String, Object> removeCount(@PathVariable UUID id, @PathVariable UUID countId) {
+        service.removeCount(id, countId);
+        return java.util.Map.of("ok", true);
+    }
+
+    @Operation(summary = "Comptages déjà reçus pour un article (alerte « déjà compté »)")
+    @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
+    @GetMapping("/{id}/products/{productId}/counts")
+    public java.util.List<InventoryService.CountLine> productCounts(@PathVariable UUID id, @PathVariable UUID productId) {
+        return service.countsOfProduct(id, productId);
     }
 
     @Operation(summary = "Annuler : stock inchangé, QR code désactivé et téléphones déconnectés")

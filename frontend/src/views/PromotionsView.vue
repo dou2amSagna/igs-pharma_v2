@@ -40,7 +40,7 @@
     <div class="field" style="margin-top:10px"><label>Produits (sans ordonnance)</label>
       <div style="display:flex;gap:6px;flex-wrap:wrap"><input v-model="d.q" type="search" placeholder="Chercher un produit, une marque, un code" style="flex:1;min-width:200px"><select v-model="d.cat" style="width:auto"><option value="">Toutes les catégories</option><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select></div>
       <div v-if="d.q.trim().length > 1 || d.cat" class="avPick"><button v-if="d.cat && !d.q.trim()" style="font-weight:700;color:var(--brand)" @click="addAll">+ Ajouter toute la catégorie « {{ d.cat }} » ({{ pick.length }})</button>
-        <button v-for="p in pick.slice(0, 10)" :key="p.ProductID" @click="add(p)"><b>{{ p.ProductName }}</b><small>{{ p.Category }} · {{ m(base(p)) }} · stock {{ fmtNum(p.CurrentStock) }}</small></button>
+        <button v-for="p in pick.slice(0, 10)" :key="p.ProductID" @click="add(p)"><b>{{ p.ProductName }}</b><small>{{ p.Category }} · {{ m(base(p)) }} · stock {{ stockLabel(p, p.CurrentStock) }}</small></button>
         <p v-if="!pick.length" class="fHint" style="margin:4px 8px">Aucun produit sans ordonnance ne correspond.</p></div></div>
     <div class="prSel"><div v-for="(it, i) in d.items" :key="it.productId"><span>{{ it.name }}<small>{{ m(it.base) }}{{ it.cost ? ' · achat ' + fmtNum(it.cost) : '' }}</small></span>
         <input v-if="d.kind === 'PRICE'" v-model.number="it.promoPrice" type="number" min="0" style="width:100px;text-align:right"><b v-else :style="{ color: it.cost && pctPrice(it) < it.cost ? 'var(--danger)' : '#c2410c' }">{{ m(pctPrice(it)) }}</b>
@@ -61,6 +61,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { java } from '../api.js';
 import { money as fmtMoney, num, fmtNum, todayStr } from '../utils/format.js';
+import { stockLabel } from '../utils/packaging.js';
 import { printA4 } from '../utils/print.js';
 import { shopUrl } from '../utils/shop.js';
 

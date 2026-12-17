@@ -36,6 +36,8 @@ class StockInventoryIT extends IntegrationTest {
     StockService stock;
     @Autowired
     InventoryService inventory;
+    @Autowired
+    com.igspharma.stock.domain.BatchRepository batchRepo;
 
     private Tenant demo;
 
@@ -107,10 +109,11 @@ class StockInventoryIT extends IntegrationTest {
 
     /**
      * Inventaire partiel : article compté sur un seul de ses deux lots (lot de reprise sans date + lot du BL daté).
-     * Sans option, le lot non compté garde son stock ; avec otherLotsToZero, l'article est compté en entier.
+     * Règle : un article compté prend la quantité comptée ; son lot non compté repart de zéro, avec ou sans
+     * l'ancienne option otherLotsToZero (sans effet).
      */
     @Test
-    void partialInventoryCountsAProductInFullOnlyWhenAsked() {
+    void aCountedProductTakesExactlyTheCountedQuantity() {
         record Case(UUID product, UUID blLot) {
         }
         java.util.function.Function<String, Case> twoLots = code -> {
@@ -129,14 +132,16 @@ class StockInventoryIT extends IntegrationTest {
             // le compteur saisit toutes les boîtes (4) sur la ligne du lot du BL et oublie la ligne de reprise
             asDemo(() -> inventory.addCounts(campaign.id(), List.of(
                     new InventoryService.CountRequest(UUID.randomUUID(), k.product(), k.blLot(), null, 4, 0, null))));
-            return asDemo(() -> inventory.close(campaign.id(), whole));
+            return asDemo(() -> inventory.close(campaign.id(), new InventoryService.CloseRequest(whole)));
         };
 
-        // comptage lot par lot (comportement historique) : la reprise non comptée reste en stock
+        // sans l'option : la reprise non comptée ne vient plus en plus du comptage
         Case kept = twoLots.apply("IT-LOTS-KEEP");
         countBlLotOnly.apply(kept, false);
         var keptStock = asDemo(() -> stock.productStock(kept.product()));
-        assertThat(keptStock.totalUnits()).isEqualTo((4 + 2) * 3);
+        assertThat(keptStock.totalUnits()).isEqualTo(4 * 3);
+        assertThat(keptStock.batches()).extracting(StockDtos.BatchResponse::lotNumber).containsExactly("BL1");
+        assertThat(asDemo(() -> batchRepo.findByProductIdIn(List.of(kept.product())))).as("aucun lot créé").hasSize(2);
 
         // article compté en entier : le lot de reprise passe à zéro, le stock vaut le comptage
         Case zeroed = twoLots.apply("IT-LOTS-WHOLE");
@@ -152,15 +157,23 @@ class StockInventoryIT extends IntegrationTest {
 
     @Test
     void inventoryCloseDatesLotsWithTheExpiryReadOnTheBoxes() {
-        // A : lot de reprise sans date (5 boîtes) ; B : sans stock ; K : lot daté (4 boîtes)
+        // A : lot de reprise sans date (5 boîtes) ; B : sans stock ; K : lot daté (4 boîtes) ;
+        // M : lot daté (2 boîtes) et lot de reprise sans date (3 boîtes)
         UUID a = newRetailProduct("IT-EXP-A");
         UUID b = newRetailProduct("IT-EXP-B");
         UUID k = newRetailProduct("IT-EXP-K");
+        UUID m = newRetailProduct("IT-EXP-M");
         LocalDate kDate = LocalDate.of(2027, 9, 30);
         var ouv = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(a, "OUV", null, 5, 0, null, null,
                 MovementType.OPENING, null, null))).batches().getFirst();
         var lotK = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(k, "K1", kDate, 4, 0, null, null,
                 MovementType.OPENING, null, null))).batches().getFirst();
+        LocalDate may27 = LocalDate.of(2027, 5, 31);
+        LocalDate sep28 = LocalDate.of(2028, 9, 30);
+        var lotM = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(m, "M1", may27, 2, 0, null, null,
+                MovementType.OPENING, null, null))).batches().getFirst();
+        var repM = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(m, "REPRISE", null, 3, 0, null, null,
+                MovementType.OPENING, null, null))).batches().stream().filter(x -> "REPRISE".equals(x.lotNumber())).findFirst().orElseThrow();
 
         var campaign = asDemo(() -> inventory.create(new InventoryService.CampaignRequest("IT péremption",
                 InventoryCampaign.Location.ALL, InventoryCampaign.Scope.PARTIAL, null, null)));
@@ -178,30 +191,98 @@ class StockInventoryIT extends IntegrationTest {
                 new InventoryService.CountRequest(UUID.randomUUID(), b, null, null, 4, 0, null, jun27),
                 // K : 1 boîte confirme la date du lot, 3 boîtes d'une autre date
                 new InventoryService.CountRequest(UUID.randomUUID(), k, lotK.id(), null, 1, 0, null, kDate),
-                new InventoryService.CountRequest(UUID.randomUUID(), k, lotK.id(), null, 3, 0, null, dec27))));
+                new InventoryService.CountRequest(UUID.randomUUID(), k, lotK.id(), null, 3, 0, null, dec27),
+                // M : 2 boîtes du lot daté, 1 boîte d'une autre date (le lot sans date, non compté, la prend)
+                new InventoryService.CountRequest(UUID.randomUUID(), m, lotM.id(), null, 2, 0, null, may27),
+                new InventoryService.CountRequest(UUID.randomUUID(), m, lotM.id(), null, 1, 0, null, sep28))));
         assertThatThrownBy(() -> asDemo(() -> inventory.addCounts(campaign.id(), List.of(new InventoryService.CountRequest(
                 UUID.randomUUID(), a, null, null, 1, 0, null, LocalDate.of(227, 1, 1)))))).isInstanceOf(ApiException.class);
 
         var res = asDemo(() -> inventory.close(campaign.id()));
 
+        // pas de nouveau lot : les boîtes de janvier 2028 restent sur le lot, qui garde la date la plus proche
         var lotsA = asDemo(() -> stock.productStock(a)).batches();
         assertThat(lotsA).extracting(StockDtos.BatchResponse::lotNumber, StockDtos.BatchResponse::expiryDate,
-                StockDtos.BatchResponse::sealedBoxes).containsExactlyInAnyOrder(
-                org.assertj.core.groups.Tuple.tuple("OUV", mar27, 3), org.assertj.core.groups.Tuple.tuple("OUV", jan28, 2));
-        assertThat(lotsA.stream().filter(x -> x.id().equals(ouv.id())).findFirst().orElseThrow().expiryDate())
-                .as("le lot sans date prend la date la plus comptée").isEqualTo(mar27);
+                StockDtos.BatchResponse::sealedBoxes).containsExactly(org.assertj.core.groups.Tuple.tuple("OUV", mar27, 5));
         var lotsB = asDemo(() -> stock.productStock(b)).batches();
         assertThat(lotsB).extracting(StockDtos.BatchResponse::expiryDate, StockDtos.BatchResponse::sealedBoxes)
                 .containsExactly(org.assertj.core.groups.Tuple.tuple(jun27, 4));
         var lotsK = asDemo(() -> stock.productStock(k)).batches();
         assertThat(lotsK).extracting(StockDtos.BatchResponse::lotNumber, StockDtos.BatchResponse::expiryDate,
+                StockDtos.BatchResponse::sealedBoxes).containsExactly(org.assertj.core.groups.Tuple.tuple("K1", kDate, 4));
+        assertThat(asDemo(() -> batchRepo.findByProductIdIn(List.of(a, k)))).as("aucun lot créé pour A et K").hasSize(2);
+        // M : le lot sans date reçoit la boîte de septembre 2028 (et prend sa date) ; stock = comptage (3 boîtes)
+        var lotsM = asDemo(() -> stock.productStock(m)).batches();
+        assertThat(lotsM).extracting(StockDtos.BatchResponse::id, StockDtos.BatchResponse::expiryDate,
                 StockDtos.BatchResponse::sealedBoxes).containsExactlyInAnyOrder(
-                org.assertj.core.groups.Tuple.tuple("K1", kDate, 1), org.assertj.core.groups.Tuple.tuple("K1", dec27, 3));
-        // valeur : A sans écart (5 boîtes réparties), B +4 boîtes, K +0 boîte (4 réparties) ; boîte à 3 000 F
-        assertThat(res.totalValueDiff()).isEqualTo(4 * 3000);
+                org.assertj.core.groups.Tuple.tuple(lotM.id(), may27, 2), org.assertj.core.groups.Tuple.tuple(repM.id(), sep28, 1));
+        // valeur : A et K sans écart, B +4 boîtes, M -2 boîtes ; boîte à 3 000 F
+        assertThat(res.totalValueDiff()).isEqualTo((4 - 2) * 3000);
         var after = asDemo(() -> inventory.listCounts(campaign.id(), org.springframework.data.domain.PageRequest.of(0, 50)));
-        assertThat(after.content()).filteredOn(l -> jan28.equals(l.expiryDate())).singleElement()
-                .matches(l -> !ouv.id().equals(l.batchId()), "comptage rattaché au lot de sa date");
+        assertThat(after.content()).filteredOn(l -> sep28.equals(l.expiryDate())).singleElement()
+                .matches(l -> repM.id().equals(l.batchId()), "comptage rattaché au lot de sa date");
+    }
+
+    /** Garde-fou : un article compté deux fois (même lot, même quantité) bloque la validation jusqu'au retrait du doublon. */
+    @Test
+    void duplicateCountsBlockTheValidationUntilRemovedOrConfirmed() {
+        UUID pid = newRetailProduct("IT-DUP");
+        UUID other = newRetailProduct("IT-DUP-2");
+        var lot = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(pid, "D1", LocalDate.now().plusYears(1), 2, 0, null,
+                null, MovementType.OPENING, null, null))).batches().getFirst();
+        var campaign = asDemo(() -> inventory.create(new InventoryService.CampaignRequest("IT doublons",
+                InventoryCampaign.Location.ALL, InventoryCampaign.Scope.PARTIAL, null, null)));
+        asDemo(() -> inventory.start(campaign.id()));
+        // la même personne compte deux fois les 2 mêmes boîtes ; un autre article : 1 boîte puis 3 au même rayon
+        asDemo(() -> inventory.addCounts(campaign.id(), List.of(
+                new InventoryService.CountRequest(UUID.randomUUID(), pid, lot.id(), null, 2, 0, null),
+                new InventoryService.CountRequest(UUID.randomUUID(), pid, lot.id(), null, 2, 0, null),
+                new InventoryService.CountRequest(UUID.randomUUID(), other, null, null, 1, 0, null),
+                new InventoryService.CountRequest(UUID.randomUUID(), other, null, null, 3, 0, null))));
+        var dups = asDemo(() -> inventory.duplicates(campaign.id()));
+        assertThat(dups).extracting(InventoryService.DuplicateGroup::kind, InventoryService.DuplicateGroup::productId)
+                .containsExactlyInAnyOrder(org.assertj.core.groups.Tuple.tuple(InventoryService.DUP_EXACT, pid),
+                        org.assertj.core.groups.Tuple.tuple(InventoryService.DUP_SAME_PLACE, other));
+        assertThatThrownBy(() -> asDemo(() -> inventory.close(campaign.id())))
+                .isInstanceOf(ApiException.class).hasMessageContaining("compté(s) plusieurs fois");
+
+        // le doublon est retiré (on garde la première saisie) ; l'autre article est confirmé (deux emplacements)
+        var exact = dups.stream().filter(g -> InventoryService.DUP_EXACT.equals(g.kind())).findFirst().orElseThrow();
+        asDemo(() -> {
+            inventory.removeCount(campaign.id(), exact.counts().getLast().id());
+            return null;
+        });
+        assertThat(asDemo(() -> inventory.duplicates(campaign.id()))).singleElement()
+                .extracting(InventoryService.DuplicateGroup::kind).isEqualTo(InventoryService.DUP_SAME_PLACE);
+        asDemo(() -> inventory.close(campaign.id(), new InventoryService.CloseRequest(null, true)));
+        assertThat(asDemo(() -> stock.productStock(pid)).totalUnits()).isEqualTo(2 * 3);
+        assertThat(asDemo(() -> stock.productStock(other)).totalUnits()).isEqualTo((1 + 3) * 3);
+    }
+
+    /** Boîte vendue au détail : ouvrir une boîte retire une boîte et l'entame ; une seconde attend la fin de la première. */
+    @Test
+    void anotherBoxIsOpenedOnlyOnceTheOpenedOneIsFinished() {
+        UUID pid = newRetailProduct("IT-DECOND");
+        var soon = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(pid, "S", LocalDate.now().plusMonths(4), 2, 0, null,
+                null, MovementType.RECEIPT, null, null))).batches().getFirst();
+        var late = asDemo(() -> stock.receive(new StockDtos.ReceiptRequest(pid, "L", LocalDate.now().plusYears(2), 3, 0, null,
+                null, MovementType.RECEIPT, null, null))).batches().stream().filter(b -> "L".equals(b.lotNumber())).findFirst().orElseThrow();
+        // la pharmacie ouvre une boîte du lot L : 1 boîte de moins, 3 plaquettes au détail
+        var opened = asDemo(() -> stock.decondition(new StockDtos.DeconditionRequest(late.id(), 1)));
+        var l = opened.batches().stream().filter(b -> b.id().equals(late.id())).findFirst().orElseThrow();
+        assertThat(l.sealedBoxes()).isEqualTo(2);
+        assertThat(l.looseUnits()).isEqualTo(3);
+        // seconde boîte alors que la première n'est pas finie : alerte, sauf confirmation
+        assertThatThrownBy(() -> asDemo(() -> stock.decondition(new StockDtos.DeconditionRequest(soon.id(), 1))))
+                .isInstanceOf(ApiException.class).hasMessageContaining("boîte entamée");
+        // une vente au détail finit la boîte entamée (lot L) avant d'en ouvrir une du lot S, pourtant plus proche
+        var sold = asDemo(() -> stock.adjust(new StockDtos.AdjustmentRequest(pid, null, 0, -2, "DAMAGED", null)));
+        assertThat(sold.batches()).filteredOn(b -> b.id().equals(soon.id())).singleElement()
+                .matches(b -> b.sealedBoxes() == 2 && b.looseUnits() == 0, "lot S intact");
+        assertThat(sold.batches()).filteredOn(b -> b.id().equals(late.id())).singleElement()
+                .matches(b -> b.looseUnits() == 1, "1 plaquette restante");
+        var forced = asDemo(() -> stock.decondition(new StockDtos.DeconditionRequest(soon.id(), 1, true)));
+        assertThat(forced.totalUnits()).isEqualTo(5 * 3 - 2);
     }
 
     @Test

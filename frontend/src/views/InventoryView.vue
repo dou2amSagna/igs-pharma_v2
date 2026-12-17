@@ -63,14 +63,14 @@
     </Teleport>
     <DataTable :rows="stockRows" :columns="stockCols" :export-columns="STOCK_EXPORT_COLUMNS" export-name="Stock" export-title="État du stock" empty-icon="box" row-key="ProductID" compact>
       <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.DrugList" class="pill bad" style="margin-left:5px">Liste {{ row.DrugList }}</span><br><small class="sub">{{ [row.ProductCode, row.Category, row.RackLocation && 'rayon ' + row.RackLocation].filter(Boolean).join(' · ') }}</small></template>
-      <template #cell-CurrentStock="{ row }"><span class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'" :title="qtyTxt(row, row.CurrentStock)">{{ qtyTxt(row, row.CurrentStock) }}</span><div v-if="packLevels(row).length" class="subTxt">boîte de {{ packLevels(row).map((l) => l.per + ' ' + l.name).join(' de ') }}</div></template>
-      <template #cell-ShelfStock="{ row }"><b :style="{ color: restockOf(row) ? 'var(--warn-ink)' : num(row.ShelfStock) <= 0 ? 'var(--danger)' : '' }">{{ fmtNum(Math.round(num(row.ShelfStock) * 100) / 100) }}</b><small v-if="restockOf(row)" class="subTxt" style="color:var(--warn-ink)">à réassortir</small></template>
+      <template #cell-CurrentStock="{ row }"><span class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'" :title="qtyTxt(row, row.CurrentStock)">{{ qtyTxt(row, row.CurrentStock) }}</span><div v-if="packLevels(row).length" class="subTxt">boîte de {{ packLevels(row).map((l) => l.per + ' ' + plural(l.name, l.per)).join(' de ') }}</div></template>
+      <template #cell-ShelfStock="{ row }"><b :style="{ color: restockOf(row) ? 'var(--warn-ink)' : num(row.ShelfStock) <= 0 ? 'var(--danger)' : '' }" :title="qtyTxt(row, row.ShelfStock)">{{ fmtNum(openedBox(row, row.ShelfStock).whole) }}</b><small v-if="openedBox(row, row.ShelfStock).units > 0" class="subTxt">+ entamée ({{ openedBox(row, row.ShelfStock).units }} {{ plural(openedBox(row, row.ShelfStock).name, openedBox(row, row.ShelfStock).units) }})</small><small v-if="restockOf(row)" class="subTxt" style="color:var(--warn-ink)">à réassortir</small></template>
       <template #cell-Reserve="{ row }"><b>{{ num(row.Reserve) }}</b><small v-if="row.ReserveLocation" class="subTxt">{{ row.ReserveLocation }}</small>
         <button v-if="canMoveReserve" class="btn ghost sm" style="padding:2px 6px;margin-left:4px" title="Transférer entre rayon et réserve" @click="reserveFor = row">⇄</button></template>
       <template #cell-PurchasePrice="{ value }">{{ num(value) > 0 ? m(value) : '-' }}</template>
       <template #cell-SellingPrice="{ row, value }"><b style="color:var(--price)">{{ m(value) }}</b><br><small class="sub">cession {{ num(row.PurchasePrice) > 0 ? m(row.PurchasePrice) : '-' }}</small></template>
       <template #cell-Status="{ row, value }"><span class="pill" :class="value === 'Normal' ? 'ok' : value === 'Surstock' ? '' : value === 'Jamais reçu' ? '' : 'bad'">{{ value }}</span><br><small class="sub">min {{ num(row.ReorderLevel) }}<template v-if="num(row.MaxStock) > 0"> · max {{ num(row.MaxStock) }}</template></small></template>
-      <template #cell-Lots="{ row }"><div v-for="(l, i) in row.Lots || []" :key="l.LotNo + l.ExpiryDate" class="lotLine"><b v-if="i === 0" title="Sort en premier">▶</b> <span :style="{ color: expColor(l.ExpiryDate) }">{{ l.ExpiryDate ? fmtDate(l.ExpiryDate) : 'sans date' }}</span> · reste <b>{{ qtyTxt(row, l.Qty) }}</b></div><span v-if="!(row.Lots || []).length" style="color:var(--muted)">-</span></template>
+      <template #cell-Lots="{ row }"><div v-for="(l, i) in row.Lots || []" :key="l.LotNo + l.ExpiryDate" class="lotLine"><b v-if="i === 0" title="Sort en premier">▶</b> <span :style="{ color: expColor(l.ExpiryDate) }">{{ l.ExpiryDate ? fmtDate(l.ExpiryDate) : 'sans date' }}</span> · reste <b>{{ l.SealedBoxes != null ? boxesLabel(row, l.SealedBoxes, l.LooseUnits) : qtyTxt(row, l.Qty) }}</b></div><span v-if="!(row.Lots || []).length" style="color:var(--muted)">-</span></template>
       <template #cell-ExpiryDate="{ row }"><span :style="{ color: expColor(row.ExpiryDate) }">{{ row.ExpiryDate ? fmtDate(row.ExpiryDate) : '-' }}</span></template>
       <template #actions="{ row }">
         <button class="rowBtn" title="Audit du produit" @click="$router.push({ path: '/product-audit', query: { product: row.ProductID } })"><AppIcon name="eye" :size="14" /></button>
@@ -113,7 +113,7 @@
       <div class="field"><label>Motif *</label><ComboBox v-model="adj.reason" :options="session.listOpts('Stock Adjustment Reason')" /></div>
     </div>
     <div class="field"><label>Notes</label><input v-model="adj.notes" type="text"></div>
-    <p v-if="adj.product" class="fHint">Stock actuel : <b>{{ fmtNum(adj.product.CurrentStock) }} {{ adj.product.Unit }}</b></p>
+    <p v-if="adj.product" class="fHint">Stock actuel : <b>{{ qtyTxt(adj.product, adj.product.CurrentStock) }}</b></p>
     <template #footer><button class="btn primary" @click="saveAdjust"><AppIcon name="check" :size="15" />Appliquer</button></template>
   </AppModal>
 
@@ -123,15 +123,16 @@
       <div class="sumChip">Stock<b>{{ qtyTxt(lots.product, lots.product.CurrentStock) }}</b></div>
       <div class="sumChip">Rayon<b>{{ lots.product.RackLocation || '-' }}</b></div>
       <div class="sumChip">Seuils<b>{{ fmtNum(lots.product.ReorderLevel) }} / {{ lots.product.MaxStock ? fmtNum(lots.product.MaxStock) : '-' }}</b></div>
-      <div v-if="packLevels(lots.product).length" class="sumChip">Conditionnement<b>boîte de {{ packLevels(lots.product).map((l) => l.per + ' ' + l.name).join(' de ') }}</b></div>
+      <div v-if="packLevels(lots.product).length" class="sumChip">Conditionnement<b>boîte de {{ packLevels(lots.product).map((l) => l.per + ' ' + plural(l.name, l.per)).join(' de ') }}</b></div>
     </div>
     <div class="tScroll"><table class="dt">
       <thead><tr><th>Lot</th><th>Péremption</th><th class="num">Quantité</th><th class="num">Coût</th><th>Reçu</th><th>État</th><th></th></tr></thead>
       <tbody><tr v-for="l in lots.lots" :key="l.LotID" :style="num(l.Qty) <= 0 ? 'opacity:.5' : ''">
         <td><b>{{ l.LotNo }}</b><br><small style="color:var(--muted)">{{ l.Source }}</small></td><td :style="{ color: expColor(l.ExpiryDate) }">{{ l.ExpiryDate ? fmtDate(l.ExpiryDate) : '-' }}</td>
-        <td class="num">{{ qtyTxt(lots.product, l.Qty) }}</td><td class="num">{{ m(l.UnitCost) }}</td><td>{{ fmtDate(l.ReceivedAt) }}</td>
+        <td class="num">{{ boxesLabel(lots.product, l.SealedBoxes, l.LooseUnits) }}</td><td class="num">{{ m(l.UnitCost) }}</td><td>{{ fmtDate(l.ReceivedAt) }}</td>
         <td><span v-if="l.Blocked === 'YES'" class="pill bad" :title="l.BlockReason">Bloqué</span><span v-else-if="l.Expired === 'YES'" class="pill bad">Périmé</span><span v-else class="pill ok">Vendable</span></td>
-        <td style="white-space:nowrap"><button v-if="session.canWrite('inventory')" class="btn ghost sm" @click="toggleBlock(l)">{{ l.Blocked === 'YES' ? 'Débloquer' : 'Bloquer (rappel)' }}</button>
+        <td style="white-space:nowrap"><button v-if="canOpenBox(l)" class="btn secondary sm" title="1 boîte en moins, ses unités vendues au détail" @click="openBox(l)">Ouvrir une boîte</button>
+          <button v-if="session.canWrite('inventory')" class="btn ghost sm" @click="toggleBlock(l)">{{ l.Blocked === 'YES' ? 'Débloquer' : 'Bloquer (rappel)' }}</button>
           <button class="rowBtn" title="Clients qui ont acheté ce lot" @click="recall(l)"><AppIcon name="users" :size="14" /></button></td></tr></tbody>
     </table></div>
     <div v-if="recallRows" class="card" style="margin-top:12px;border-color:var(--warnc)"><div class="cardBody">
@@ -141,7 +142,7 @@
     <h4 style="margin:14px 0 6px">Derniers mouvements</h4>
     <div class="tScroll"><table class="dt">
       <thead><tr><th>Date</th><th>Type</th><th>Lot</th><th class="num">Entrée</th><th class="num">Sortie</th><th>Réf.</th><th>Par</th></tr></thead>
-      <tbody><tr v-for="mv in lots.movements" :key="mv.LedgerID"><td>{{ fmtDate(mv.DateTime) }}</td><td>{{ statusLabel(mv.TxnType) }}</td><td>{{ mv.LotNo }}</td><td class="num">{{ num(mv.QtyIn) ? fmtNum(mv.QtyIn) : '' }}</td><td class="num">{{ num(mv.QtyOut) ? fmtNum(mv.QtyOut) : '' }}</td><td>{{ mv.Reference }}</td><td>{{ mv.Username }}</td></tr></tbody>
+      <tbody><tr v-for="mv in lots.movements" :key="mv.LedgerID"><td>{{ fmtDate(mv.DateTime) }}</td><td>{{ statusLabel(mv.TxnType) }}</td><td>{{ mv.LotNo }}</td><td class="num">{{ num(mv.QtyIn) ? stockLabel(lots.product, mv.QtyIn, { move: true }) : '' }}</td><td class="num">{{ num(mv.QtyOut) ? stockLabel(lots.product, mv.QtyOut, { move: true }) : '' }}</td><td>{{ mv.Reference }}</td><td>{{ mv.Username }}</td></tr></tbody>
     </table></div>
   </AppModal>
 
@@ -166,12 +167,13 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api, java } from '../api.js';
 import { num, fmtNum, fmtDate, statusLabel, money, daysUntil, yes } from '../utils/format.js';
-import { packLevels, describeStock } from '../utils/packaging.js';
+import { boxesLabel, openedBox, packLevels, plural, stockLabel } from '../utils/packaging.js';
 import { fold } from '../utils/search.js';
 import { useRoute } from 'vue-router';
 import { STOCK_EXPORT_COLUMNS } from '../utils/productExport.js';
 /** Quantité en boîtes, ou « 5 boîtes + 2 plaquettes » pour un produit vendu au détail. */
-const qtyTxt = (p, v) => (packLevels(p).length ? describeStock(p, v) : fmtNum(v));
+// stock sans virgule : boîtes entières + boîte entamée (déconditionnée pour le détail)
+const qtyTxt = (p, v) => stockLabel(p, v);
 
 const session = useSession();
 const pos = usePos();
@@ -194,6 +196,24 @@ const sum = ref(null);
 const reserveFor = ref(null);
 const perms = computed(() => (session.permissions && session.permissions.javaPermissions) || []);
 const canMoveReserve = computed(() => session.isAdmin || ['stock:adjust', 'stock:decondition', 'inventory:count'].some((k) => perms.value.includes(k)));
+/** Déconditionnement : article vendu au détail, lot avec des boîtes fermées (ni bloqué ni « à régulariser »). */
+const canOpenBox = (l) => lots.value && num(lots.value.product.UnitsPerBox) > 1 && lots.value.product.RetailEnabled === 'YES' && num(l.SealedBoxes) > 0
+  && l.Deficit !== 'YES' && l.Blocked !== 'YES' && (session.isAdmin || perms.value.includes('stock:decondition'));
+/** Ouvre une boîte pour la vente au détail ; une boîte entamée pas finie demande une confirmation. */
+async function openBox(l, force = false) {
+  const p = lots.value.product;
+  if (!force && !(await ui.confirm('Ouvrir une boîte', `Lot <b>${l.LotNo || 'sans n°'}</b> : 1 boîte en moins, ${num(p.UnitsPerBox)} ${p.UnitName || 'unité'}(s) pour la vente au détail.`, 'Ouvrir'))) return;
+  try {
+    await api.post('/stock/decondition', { lotId: l.LotID, force });
+    ui.toast('Boîte ouverte pour la vente au détail.');
+    pos.invalidate();
+    await openLots(p);
+  } catch (e) {
+    if (e.code === 'OPENED_BOX_PENDING' && !force) {
+      if (await ui.confirm('Boîte entamée pas finie', e.message + '.<br>Ouvrir quand même une autre boîte ?', 'Ouvrir quand même', true)) openBox(l, true);
+    } else ui.toast(e.message, true);
+  }
+}
 const restockOf = (p) => num(p.Reserve) > 0 && num(p.ShelfStock) <= num(p.ShelfMin);
 const expDays = (p) => (p.Lots || []).map((l) => daysUntil(l.ExpiryDate)).filter((d) => d !== null);
 const fOpen = ref(false);
@@ -314,7 +334,7 @@ const stockRows = computed(() => {
     && (!fSupp.value || (fSupp.value === '-' ? !sup[p.ProductID] : sup[p.ProductID] === fSupp.value))
     && (fTva.value === '' || (fTva.value === 'def' ? p.TaxRate === null || p.TaxRate === undefined || p.TaxRate === '' : String(p.TaxRate) === fTva.value)));
 });
-const tracked = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ label: `${p.ProductName} (${fmtNum(p.CurrentStock)} ${p.Unit || ''})`, row: p })));
+const tracked = computed(() => pos.products.filter((p) => p.StockTracking === 'YES').map((p) => ({ label: `${p.ProductName} (${stockLabel(p, p.CurrentStock)})`, row: p })));
 const expColor = (d) => { const n = daysUntil(d); return n === null ? '' : n < 0 ? 'var(--danger)' : n <= 90 ? 'var(--warnc)' : ''; };
 
 async function load(force = false) { await ui.run('Chargement...', () => pos.ensureCatalog(force)); if (tab.value === 'moves') loadMoves(); loadSummary(); }

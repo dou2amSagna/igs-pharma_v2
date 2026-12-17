@@ -254,6 +254,8 @@ class ConcurrencyIT extends IntegrationTest {
         Long stored = as(null, () -> jdbc.queryForObject(
                 "select count(*) from inventory_counts where campaign_id = ?", Long.class, campaign.id()));
         assertThat(stored).isEqualTo(2);
-        as(null, () -> inventory.close(campaign.id()));
+        // deux saisies identiques (2 boîtes chacune) : signalées comme doublon, validées après confirmation
+        assertThat(as(null, () -> inventory.duplicates(campaign.id()))).hasSize(1);
+        as(null, () -> inventory.close(campaign.id(), new InventoryService.CloseRequest(null, true)));
     }
 }

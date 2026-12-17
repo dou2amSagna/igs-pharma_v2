@@ -70,7 +70,11 @@ public final class StockDtos {
     }
 
     @Schema(description = "Déconditionnement : ouvre des boîtes pour la vente au détail (CH)")
-    public record DeconditionRequest(@NotNull UUID batchId, @Positive int boxes) {
+    /** @param force ouvrir la boîte même si une boîte entamée de l'article n'est pas finie (après l'alerte) */
+    public record DeconditionRequest(@NotNull UUID batchId, @Positive int boxes, Boolean force) {
+        public DeconditionRequest(UUID batchId, int boxes) {
+            this(batchId, boxes, null);
+        }
     }
 
     public record MovementResponse(Long id, UUID productId, String productName, UUID batchId, String lotNumber,

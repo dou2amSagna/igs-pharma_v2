@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -118,10 +119,14 @@ public class InventoryService {
     }
 
     /**
-     * Options de clôture. {@code otherLotsToZero} : un article compté sur une partie de ses lots est compté en entier,
-     * ses lots non comptés passent à zéro (périmètre partiel ; le périmètre FULL le fait déjà pour tous les articles).
+     * Options de clôture. {@code otherLotsToZero} : sans effet depuis la règle « article compté = quantité comptée »
+     * (gardé pour les anciens écrans). {@code confirmDuplicates} : les comptages en double restants sont réels (deux
+     * emplacements) ; sans lui, la clôture est refusée tant qu'il en reste.
      */
-    public record CloseRequest(Boolean otherLotsToZero) {
+    public record CloseRequest(Boolean otherLotsToZero, Boolean confirmDuplicates) {
+        public CloseRequest(Boolean otherLotsToZero) {
+            this(otherLotsToZero, null);
+        }
     }
 
     private final InventoryCampaignRepository campaigns;
@@ -279,30 +284,40 @@ public class InventoryService {
     }
 
     /**
-     * Clôture : calcule les écarts (attendu / compté) par lot, ajuste le stock, fige les résultats.
+     * Clôture : chaque article compté prend exactement la quantité comptée, comme si on le remettait à zéro avant
+     * d'ajouter les comptages. Écarts par lot figés dans les résultats.
      * <ul>
-     *   <li>Comptage sur un lot précis : le lot prend la quantité comptée.</li>
-     *   <li>Comptage sans lot : l'écart se répartit sur les lots non comptés (manquant retiré selon FEFO,
-     *       surplus ajouté au lot le plus récent).</li>
-     *   <li>Périmètre FULL : un article en stock non compté est considéré à zéro.</li>
-     *   <li>Péremption lue sur les boîtes : voir {@link #placeByExpiry} (comptage sur un lot) ; sans lot, les boîtes
-     *       datées vont sur le lot non compté de leur date (ou un lot sans date, qui la prend, ou un lot créé).</li>
-     *   <li>Périmètre partiel avec {@code otherLotsToZero} : un article compté sur une partie de ses lots est compté en
-     *       entier ; ses lots non comptés (et un stock négatif) passent à zéro, comme avec un comptage sans lot à 0.
-     *       Sans l'option, ces lots gardent leur stock (comptage lot par lot).</li>
+     *   <li>Tous les lots d'un article compté (y compris le lot « à régulariser » d'un stock négatif) repartent de
+     *       zéro ; les boîtes comptées sont rangées sur les lots existants, jamais sur un nouveau lot tant que
+     *       l'article en a un (voir {@link #place}).</li>
+     *   <li>Péremption lue sur les boîtes : lot de cette date, sinon lot sans date (qui la prend), sinon le lot de
+     *       la date la plus proche, qui garde la date la plus proche (prudence FEFO).</li>
+     *   <li>Périmètre FULL : un article en stock non compté passe à zéro ; périmètre partiel : les articles non
+     *       comptés ne changent pas.</li>
+     *   <li>Garde-fou : la clôture est refusée tant que des comptages en double ({@link #duplicates}) ne sont ni
+     *       retirés ni confirmés ({@code confirmDuplicates}).</li>
      *   <li>Les téléphones compteurs sont déconnectés.</li>
      * </ul>
      */
     @Transactional
     public ResultsResponse close(UUID id) {
-        return close(id, false);
+        return close(id, new CloseRequest(null, false));
     }
 
     @Transactional
-    public ResultsResponse close(UUID id, boolean otherLotsToZero) {
+    public ResultsResponse close(UUID id, CloseRequest req) {
         InventoryCampaign c = load(id);
         if (c.getStatus() != InventoryCampaign.Status.IN_PROGRESS) {
             throw new ApiException(ErrorCode.INVENTORY_NOT_OPEN);
+        }
+        boolean confirmed = req != null && Boolean.TRUE.equals(req.confirmDuplicates());
+        List<DuplicateGroup> dups = duplicates(id);
+        if (!dups.isEmpty() && !confirmed) {
+            long exact = dups.stream().filter(g -> DUP_EXACT.equals(g.kind())).count();
+            throw new ApiException(ErrorCode.INVENTORY_DUPLICATES, dups.size() + " article(s) compté(s) plusieurs fois"
+                    + (exact > 0 ? " (dont " + exact + " avec la même quantité)" : "")
+                    + " : retirez les saisies en double ou confirmez-les avant la validation",
+                    com.igspharma.common.api.GlobalExceptionHandler.details("groups", dups.size(), "exact", exact));
         }
         List<InventoryCount> all = counts.findByCampaignId(id);
         Map<UUID, List<InventoryCount>> byProduct = all.stream().collect(Collectors.groupingBy(InventoryCount::getProductId));
@@ -315,100 +330,31 @@ public class InventoryService {
         Map<UUID, Product> prods = products.findAllById(productIds).stream()
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
         String ref = c.getId().toString();
-        int[] dated = {0};
-        // articles comptés sur une partie de leurs lots, et lots non comptés mis à zéro (option otherLotsToZero)
-        int[] whole = {0, 0};
+        // lots datés ou redatés, dates regroupées sur un lot existant, lots créés, lots non comptés remis à zéro
+        int[] stats = {0, 0, 0, 0};
         for (UUID productId : productIds) {
             Product p = prods.get(productId);
             if (p == null) {
                 continue;
             }
             int upb = p.effectiveUnitsPerBox();
-            List<Batch> lots = batches.lockByProductFefo(productId);
-            // lot « à régulariser » (ventes au-delà du stock) : jamais compté seul, pris avec les comptages sans lot
-            Batch deficit = lots.stream().filter(Batch::isDeficit).findFirst().orElse(null);
-            List<Batch> locked = new ArrayList<>(lots.stream().filter(b -> !b.isDeficit()).toList());
+            List<Batch> lots = new ArrayList<>(batches.lockByProductFefo(productId));
+            Map<UUID, Integer> before = new HashMap<>();
+            lots.forEach(b -> before.put(b.getId(), b.totalUnits(upb)));
             List<InventoryCount> pc = byProduct.getOrDefault(productId, List.of());
-            // 0. Péremption lue sur les boîtes (comptages sur un lot) : lot daté, ou boîtes rangées sur le lot de leur date
-            Set<UUID> left = placeByExpiry(p, locked, deficit, pc, dated);
-            // 1. Comptages par lot (un lot dont des boîtes sont parties vers un autre lot reste compté, à zéro au besoin)
-            Map<UUID, Integer> countedByBatch = new LinkedHashMap<>();
-            left.forEach(b -> countedByBatch.put(b, 0));
-            int unbatched = 0;
-            Map<LocalDate, Integer> unbatchedByExpiry = new TreeMap<>();
-            for (InventoryCount ic : pc) {
-                int u = ic.getCountedBoxes() * upb + ic.getCountedUnits();
-                if (onLot(ic, deficit)) {
-                    countedByBatch.merge(ic.getBatchId(), u, Integer::sum);
-                } else {
-                    unbatched += u;
-                    if (ic.getExpiryDate() != null) {
-                        unbatchedByExpiry.merge(ic.getExpiryDate(), u, Integer::sum);
-                    }
+            // quantité comptée par lot ; les lots absents de la carte repartent à zéro
+            Map<UUID, Integer> counted = place(p, lots, pc, stats);
+            for (Batch b : lots) {
+                int exp = before.getOrDefault(b.getId(), 0);
+                int now = Math.max(0, counted.getOrDefault(b.getId(), 0));
+                if (exp != now) {
+                    setBatchUnits(p, b, now, ref);
                 }
-            }
-            for (Map.Entry<UUID, Integer> e : countedByBatch.entrySet()) {
-                Batch b = locked.stream().filter(x -> x.getId().equals(e.getKey())).findFirst().orElse(null);
-                if (b == null) {
-                    continue;
+                if (!counted.containsKey(b.getId()) && exp != 0) {
+                    stats[3]++;
                 }
-                int expected = b.totalUnits(upb);
-                int counted = Math.max(0, e.getValue());
-                setBatchUnits(p, b, counted, ref);
-                saveResult(c, p, b, expected, counted);
-            }
-            // 2. Comptages sans lot : comparaison avec les lots non comptés
-            List<Batch> uncounted = locked.stream().filter(b -> !countedByBatch.containsKey(b.getId())).toList();
-            boolean hasUnbatchedCounts = pc.stream().anyMatch(ic -> ic.getBatchId() == null
-                    || (deficit != null && ic.getBatchId().equals(deficit.getId())));
-            // article compté sur un lot seulement : sur demande, ses autres lots sont comptés à zéro (comptage sans lot à 0)
-            boolean wholeProduct = otherLotsToZero && !pc.isEmpty() && !hasUnbatchedCounts
-                    && c.getScope() != InventoryCampaign.Scope.FULL;
-            if (wholeProduct) {
-                long others = uncounted.stream().filter(b -> b.totalUnits(upb) != 0).count()
-                        + (deficit != null && deficit.totalUnits(upb) != 0 ? 1 : 0);
-                if (others > 0) {
-                    whole[0]++;
-                    whole[1] += (int) others;
-                }
-            }
-            if (hasUnbatchedCounts || c.getScope() == InventoryCampaign.Scope.FULL || wholeProduct) {
-                int inLots = uncounted.stream().mapToInt(b -> b.totalUnits(upb)).sum();
-                int shortfall = deficit == null ? 0 : -deficit.totalUnits(upb);
-                int expected = inLots - shortfall;
-                int counted = Math.max(0, unbatched);
-                if (shortfall != 0) {
-                    setBatchUnits(p, deficit, 0, ref);
-                }
-                // boîtes datées : chaque date sur le lot non compté de cette date, sinon sur un lot sans date (qui la
-                // prend), sinon sur un lot créé ; le reste (sans date) se compare aux autres lots comme avant
-                List<Batch> rest = new ArrayList<>(uncounted);
-                int undated = counted;
-                for (Map.Entry<LocalDate, Integer> e : unbatchedByExpiry.entrySet()) {
-                    int u = Math.max(0, Math.min(e.getValue(), undated));
-                    Batch t = rest.stream().filter(b -> e.getKey().equals(b.getExpiryDate())).findFirst()
-                            .or(() -> rest.stream().filter(b -> b.getExpiryDate() == null).findFirst()).orElse(null);
-                    if (t == null) {
-                        t = newLot(p, null, null, e.getKey());
-                    } else {
-                        rest.remove(t);
-                        if (t.getExpiryDate() == null) {
-                            t.setExpiryDate(e.getKey());
-                            batches.save(t);
-                            dated[0]++;
-                        }
-                    }
-                    setBatchUnits(p, t, u, ref);
-                    undated -= u;
-                }
-                int diff = undated - rest.stream().mapToInt(b -> b.totalUnits(upb)).sum();
-                if (diff < 0) {
-                    removeUnits(p, rest, -diff, ref);
-                } else if (diff > 0) {
-                    addUnits(p, rest, diff, ref);
-                }
-                if (expected != 0 || counted != 0) {
-                    saveResult(c, p, null, expected, counted);
+                if (exp != 0 || counted.containsKey(b.getId())) {
+                    saveResult(c, p, b, exp, now);
                 }
             }
         }
@@ -418,45 +364,69 @@ public class InventoryService {
         campaigns.save(c);
         disconnectCounters(c.getId());
         ResultsResponse res = results(id);
-        audit.record("INVENTORY_CLOSED", "Inventory", c.getId(), Map.of("lines", res.lines(),
-                "linesWithGap", res.linesWithGap(), "totalValueDiff", res.totalValueDiff(), "lotsDated", dated[0],
-                "otherLotsToZero", otherLotsToZero, "productsCountedWhole", whole[0], "otherLotsZeroed", whole[1]));
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("lines", res.lines());
+        details.put("linesWithGap", res.linesWithGap());
+        details.put("totalValueDiff", res.totalValueDiff());
+        details.put("lotsDated", stats[0]);
+        details.put("datesMerged", stats[1]);
+        details.put("lotsCreated", stats[2]);
+        details.put("uncountedLotsZeroed", stats[3]);
+        details.put("duplicatesConfirmed", dups.size());
+        audit.record("INVENTORY_CLOSED", "Inventory", c.getId(), details);
         return res;
     }
 
-    /** Comptage fait sur un lot précis (hors lot « à régulariser », compté avec les comptages sans lot). */
-    private static boolean onLot(InventoryCount ic, Batch deficit) {
-        return ic.getBatchId() != null && (deficit == null || !ic.getBatchId().equals(deficit.getId()));
-    }
-
     /**
-     * Péremption lue sur les boîtes, pour les comptages faits sur un lot. Quand aucun comptage du lot ne confirme sa
-     * date (lot sans date, ou date corrigée par le compteur), le lot prend la date la plus comptée. Les boîtes d'une
-     * autre date passent sur le lot de l'article qui a cette date (créé au besoin : même n° de lot, même prix d'achat).
+     * Range les comptages d'un article sur ses lots existants (aucun lot créé, sauf pour un article qui n'en a pas).
+     * <ol>
+     *   <li>Comptage sur un lot : quand aucun comptage du lot ne confirme sa date (lot sans date, ou date corrigée),
+     *       le lot prend la date la plus comptée ; les boîtes d'une autre date vont sur le lot de cette date, sinon
+     *       sur un lot sans date encore libre (qui la prend), sinon restent sur le lot compté.</li>
+     *   <li>Comptage sans lot avec une date : lot de cette date, sinon lot sans date libre, sinon le lot de la date
+     *       la plus proche.</li>
+     *   <li>Comptage sans lot ni date : les lots restants gardent leur stock dans la limite du comptage, en
+     *       commençant par la péremption la plus lointaine ; le surplus va sur le lot le plus lointain.</li>
+     * </ol>
+     * Un lot qui reçoit des boîtes d'une date plus proche que la sienne prend cette date (on ne vend jamais un
+     * périmé en le croyant plus loin). Le lot « à régulariser » ne reçoit jamais de boîtes : il repart de zéro.
      *
-     * @param locked lots de l'article (les lots créés y sont ajoutés)
-     * @param dated  compteur des lots datés ou redatés
-     * @return lots dont des boîtes sont parties vers un autre lot (ils restent comptés)
+     * @param lots  lots verrouillés de l'article (un lot créé y est ajouté)
+     * @param stats [0] lots datés, [1] dates regroupées, [2] lots créés
+     * @return unités comptées par lot
      */
-    private Set<UUID> placeByExpiry(Product p, List<Batch> locked, Batch deficit, List<InventoryCount> pc, int[] dated) {
+    private Map<UUID, Integer> place(Product p, List<Batch> lots, List<InventoryCount> pc, int[] stats) {
         int upb = p.effectiveUnitsPerBox();
-        Set<UUID> left = new HashSet<>();
-        Map<UUID, List<InventoryCount>> byBatch = pc.stream().filter(ic -> ic.getExpiryDate() != null && onLot(ic, deficit))
-                .collect(Collectors.groupingBy(InventoryCount::getBatchId, LinkedHashMap::new, Collectors.toList()));
-        for (Map.Entry<UUID, List<InventoryCount>> e : byBatch.entrySet()) {
-            Batch b = locked.stream().filter(x -> x.getId().equals(e.getKey())).findFirst().orElse(null);
+        Map<UUID, Integer> counted = new LinkedHashMap<>();
+        if (pc.isEmpty()) {
+            return counted;
+        }
+        List<Batch> regular = new ArrayList<>(lots.stream().filter(b -> !b.isDeficit()).toList());
+        Map<UUID, Batch> byId = regular.stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
+        Function<InventoryCount, Integer> units = ic -> ic.getCountedBoxes() * upb + ic.getCountedUnits();
+        // 1. comptages sur un lot
+        Map<Batch, List<InventoryCount>> onLot = new LinkedHashMap<>();
+        List<InventoryCount> free = new ArrayList<>();
+        for (InventoryCount ic : pc) {
+            Batch b = ic.getBatchId() == null ? null : byId.get(ic.getBatchId());
             if (b == null) {
-                continue;
+                free.add(ic);
+            } else {
+                onLot.computeIfAbsent(b, k -> new ArrayList<>()).add(ic);
             }
-            boolean confirmed = b.getExpiryDate() != null && pc.stream().anyMatch(ic -> e.getKey().equals(ic.getBatchId())
-                    && (ic.getExpiryDate() == null || ic.getExpiryDate().equals(b.getExpiryDate())));
-            if (!confirmed) {
+        }
+        for (Map.Entry<Batch, List<InventoryCount>> e : onLot.entrySet()) {
+            Batch b = e.getKey();
+            List<InventoryCount> ics = e.getValue();
+            boolean dateConfirmed = b.getExpiryDate() != null && ics.stream()
+                    .anyMatch(ic -> ic.getExpiryDate() == null || ic.getExpiryDate().equals(b.getExpiryDate()));
+            if (!dateConfirmed && ics.stream().anyMatch(ic -> ic.getExpiryDate() != null && units.apply(ic) > 0)) {
                 // date la plus comptée (à égalité : la plus proche)
-                Map<LocalDate, Integer> units = new TreeMap<>();
-                e.getValue().forEach(ic -> units.merge(ic.getExpiryDate(), ic.getCountedBoxes() * upb + ic.getCountedUnits(), Integer::sum));
+                Map<LocalDate, Integer> perDate = new TreeMap<>();
+                ics.stream().filter(ic -> ic.getExpiryDate() != null && units.apply(ic) > 0).forEach(ic -> perDate.merge(ic.getExpiryDate(), units.apply(ic), Integer::sum));
                 LocalDate main = null;
                 int best = Integer.MIN_VALUE;
-                for (Map.Entry<LocalDate, Integer> u : units.entrySet()) {
+                for (Map.Entry<LocalDate, Integer> u : perDate.entrySet()) {
                     if (u.getValue() > best) {
                         best = u.getValue();
                         main = u.getKey();
@@ -464,35 +434,217 @@ public class InventoryService {
                 }
                 b.setExpiryDate(main);
                 batches.save(b);
-                dated[0]++;
+                stats[0]++;
             }
-            for (InventoryCount ic : e.getValue()) {
-                if (ic.getExpiryDate().equals(b.getExpiryDate())) {
-                    continue;
+            counted.putIfAbsent(b.getId(), 0);
+            for (InventoryCount ic : ics) {
+                Batch t = b;
+                if (ic.getExpiryDate() != null && !ic.getExpiryDate().equals(b.getExpiryDate()) && units.apply(ic) > 0) {
+                    t = regular.stream().filter(x -> ic.getExpiryDate().equals(x.getExpiryDate()))
+                            .min(Comparator.comparing((Batch x) -> !Objects.equals(x.getLotNumber(), b.getLotNumber()))).orElse(null);
+                    if (t == null) {
+                        t = regular.stream().filter(x -> x.getExpiryDate() == null && !counted.containsKey(x.getId())).findFirst().orElse(null);
+                        if (t != null) {
+                            t.setExpiryDate(ic.getExpiryDate());
+                            batches.save(t);
+                            stats[0]++;
+                        }
+                    }
+                    if (t == null) {
+                        t = b;
+                        merge(t, ic.getExpiryDate(), stats);
+                    }
                 }
-                Batch t = locked.stream().filter(x -> x != b && ic.getExpiryDate().equals(x.getExpiryDate()))
-                        .min(Comparator.comparing((Batch x) -> !Objects.equals(x.getLotNumber(), b.getLotNumber()))).orElse(null);
-                if (t == null) {
-                    t = newLot(p, b, b.getLotNumber(), ic.getExpiryDate());
-                    locked.add(t);
+                if (t != b) {
+                    ic.setBatchId(t.getId());
+                    counts.save(ic);
                 }
-                ic.setBatchId(t.getId());
-                counts.save(ic);
-                left.add(b.getId());
+                counted.merge(t.getId(), units.apply(ic), Integer::sum);
             }
         }
-        return left;
+        // 2. comptages sans lot, datés
+        Map<LocalDate, Integer> dated = new TreeMap<>();
+        int undated = 0;
+        for (InventoryCount ic : free) {
+            if (ic.getExpiryDate() != null) {
+                dated.merge(ic.getExpiryDate(), units.apply(ic), Integer::sum);
+            } else {
+                undated += units.apply(ic);
+            }
+        }
+        for (Map.Entry<LocalDate, Integer> e : dated.entrySet()) {
+            if (e.getValue() == 0) {
+                continue; // « vérifié, absent » : ne date ni ne crée aucun lot
+            }
+            LocalDate d = e.getKey();
+            Batch t = regular.stream().filter(x -> d.equals(x.getExpiryDate())).findFirst()
+                    .or(() -> regular.stream().filter(x -> x.getExpiryDate() == null && !counted.containsKey(x.getId())).findFirst())
+                    .orElse(null);
+            if (t != null && t.getExpiryDate() == null) {
+                t.setExpiryDate(d);
+                batches.save(t);
+                stats[0]++;
+            }
+            if (t == null && !regular.isEmpty()) {
+                // aucun lot de cette date : le lot de la date la plus proche (lots sans date en dernier)
+                t = regular.stream().min(Comparator.comparing((Batch x) -> x.getExpiryDate() == null ? Long.MAX_VALUE
+                        : Math.abs(java.time.temporal.ChronoUnit.DAYS.between(d, x.getExpiryDate())))).orElseThrow();
+                merge(t, d, stats);
+            }
+            if (t == null) {
+                t = newLot(p, null, d);
+                regular.add(t);
+                lots.add(t);
+                stats[2]++;
+            }
+            counted.merge(t.getId(), e.getValue(), Integer::sum);
+        }
+        // 3. comptages sans lot ni date : les lots restants gardent leur stock dans la limite du comptage
+        if (free.stream().anyMatch(ic -> ic.getExpiryDate() == null)) {
+            List<Batch> rest = regular.stream().filter(x -> !counted.containsKey(x.getId()) && x.totalUnits(upb) > 0)
+                    .sorted(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsFirst(Comparator.<LocalDate>naturalOrder())).reversed())
+                    .toList();
+            int left = undated;
+            for (Batch b : rest) {
+                int keep = Math.min(left, b.totalUnits(upb));
+                if (keep > 0) {
+                    counted.merge(b.getId(), keep, Integer::sum);
+                    left -= keep;
+                }
+            }
+            if (left > 0) {
+                Batch t = regular.stream()
+                        .max(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsFirst(Comparator.<LocalDate>naturalOrder())))
+                        .orElse(null);
+                if (t == null) {
+                    t = newLot(p, null, null);
+                    regular.add(t);
+                    lots.add(t);
+                    stats[2]++;
+                }
+                counted.merge(t.getId(), left, Integer::sum);
+            }
+        }
+        return counted;
     }
 
-    /** Lot créé à la validation pour des boîtes d'une date absente du stock (prix d'achat du lot d'origine). */
-    private Batch newLot(Product p, Batch from, String lotNumber, LocalDate expiry) {
+    /** Boîtes d'une autre date regroupées sur un lot existant : il garde la date la plus proche. */
+    private void merge(Batch t, LocalDate d, int[] stats) {
+        stats[1]++;
+        if (t.getExpiryDate() == null || d.isBefore(t.getExpiryDate())) {
+            t.setExpiryDate(d);
+            batches.save(t);
+        }
+    }
+
+    /** Lot créé à la validation, seulement pour un article qui n'a encore aucun lot. */
+    private Batch newLot(Product p, String lotNumber, LocalDate expiry) {
         Batch n = new Batch();
         n.setProductId(p.getId());
         n.setLotNumber(lotNumber == null || lotNumber.isBlank() ? "INV-" + LocalDate.now() : lotNumber);
         n.setExpiryDate(expiry);
-        n.setPurchasePriceBox(from != null && from.getPurchasePriceBox() > 0 ? from.getPurchasePriceBox() : p.getPurchasePriceBox());
-        n.setSupplierName(from == null ? null : from.getSupplierName());
+        n.setPurchasePriceBox(p.getPurchasePriceBox());
         return batches.save(n);
+    }
+
+    // ------------------------------------------------------------ garde-fous : comptages en double
+
+    /** Même lot, même date, même quantité saisis plusieurs fois (souvent le même compteur reconnecté). */
+    public static final String DUP_EXACT = "EXACT";
+    /** Même compteur, même lot, même date, même rayon, quantités différentes : un recomptage saisi en plus ? */
+    public static final String DUP_SAME_PLACE = "SAME_PLACE";
+
+    public record DuplicateCount(UUID id, int boxes, int units, String countedBy, Instant countedAt, String shelf) {
+    }
+
+    /**
+     * @param kind {@link #DUP_EXACT} ou {@link #DUP_SAME_PLACE}
+     * @param counts du plus ancien au plus récent
+     */
+    public record DuplicateGroup(String kind, UUID productId, String productName, UUID batchId, String lotNumber,
+                                 LocalDate expiryDate, List<DuplicateCount> counts) {
+    }
+
+    /** Nom du compteur sans « (téléphone) » ni différence de casse ou d'espaces. */
+    static String counterKey(String name) {
+        return name == null ? "" : name.replaceAll("\\s*\\([^)]*\\)\\s*$", "").trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Comptages suspects d'un inventaire en cours ou clôturé : à retirer ou confirmer avant la validation. */
+    @Transactional(readOnly = true)
+    public List<DuplicateGroup> duplicates(UUID id) {
+        load(id);
+        record Row(UUID id, UUID productId, String productName, UUID batchId, String lotNumber, LocalDate expiry, int boxes,
+                   int units, String by, Instant at, UUID shelfId, String shelf) {
+        }
+        List<Row> rows = jdbc.query("""
+                select k.id, k.product_id, p.name, k.batch_id, b.lot_number, coalesce(k.expiry_date, b.expiry_date) as expiry,
+                       k.counted_boxes, k.counted_units, k.counted_by_name, k.counted_at, k.shelf_id, sh.name as shelf
+                from inventory_counts k join products p on p.id = k.product_id
+                left join batches b on b.id = k.batch_id left join shelves sh on sh.id = k.shelf_id
+                where k.campaign_id = ? and k.product_id in (select product_id from inventory_counts where campaign_id = ?
+                                                              group by product_id having count(*) > 1)
+                order by p.name, k.counted_at
+                """, (rs, i) -> new Row(rs.getObject("id", UUID.class), rs.getObject("product_id", UUID.class), rs.getString("name"),
+                rs.getObject("batch_id", UUID.class), rs.getString("lot_number"),
+                rs.getDate("expiry") == null ? null : rs.getDate("expiry").toLocalDate(), rs.getInt("counted_boxes"),
+                rs.getInt("counted_units"), rs.getString("counted_by_name"), rs.getTimestamp("counted_at").toInstant(),
+                rs.getObject("shelf_id", UUID.class), rs.getString("shelf")), id, id);
+        List<DuplicateGroup> out = new ArrayList<>();
+        Set<UUID> inExact = new HashSet<>();
+        Function<Row, DuplicateCount> dc = r -> new DuplicateCount(r.id(), r.boxes(), r.units(), r.by(), r.at(), r.shelf());
+        // même article, même lot, même date, même quantité
+        Map<List<Object>, List<Row>> exact = rows.stream().collect(Collectors.groupingBy(
+                r -> java.util.Arrays.asList(r.productId(), r.batchId(), r.expiry(), r.boxes(), r.units()), LinkedHashMap::new, Collectors.toList()));
+        exact.values().stream().filter(g -> g.size() > 1).forEach(g -> {
+            Row f = g.getFirst();
+            g.forEach(r -> inExact.add(r.id()));
+            out.add(new DuplicateGroup(DUP_EXACT, f.productId(), f.productName(), f.batchId(), f.lotNumber(), f.expiry(),
+                    g.stream().map(dc).toList()));
+        });
+        // même compteur, même lot, même date, même rayon, quantités différentes
+        Map<List<Object>, List<Row>> place = rows.stream().collect(Collectors.groupingBy(
+                r -> java.util.Arrays.asList(r.productId(), r.batchId(), r.expiry(), counterKey(r.by()), r.shelfId()),
+                LinkedHashMap::new, Collectors.toList()));
+        place.values().stream().filter(g -> g.size() > 1 && !g.stream().allMatch(r -> inExact.contains(r.id()))).forEach(g -> {
+            Row f = g.getFirst();
+            out.add(new DuplicateGroup(DUP_SAME_PLACE, f.productId(), f.productName(), f.batchId(), f.lotNumber(), f.expiry(),
+                    g.stream().map(dc).toList()));
+        });
+        out.sort(Comparator.comparing(DuplicateGroup::productName, String.CASE_INSENSITIVE_ORDER));
+        return out;
+    }
+
+    /** Retire une saisie (doublon) d'un inventaire en cours ; tracé dans le journal. */
+    @Transactional
+    public void removeCount(UUID id, UUID countId) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() != InventoryCampaign.Status.IN_PROGRESS) {
+            throw new ApiException(ErrorCode.INVENTORY_NOT_OPEN);
+        }
+        InventoryCount ic = counts.findById(countId).filter(x -> x.getCampaignId().equals(id))
+                .orElseThrow(() -> ApiException.notFound("Comptage"));
+        counts.delete(ic);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("count", countId.toString());
+        details.put("product", ic.getProductId().toString());
+        details.put("boxes", ic.getCountedBoxes());
+        details.put("units", ic.getCountedUnits());
+        details.put("countedBy", ic.getCountedByName() == null ? "" : ic.getCountedByName());
+        details.put("countedAt", ic.getCountedAt().toString());
+        audit.record("INVENTORY_COUNT_REMOVED", "Inventory", id, details);
+    }
+
+    /** Comptages déjà reçus pour un article (alerte « déjà compté » avant d'en saisir un autre). */
+    @Transactional(readOnly = true)
+    public List<CountLine> countsOfProduct(UUID id, UUID productId) {
+        load(id);
+        String name = products.findById(productId).map(Product::getName).orElse(null);
+        return counts.findByCampaignId(id).stream().filter(ic -> ic.getProductId().equals(productId))
+                .sorted(Comparator.comparing(InventoryCount::getCountedAt))
+                .map(ic -> new CountLine(ic.getId(), ic.getProductId(), name, ic.getBatchId(), ic.getShelfId(), ic.getCountedBoxes(),
+                        ic.getCountedUnits(), ic.getCountedByName(), ic.getCountedAt(), ic.getExpiryDate()))
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -540,37 +692,6 @@ public class InventoryService {
             stock.record(p.getId(), b.getId(), MovementType.INVENTORY, newBoxes - oldBoxes, newLoose - oldLoose,
                     "INVENTORY", null, "INVENTORY", ref);
         }
-    }
-
-    private void removeUnits(Product p, List<Batch> candidates, int units, String ref) {
-        int upb = p.effectiveUnitsPerBox();
-        int remaining = units;
-        List<Batch> ordered = new ArrayList<>(candidates);
-        ordered.sort(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsLast(Comparator.naturalOrder())));
-        for (Batch b : ordered) {
-            if (remaining == 0) {
-                break;
-            }
-            int available = b.totalUnits(upb);
-            int take = Math.min(available, remaining);
-            if (take > 0) {
-                setBatchUnits(p, b, available - take, ref);
-                remaining -= take;
-            }
-        }
-    }
-
-    private void addUnits(Product p, List<Batch> candidates, int units, String ref) {
-        Batch target = candidates.stream()
-                .max(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsFirst(Comparator.naturalOrder())))
-                .orElseGet(() -> {
-                    Batch n = new Batch();
-                    n.setProductId(p.getId());
-                    n.setLotNumber("INV-" + LocalDate.now());
-                    n.setPurchasePriceBox(p.getPurchasePriceBox());
-                    return batches.save(n);
-                });
-        setBatchUnits(p, target, target.totalUnits(p.effectiveUnitsPerBox()) + units, ref);
     }
 
     private void saveResult(InventoryCampaign c, Product p, Batch b, int expected, int counted) {

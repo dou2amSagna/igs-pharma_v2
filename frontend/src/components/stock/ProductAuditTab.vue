@@ -19,7 +19,7 @@
         <div class="sumChip bad">Sorties<b>-{{ q(rep.exits) }}</b><small>ventes, retours fournisseur, ajustements</small></div>
         <div class="sumChip warn">Annulations<b>+{{ q(rep.cancellations) }}</b><small>remises en stock (annulation, avoir)</small></div>
         <div v-if="rep.internal" class="sumChip">Internes<b>{{ rep.internal > 0 ? '+' : '' }}{{ q(rep.internal) }}</b><small>déconditionnement, régularisation</small></div>
-        <div class="sumChip">Quantité finale<b>{{ q(rep.last) }}</b><small>au {{ d(rep.to) }}</small></div>
+        <div class="sumChip">Quantité finale<b>{{ q(rep.last) }}</b><small>au {{ d(rep.to) }}<template v-if="rep.retail && rep.unitsPerBox > 1"> · {{ stockLabel({ UnitsPerBox: rep.unitsPerBox, UnitName: rep.unit }, rep.last / rep.unitsPerBox) }}</template></small></div>
       </div>
       <p class="fHint">Quantités en {{ rep.unit }}{{ rep.retail ? ' (' + rep.unitsPerBox + ' par boîte)' : '' }}. Quantité initiale + entrées − sorties + annulations{{ rep.internal ? ' + internes' : '' }} = quantité finale.<template v-if="rep.truncated"> Seuls les 2 000 premiers mouvements sont listés : réduisez la période.</template></p>
       <DataTable :rows="rows" :columns="cols" :export-name="'Audit_' + rep.productName" empty-icon="layers" empty-text="Aucun mouvement sur cette période." row-key="id" :per="25"
@@ -44,6 +44,7 @@ import { useUi } from '../../stores/ui.js';
 import { useSession } from '../../stores/session.js';
 import { usePos } from '../../stores/pos.js';
 import { fmtNum, todayStr, addDays } from '../../utils/format.js';
+import { stockLabel } from '../../utils/packaging.js';
 import { printList } from '../../utils/print.js';
 
 const props = defineProps({ products: { type: Array, default: () => [] } });
