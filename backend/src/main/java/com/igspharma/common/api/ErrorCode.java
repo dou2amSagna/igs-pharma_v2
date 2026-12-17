@@ -64,6 +64,8 @@ public enum ErrorCode {
     INVENTORY_STATE(HttpStatus.CONFLICT, "Opération impossible dans l'état actuel de l'inventaire"),
     /** Articles comptés deux fois (même lot, même date, même quantité) : à retirer ou confirmer avant la validation. */
     INVENTORY_DUPLICATES(HttpStatus.CONFLICT, "Comptages en double à vérifier avant la validation"),
+    /** Contrôle de stock à plusieurs : produit déjà compté par un autre compteur (remplacer ou ajouter, à choisir). */
+    ALREADY_COUNTED(HttpStatus.CONFLICT, "Produit déjà compté par un autre compteur"),
     IMPORT_NOT_FOUND(HttpStatus.NOT_FOUND, "Import introuvable"),
     PRODUCT_INACTIVE(HttpStatus.CONFLICT, "Article inactif"),
     PRODUCT_UNIT_SETUP_REQUIRED(HttpStatus.CONFLICT, "Unités par boîte à configurer sur la fiche avant de vendre cet article"),

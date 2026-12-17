@@ -42,4 +42,6 @@ public class PurchaseOrder extends TenantAuditedEntity {
     private Instant sentAt;
     private String sentBy;
     private Integer profileVersion;
+    /** Commande de fin de caisse : caisse dont on réassortit les ventes. */
+    private UUID sourceSessionId;
 }

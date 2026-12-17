@@ -183,6 +183,18 @@
         <div class="field"><label>Référence</label><input v-model="form.paymentRef" type="text" placeholder="VIR-118"></div>
       </template>
     </div>
+    <!-- BL d'une commande fournisseur : lignes reprises de la commande, pointées au scan, commande soldée à l'enregistrement -->
+    <div v-if="form.orderId" class="ordBar">
+      <AppIcon name="truck" :size="16" />
+      <span>BL de la commande <b>{{ form.orderNumber || '' }}</b> : scannez chaque produit reçu (ou cochez « reçu ») et corrigez la quantité si la livraison diffère.
+        La commande est soldée, ou marquée reçue en partie, à l'enregistrement. <b>{{ orderPointed }}/{{ orderLines }}</b> ligne(s) pointée(s).</span>
+      <button class="btn ghost sm" type="button" title="Garder les lignes mais ne plus relier ce BL à la commande" @click="detachOrder">Détacher</button>
+    </div>
+    <div v-else-if="supplierOrders.length" class="ordBar soft">
+      <AppIcon name="truck" :size="16" />
+      <span>Commande{{ supplierOrders.length > 1 ? 's' : '' }} attendue{{ supplierOrders.length > 1 ? 's' : '' }} chez ce fournisseur : reprenez ses lignes (quantités restantes et prix) au lieu de tout saisir.</span>
+      <button v-for="o in supplierOrders" :key="o.id" class="btn secondary sm" type="button" @click="useOrder(o)">Reprendre {{ o.number }} ({{ o.lines.length }} ligne{{ o.lines.length > 1 ? 's' : '' }}{{ o.status === 'PARTIAL' ? ', reçue en partie' : '' }})</button>
+    </div>
     <h4 style="margin:14px 0 8px">Saisie manuelle du bon de livraison</h4>
     <div class="scanBar">
       <AppIcon name="search" :size="15" />
@@ -226,6 +238,9 @@
       <div v-if="ln.factor > 1" class="hint blHint">→ {{ fmtNum((num(ln.qty) + num(ln.freeQty)) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
       <div v-if="ln.productId && canPrice && num(ln.salePrice) > 0 && ln.catalogSale && num(ln.salePrice) !== ln.catalogSale" class="hint blHint" style="color:var(--price)">Prix public : {{ m(ln.catalogSale) }} → {{ m(ln.salePrice) }} sur la fiche à l'entrée en stock.</div>
       <div v-if="ln.created" class="hint blHint" style="color:var(--price)">Fiche créée pour ce BL.</div>
+      <div v-if="form.orderId && ln.fromOrder" class="hint blHint ordHint" :class="{ ok: ln.checked }">
+        <label><input v-model="ln.checked" type="checkbox"> {{ ln.checked ? 'Reçu (pointé)' : 'À pointer' }}</label> · commandé : {{ fmtNum(ln.ordered) }}<template v-if="ln.checked && num(ln.qty) !== num(ln.ordered)"> · <b>livré {{ fmtNum(ln.qty) }}</b></template>
+      </div>
     </template></div>
     <div class="rowFlex" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
       <button class="btn secondary sm" @click="form.lines.push(blankLine())"><AppIcon name="plus" :size="13" />Ajouter une ligne</button>
@@ -293,6 +308,8 @@ import { money, num, r2, fmtNum, fmtDate, statusLabel, todayStr, parseExpiry, ex
 import { stockLabel } from '../utils/packaging.js';
 import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { askApproval, approvalNeeded } from '../utils/approval.js';
+import { useRoute, useRouter } from 'vue-router';
+import { java } from '../api.js';
 
 const PAY_MODES = ['Virement', 'Chèque', 'Wave', 'Orange Money', 'Espèces (coffre)', 'Espèces (tiroir de caisse)'];
 const INV_FILTERS = [['due', 'À payer'], ['late', 'En retard'], ['paid', 'Payées'], ['all', 'Toutes']];
@@ -462,7 +479,11 @@ function createFromScan() {
 function addProduct(p) {
   if (!form.value || !p) return;
   let ln = form.value.lines.find((l) => l.productId === p.ProductID && l.delivered !== false);
-  if (ln) ln.qty = num(ln.qty) + 1;
+  // BL d'une commande : le scan pointe la ligne de la commande (sa quantité est déjà celle commandée)
+  if (ln && form.value.orderId && ln.fromOrder) {
+    if (ln.checked) ui.toast(p.ProductName + ' déjà pointé : corrigez la quantité si besoin.');
+    ln.checked = true;
+  } else if (ln) ln.qty = num(ln.qty) + 1;
   else {
     ln = form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
     if (!ln) { form.value.lines.push(blankLine()); ln = form.value.lines[form.value.lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
@@ -655,6 +676,61 @@ async function cancelPay(x) {
   if (ok) { openInvoice(x.PurchaseID); loadInv(); load(); }
 }
 async function view(id) { const r = await ui.run('Chargement...', () => api.get('/purchases/' + encodeURIComponent(id))); if (r) detail.value = r; }
+/* ----- BL d'une commande fournisseur (envoyée ou reçue en partie) ----- */
+const supplierOrders = ref([]);
+const orderLines = computed(() => (form.value ? form.value.lines.filter((l) => l.fromOrder).length : 0));
+const orderPointed = computed(() => (form.value ? form.value.lines.filter((l) => l.fromOrder && l.checked).length : 0));
+async function loadSupplierOrders(sid) {
+  supplierOrders.value = [];
+  if (!sid || (form.value && form.value.orderId)) return;
+  try {
+    const [a, b] = await Promise.all(['SENT', 'PARTIAL'].map((st) => java.get('/purchasing/orders?status=' + st + '&supplierId=' + encodeURIComponent(sid) + '&size=10')));
+    if (form.value && form.value.supplierId === sid && !form.value.orderId) supplierOrders.value = [...(a.content || []), ...(b.content || [])];
+  } catch (e) { supplierOrders.value = []; }
+}
+watch(() => (form.value ? form.value.supplierId : ''), (sid) => loadSupplierOrders(sid));
+/**
+ * Ligne de BL reprise d'une commande : quantité restante à livrer (boîtes de stock, ramenées à l'unité d'achat si le
+ * produit s'achète par carton), prix de la commande ; à pointer au scan.
+ */
+function orderLine(prod, remaining, unitPrice, checked) {
+  const ln = blankLine();
+  ln.name = prod.ProductName;
+  pickProduct(ln, prod);
+  const f = ln.factor || 1;
+  ln.qty = f > 1 ? r2(remaining / f) : remaining;
+  if (Number(unitPrice) > 0) ln.rate = r2(Number(unitPrice) * f);
+  Object.assign(ln, { fromOrder: true, ordered: ln.qty, checked: !!checked });
+  return ln;
+}
+/** Reprend les lignes restantes d'une commande dans le BL en cours (un produit déjà saisi est seulement relié). */
+async function useOrder(o) {
+  const f = form.value;
+  if (!f) return;
+  const rest = (o.lines || []).map((l) => ({ ...l, remaining: Math.max(0, (l.quantity || 0) - (l.receivedQty || 0)) })).filter((l) => l.remaining > 0);
+  if (!rest.length) { ui.toast('Tout a déjà été livré pour la commande ' + o.number + '.', true); return; }
+  f.lines = f.lines.filter((l) => l.productId || String(l.name || '').trim());
+  let added = 0;
+  rest.forEach((l) => {
+    const prod = pos.products.find((y) => y.ProductID === l.productId);
+    if (!prod) return;
+    const have = f.lines.find((x) => x.productId === l.productId);
+    if (have) { Object.assign(have, { fromOrder: true, ordered: (have.factor || 1) > 1 ? r2(l.remaining / have.factor) : l.remaining, checked: true }); return; }
+    f.lines.push(orderLine(prod, l.remaining, l.unitPrice, false));
+    added++;
+  });
+  if (!f.lines.length) f.lines.push(blankLine());
+  f.orderId = o.id; f.orderNumber = o.number;
+  supplierOrders.value = [];
+  ui.toast(added + ' ligne(s) reprise(s) de la commande ' + o.number + ' : scannez les boîtes reçues pour les pointer.');
+  nextTick(backToScan);
+}
+function detachOrder() {
+  const f = form.value;
+  f.orderId = ''; f.orderNumber = '';
+  f.lines.forEach((l) => { delete l.fromOrder; delete l.ordered; delete l.checked; });
+  loadSupplierOrders(f.supplierId);
+}
 async function openNew() {
   if (form.value) return;
   const ok = await ui.run('Préparation...', async () => {
@@ -663,7 +739,7 @@ async function openNew() {
     if (owner.value) await loadAccounts();
     return true;
   });
-  if (ok) { form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', storeMode: lastStoreMode(), lines: [blankLine()], draftId: '', draftVersion: null, draftSavedAt: '' }; lastSaved = ''; nextTick(backToScan); }
+  if (ok) { form.value = { supplierId: '', supplierName: '', date: todayStr(), invoiceNo: '', paidAmount: 0, paymentMode: 'Virement', accountId: '', paymentRef: '', notes: '', storeMode: lastStoreMode(), lines: [blankLine()], orderId: '', orderNumber: '', draftId: '', draftVersion: null, draftSavedAt: '' }; lastSaved = ''; nextTick(backToScan); }
 }
 function pickProduct(ln, p) {
   ln.productId = p.ProductID;
@@ -694,8 +770,18 @@ async function save() {
   const typed = f.lines.filter((l) => (l.name || '').trim() || num(l.qty) > 0);
   const unpicked = typed.find((l) => !l.productId);
   if (unpicked) { ui.toast('Choisissez le produit dans la liste pour la ligne « ' + (unpicked.name || 'sans produit') + ' »' + (canCreateProduct.value ? ' ou créez sa fiche (option « Créer la fiche » de la liste).' : '.'), true); return; }
-  const kept = f.lines.filter((l) => l.productId && num(l.qty) > 0);
+  let kept = f.lines.filter((l) => l.productId && num(l.qty) > 0);
   if (!kept.length) { ui.toast('Ajoutez au moins une ligne avec une quantité.', true); return; }
+  // BL d'une commande : lignes de la commande non pointées (pas scannées ni cochées)
+  const unpointed = f.orderId ? kept.filter((l) => l.fromOrder && !l.checked) : [];
+  if (unpointed.length) {
+    const ch = await ui.ask({ title: 'Lignes de la commande non pointées', icon: 'alert',
+      message: unpointed.length + ' ligne(s) de la commande ' + (f.orderNumber || '') + ' pas encore pointée(s) : ' + unpointed.map((l) => l.name).join(', ') + '.<br>Non reçues, elles restent attendues sur la commande (reçue en partie).',
+      buttons: [{ label: 'Continuer le pointage', value: null, cls: 'secondary' }, { label: 'Pas reçues : les retirer du BL', value: 'drop', cls: 'secondary' }, { label: 'Tout est reçu', value: 'all', cls: 'primary' }] });
+    if (!ch) return;
+    if (ch === 'drop') kept = kept.filter((l) => !unpointed.includes(l));
+    if (!kept.length) { ui.toast('Aucune ligne reçue à enregistrer.', true); return; }
+  }
   const items = kept.map((l) => ({
     productId: l.productId, productName: l.name, supplierCode: (l.supplierCode || '').trim(), qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate),
     salePrice: canPrice.value ? num(l.salePrice) : 0, delivered: l.delivered !== false, conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(),
@@ -708,7 +794,7 @@ async function save() {
   }
   const missing = kept.filter((l) => l.delivered === false);
   if (missing.length && !(await ui.confirm('Lignes non livrées', missing.length + ' ligne(s) facturée(s) mais non livrée(s) (' + missing.map((l) => l.name).join(', ') + ') : comptées dans la facture, elles n\'entrent pas en stock. Montant à réclamer en avoir au fournisseur : ' + m(totals.value.missing) + '.', 'Enregistrer'))) return;
-  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), items }));
+  const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), orderId: f.orderId || null, items }));
   if (r) {
     ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
     clearTimeout(autoTimer);
@@ -783,21 +869,26 @@ async function confirmDelete() {
 // hub : onglet imposé par la page « Achat / Approvisionnement » (in = réceptions, inv = factures fournisseurs)
 const props = defineProps({ hub: { type: String, default: '' } });
 watch(() => props.hub, (k) => { if (k && k !== tab.value) { tab.value = k; if (k === 'inv') loadInv(); if (k === 'trash') loadTrash(); } });
-/** Réception d'une commande Pharma ML : saisie manuelle du BL préremplie (fournisseur, référence, quantités servies, prix). */
+/**
+ * Réception d'une commande (Pharma ML, fin de caisse) : saisie manuelle du BL préremplie (fournisseur, référence,
+ * quantités, prix) ; avec orderId, le BL est relié à la commande et ses lignes sont pointées au scan.
+ */
 async function openPrefill() {
   let p = null;
   try { p = JSON.parse(sessionStorage.getItem('igs.blPrefill') || 'null'); sessionStorage.removeItem('igs.blPrefill'); } catch (e) { p = null; }
-  if (!p || !Array.isArray(p.lines)) return;
+  if (!p || !Array.isArray(p.lines)) return false;
   await openNew();
   if (!form.value) return;
   const f = form.value;
   const sup = suppliers.value.find((s) => s.SupplierID === p.supplierId);
   f.supplierId = sup ? sup.SupplierID : ''; f.supplierName = sup ? sup.SupplierName : '';
   f.invoiceNo = p.invoiceNo || ''; f.notes = p.notes || '';
+  if (p.orderId) { f.orderId = p.orderId; f.orderNumber = p.orderNumber || ''; }
   f.lines = [];
   p.lines.forEach((x) => {
     const prod = pos.products.find((y) => y.ProductID === x.productId);
     if (!prod) return;
+    if (p.orderId) { f.lines.push(orderLine(prod, x.qty, x.rate, false)); return; }
     f.lines.push(blankLine());
     const ln = f.lines[f.lines.length - 1];
     ln.name = prod.ProductName;
@@ -806,8 +897,24 @@ async function openPrefill() {
     if (Number(x.rate) > 0) ln.rate = r2(Number(x.rate) * (ln.factor || 1));
   });
   if (!f.lines.length) f.lines.push(blankLine());
+  nextTick(backToScan);
+  return true;
 }
-onMounted(() => { if (props.hub) tab.value = props.hub; load(); if (!props.hub || props.hub === 'in') openPrefill(); });
+/** Liens de la fin de caisse : ?draft=<id> reprend un brouillon, ?new=1 ouvre une saisie vide (lien retiré ensuite). */
+const route = useRoute();
+const router = useRouter();
+async function openFromLink() {
+  const q = route.query || {};
+  if (!q.draft && !q.new) return;
+  router.replace({ query: { ...q, draft: undefined, new: undefined } });
+  if (q.draft) await resumeDraft({ id: String(q.draft) });
+  else await openNew();
+}
+onMounted(async () => {
+  if (props.hub) tab.value = props.hub;
+  load();
+  if (!props.hub || props.hub === 'in') { if (!(await openPrefill())) openFromLink(); }
+});
 </script>
 
 <style scoped>
@@ -839,6 +946,12 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .draftRow .dMain small { color: var(--muted); }
 .draftRow .dBtns { display: flex; gap: 6px; }
 .draftNote { margin-right: auto; }
+.ordBar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 9px 12px; margin: 12px 0 0; border-radius: 12px; background: #e9f8ee; color: #136c35; font-size: 13px; }
+.ordBar.soft { background: var(--softer); color: var(--ink); }
+.ordBar span { flex: 1; min-width: 240px; }
+.ordHint label { display: inline-flex; gap: 4px; align-items: center; font-weight: 700; cursor: pointer; }
+.ordHint { color: var(--warn-ink); }
+.ordHint.ok { color: #136c35; }
 .scanBar input { flex: 1; border: 0; background: transparent; outline: none; min-width: 0; padding: 4px 0; }
 .blWrap { padding-bottom: 4px; }
 .blGrid { display: grid; grid-template-columns: minmax(170px, 2.4fr) minmax(64px, .8fr) 54px 48px minmax(70px, .9fr) 62px minmax(70px, .9fr) minmax(70px, .9fr) 84px 42px minmax(78px, .9fr) 28px; gap: 4px; align-items: center; min-width: 880px; margin-bottom: 5px; font-size: 13px; }

@@ -54,10 +54,11 @@ public class ProductMergeService {
      * conservé (réserve : boîtes additionnées, emplacement et minimum au rayon gardés s'ils existent déjà), ou une ligne
      * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte), ou une ligne par dépôt
      * et par lot (stock des dépôts : quantités additionnées sur le lot de même numéro et même date), ou une ligne par
-     * promotion (articles d'une promotion : celle de l'article conservé l'emporte).
+     * promotion (articles d'une promotion : celle de l'article conservé l'emporte), ou une ligne par contrôle de stock
+     * à plusieurs (liste à compter : une seule ligne ; comptages : un compteur qui a compté les deux fiches garde la somme).
      */
     public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes", "depot_stock",
-            "promotion_items");
+            "promotion_items", "stock_control_items", "stock_control_counts");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -188,6 +189,35 @@ public class ProductMergeService {
         jdbc.update("delete from promotion_items where product_id = any(?::uuid[])", ids);
         if (promoItems > 0) {
             moved.put("promotion_items", promoItems);
+        }
+        // contrôle de stock à plusieurs en cours : l'article conservé prend la place des doublons dans la liste à compter,
+        // et le comptage d'un compteur qui avait compté plusieurs de ces fiches devient leur somme
+        int ctlItems = jdbc.update("""
+                insert into stock_control_items (id, tenant_id, control_id, product_id, product_name, added_by, created_at)
+                select gen_random_uuid(), i.tenant_id, i.control_id, ?, p.name, max(i.added_by), min(i.created_at)
+                from stock_control_items i join products p on p.id = ?
+                where i.product_id = any(?::uuid[])
+                group by i.tenant_id, i.control_id, p.name
+                on conflict (control_id, product_id) do nothing
+                """, targetId, targetId, ids);
+        jdbc.update("delete from stock_control_items where product_id = any(?::uuid[])", ids);
+        int ctlCounts = jdbc.update("""
+                insert into stock_control_counts (id, tenant_id, control_id, product_id, counter_id, counter_name, counted_boxes,
+                                                  counted_units, elsewhere, counted_at)
+                select gen_random_uuid(), tenant_id, control_id, ?, counter_id, max(counter_name), sum(counted_boxes),
+                       sum(counted_units), bool_or(elsewhere), max(counted_at)
+                from stock_control_counts where product_id = any(?::uuid[])
+                group by tenant_id, control_id, counter_id
+                on conflict (control_id, product_id, counter_id) do update set
+                    counted_boxes = stock_control_counts.counted_boxes + excluded.counted_boxes,
+                    counted_units = stock_control_counts.counted_units + excluded.counted_units,
+                    elsewhere = stock_control_counts.elsewhere or excluded.elsewhere,
+                    counted_at = greatest(stock_control_counts.counted_at, excluded.counted_at)
+                """, targetId, ids);
+        jdbc.update("delete from stock_control_counts where product_id = any(?::uuid[])", ids);
+        if (ctlItems + ctlCounts > 0) {
+            moved.put("stock_control_items", ctlItems);
+            moved.put("stock_control_counts", ctlCounts);
         }
         em.clear();
 

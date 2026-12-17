@@ -4,7 +4,7 @@ package com.igspharma.purchasing.domain;
 public final class PurchasingEnums {
     public enum OrderStatus { DRAFT, SENT, PARTIAL, RECEIVED, CANCELLED }
 
-    public enum OrderOrigin { MANUAL, SUGGESTION }
+    public enum OrderOrigin { MANUAL, SUGGESTION, SESSION }
 
     public enum DeliveryStatus { DRAFT, VALIDATED, CANCELLED }
 

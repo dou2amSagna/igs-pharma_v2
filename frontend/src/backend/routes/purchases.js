@@ -103,7 +103,9 @@ route('POST', '/purchases', async ({ body }) => {
   const d = await java.post('/purchasing/purchases', {
     supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines,
     payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null,
-    storeMode: body.storeMode || null
+    storeMode: body.storeMode || null,
+    // BL d'une commande fournisseur : la commande passe reçue (ou reçue en partie) à l'enregistrement
+    orderId: body.orderId || null
   });
   return { purchaseId: d.number, pendingLines: d.pendingLines || 0 };
 });
