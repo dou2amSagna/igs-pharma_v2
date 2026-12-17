@@ -209,10 +209,18 @@ public final class PurchasingDtos {
                                        @Size(max = 60) String invoiceNumber, @Size(max = 1000) String notes,
                                        @NotEmpty List<@Valid DeliveryLineRequest> lines,
                                        @Valid com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment,
-                                       @jakarta.validation.constraints.Pattern(regexp = "shelf|reserve|fill") String storeMode) {
+                                       @jakarta.validation.constraints.Pattern(regexp = "shelf|reserve|fill") String storeMode,
+                                       @Schema(description = "Bon de commande livré par ce BL : ses quantités reçues suivent")
+                                       UUID orderId) {
         public PurchaseEntryRequest(UUID supplierId, LocalDate deliveredOn, String invoiceNumber, String notes,
                                     List<DeliveryLineRequest> lines, com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment) {
-            this(supplierId, deliveredOn, invoiceNumber, notes, lines, payment, null);
+            this(supplierId, deliveredOn, invoiceNumber, notes, lines, payment, null, null);
+        }
+
+        public PurchaseEntryRequest(UUID supplierId, LocalDate deliveredOn, String invoiceNumber, String notes,
+                                    List<DeliveryLineRequest> lines, com.igspharma.finance.FinanceDtos.SupplierPaymentRequest payment,
+                                    String storeMode) {
+            this(supplierId, deliveredOn, invoiceNumber, notes, lines, payment, storeMode, null);
         }
     }
 

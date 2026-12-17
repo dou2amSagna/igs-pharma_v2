@@ -18,7 +18,8 @@
         <button type="button" class="goBtn" aria-label="Rechercher" @click="barcodeHit"><AppIcon name="search" :size="18" /></button>
       </div>
       <div class="posTools">
-        <button v-if="off.online && canControl" type="button" class="heldChip" title="Compter un produit en rayon et vérifier le stock" @click="ctlModal = true"><AppIcon name="box" :size="14" />Contrôle stock</button>
+        <button v-if="off.online && canControl" type="button" class="heldChip" title="Compter un produit en rayon et vérifier le stock, seul ou à plusieurs (téléphones, autres postes)" @click="ctlModal = true"><AppIcon name="box" :size="14" />Contrôle stock</button>
+        <button v-if="off.online && canEnd" type="button" class="heldChip" title="Fin de caisse : commander les produits vendus et saisir les BL reçus pendant la caisse" @click="endModal = { sessionId: '', tab: 'restock' }"><AppIcon name="truck" :size="14" />Fin de caisse · BL</button>
         <button type="button" class="heldChip" :class="{ on: scanner.phoneConnected }" title="Scanner les boîtes avec un téléphone : il se connecte par QR code et lit les codes-barres" @click="phoneModal = true">
           <AppIcon name="mobilescan" :size="15" />{{ scanner.phoneConnected ? (scanner.phones.length > 1 ? scanner.phones.length + ' téléphones' : 'Téléphone connecté') + (scanner.count ? ' · ' + scanner.count : '') : 'Scanner avec un téléphone' }}
         </button>
@@ -217,7 +218,8 @@
   <BillSuccessModal v-if="lastSale" :sale="lastSale" @close="lastSale = null" />
   <QuotePreviewModal v-if="quotePreview" :quote="quotePreview" from-pos @close="quotePreview = null" @clear="quotePreview = null; pos.resetCart()" />
   <ShiftOpenModal v-if="shiftOpen" @close="shiftOpen = null" @opened="onShiftOpened" />
-  <ShiftCloseModal v-if="shiftClose" :shift="shiftClose" @close="shiftClose = null" @closed="onShiftClosed" />
+  <ShiftCloseModal v-if="shiftClose" :shift="shiftClose" @close="shiftClose = null" @closed="onShiftClosed" @bl="(sid) => { shiftClose = null; endModal = { sessionId: sid, tab: 'bl' }; }" />
+  <SessionEndModal v-if="endModal" :session-id="endModal.sessionId" :initial-tab="endModal.tab" @close="onEndClosed" />
   <ShiftSummaryModal v-if="shiftSummary" :id="shiftSummary" @close="shiftSummary = null" />
   <SubstitutesModal v-if="subsFor" :product="subsFor" :list="subsList" @close="subsFor = null" @add="addSub" @request="requestProduct(subsFor); subsFor = null" />
   <ReserveModal v-if="reserveFor" :product="reserveFor" @close="reserveFor = null" />
@@ -244,6 +246,7 @@ import ShiftSummaryModal from '../components/shifts/ShiftSummaryModal.vue';
 import SubstitutesModal from '../components/pos/SubstitutesModal.vue';
 import ReserveModal from '../components/pos/ReserveModal.vue';
 import StockControlModal from '../components/pos/StockControlModal.vue';
+import SessionEndModal from '../components/pos/SessionEndModal.vue';
 import CartDetailModal from '../components/pos/CartDetailModal.vue';
 import CameraScanModal from '../components/pos/CameraScanModal.vue';
 import { buildDciIndex, substituteCount, substitutesOf } from '../utils/substitutes.js';
@@ -287,6 +290,8 @@ const subsFor = ref(null);
 const subsList = ref([]);
 const reserveFor = ref(null);
 const ctlModal = ref(false);
+/** Fin de caisse (commande des ventes, BL de la caisse) : { sessionId, tab, summary } ; summary = résumé à afficher ensuite. */
+const endModal = ref(null);
 const detailModal = ref(false);
 const camModal = ref(false);
 // aucune caisse ouverte : le bouton « Ouvrir une caisse » remplace « Valider » (hors ligne, la vente reste possible)
@@ -294,6 +299,7 @@ const needShift = computed(() => off.online && !pos.openShift && session.canWrit
 const perms = computed(() => (session.permissions && session.permissions.javaPermissions) || []);
 const hasPerm = (...k) => session.isAdmin || k.some((x) => perms.value.includes(x));
 const canControl = computed(() => hasPerm('pos:sell', 'inventory:count', 'stock:adjust'));
+const canEnd = computed(() => hasPerm('pos:sell', 'purchase:manage'));
 const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
 const dayRefresh = () => setTimeout(() => dayBar.value && dayBar.value.refresh(true), 800);
 function onShiftOpened() {
@@ -302,10 +308,22 @@ function onShiftOpened() {
   dayRefresh();
   if (resume && pos.cart.length) payModal.value = true;
 }
-function onShiftClosed(id) {
+async function onShiftClosed(id, uuid) {
   shiftClose.value = null;
   dayRefresh();
+  // après la clôture : proposer de commander les produits vendus pendant la caisse (bon de commande préparé)
+  if (uuid && canEnd.value && off.online) {
+    const go = await ui.ask({ title: 'Commander les produits vendus ?', icon: 'cart',
+      message: 'Un bon de commande peut être préparé avec les boîtes vendues pendant cette caisse, chez leur dernier fournisseur (stock maximum respecté, déjà commandé déduit).',
+      buttons: [{ label: 'Plus tard', value: false, cls: 'secondary' }, { label: 'Préparer la commande', value: true, cls: 'primary' }] });
+    if (go) { endModal.value = { sessionId: uuid, tab: 'restock', summary: owner.value ? id : null }; return; }
+  }
   if (owner.value) shiftSummary.value = id;
+}
+function onEndClosed() {
+  const s = endModal.value && endModal.value.summary;
+  endModal.value = null;
+  if (s) shiftSummary.value = s;
 }
 const scanner = useScanner();
 const off = useOffline();

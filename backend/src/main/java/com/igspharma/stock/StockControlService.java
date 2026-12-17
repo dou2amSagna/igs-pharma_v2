@@ -100,7 +100,6 @@ public class StockControlService {
         for (CountLine l : req.lines()) {
             counted.put(l.productId(), l.counted().setScale(2, RoundingMode.HALF_UP));
         }
-        Map<UUID, ShelfReserveService.Row> rows = shelfReserve.rowsFor(counted.keySet());
         UUID tenant = TenantContext.requireTenantId();
         if (req.referenceSessionId() != null && jdbc.queryForObject("select count(*) from cash_sessions where id = ?",
                 Integer.class, req.referenceSessionId()) == 0) {
@@ -108,6 +107,43 @@ public class StockControlService {
         }
         UUID id = UUID.randomUUID();
         String number = numbers.next(DocumentNumberService.DocType.CTL);
+        Computed c = compute(id, tenant, scope, counted);
+        jdbc.update("""
+                insert into stock_controls (id, tenant_id, number, scope, status, session_id, user_id, user_name,
+                                            reference_session_id)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, tenant, number, scope.name(), c.status(), req.sessionId(), TenantContext.actorId(), TenantContext.actorName(),
+                req.referenceSessionId());
+        persist(id, number, scope, req.referenceSessionId(), c, TenantContext.actorName());
+        return get(id);
+    }
+
+    /**
+     * Validation d'un contrôle fait à plusieurs ({@link StockControlLiveService}) : mêmes lignes (stock du logiciel à cet
+     * instant), même alerte au titulaire que pour un contrôle fait seul.
+     */
+    @Transactional
+    public ControlResponse closeOpen(UUID id, Map<UUID, BigDecimal> counted, String counters) {
+        Map<String, Object> h = jdbc.queryForMap("select number, scope, reference_session_id from stock_controls where id = ? and status = 'OPEN' for update", id);
+        Scope scope = Scope.valueOf((String) h.get("scope"));
+        String number = (String) h.get("number");
+        UUID ref = (UUID) h.get("reference_session_id");
+        Computed c = compute(id, TenantContext.requireTenantId(), scope, counted);
+        jdbc.update("update stock_controls set status = ?, closed_at = now(), closed_by = ?, qr_token_hash = null where id = ?",
+                c.status(), TenantContext.actorName(), id);
+        persist(id, number, scope, ref, c, counters);
+        return get(id);
+    }
+
+    private record Computed(List<Object[]> lines, int gaps, long gapValue, List<String> gapText) {
+        String status() {
+            return gaps == 0 ? "OK" : "GAP";
+        }
+    }
+
+    /** Écart de chaque produit compté avec le stock du logiciel (au rayon ou au total) à cet instant. */
+    private Computed compute(UUID id, UUID tenant, Scope scope, Map<UUID, BigDecimal> counted) {
+        Map<UUID, ShelfReserveService.Row> rows = shelfReserve.rowsFor(counted.keySet());
         List<Object[]> lines = new ArrayList<>();
         int gaps = 0;
         long gapValue = 0;
@@ -131,35 +167,36 @@ public class StockControlService {
             }
             lines.add(new Object[]{UUID.randomUUID(), tenant, id, r.productId(), r.name(), system, e.getValue(), diff, value});
         }
-        String status = gaps == 0 ? "OK" : "GAP";
-        jdbc.update("""
-                insert into stock_controls (id, tenant_id, number, scope, status, session_id, user_id, user_name,
-                                            reference_session_id)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, tenant, number, scope.name(), status, req.sessionId(), TenantContext.actorId(), TenantContext.actorName(),
-                req.referenceSessionId());
+        return new Computed(lines, gaps, gapValue, gapText);
+    }
+
+    private void persist(UUID id, String number, Scope scope, UUID referenceSessionId, Computed c, String counters) {
         jdbc.batchUpdate("""
                 insert into stock_control_lines (id, tenant_id, control_id, product_id, product_name, system_qty, counted_qty,
                                                  diff, gap_value)
                 values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, lines);
-        audit.record("STOCK_CONTROL", "StockControl", id, Map.of("number", number, "lines", lines.size(), "gaps", gaps,
-                "gapValue", gapValue));
+                """, c.lines());
+        Map<String, Object> details = new java.util.LinkedHashMap<>(Map.of("number", number, "lines", c.lines().size(), "gaps", c.gaps(),
+                "gapValue", c.gapValue()));
+        if (counters != null && !counters.isBlank()) {
+            details.put("counters", counters); // contrôle fait à plusieurs : qui a compté
+        }
+        audit.record("STOCK_CONTROL", "StockControl", id, details);
+        int gaps = c.gaps();
         if (gaps > 0) {
-            String who = TenantContext.actorName() == null ? "La caisse" : TenantContext.actorName();
-            String ref = req.referenceSessionId() == null ? null : sessionLabel(req.referenceSessionId());
-            String detail = (ref == null ? "" : "Après la " + ref + " · ") + String.join(" ; ", gapText);
+            String who = counters == null || counters.isBlank() ? "La caisse" : counters;
+            String ref = referenceSessionId == null ? null : sessionLabel(referenceSessionId);
+            String detail = (ref == null ? "" : "Après la " + ref + " · ") + String.join(" ; ", c.gapText());
             ownerAlerts.alert("STOCK_CONTROL_GAP", "Écart de stock " + number + " (" + gaps + " article" + (gaps > 1 ? "s" : "") + ")",
                     who + " · " + detail, "/stock?tab=ecarts",
                     "📦 " + ownerAlerts.pharmacyName() + "\nContrôle de stock " + number + " par " + who + " : " + gaps
                             + " écart" + (gaps > 1 ? "s" : "") + " (" + (scope == Scope.SHELF ? "rayon" : "stock total") + ")"
                             + (ref == null ? "" : ", produits vendus pendant la " + ref) + "\n"
-                            + gapText.stream().limit(8).collect(Collectors.joining("\n"))
-                            + (gapText.size() > 8 ? "\n… et " + (gapText.size() - 8) + " autre(s)" : "")
-                            + "\nValeur au prix d'achat : " + OwnerAlertService.money(gapValue),
+                            + c.gapText().stream().limit(8).collect(Collectors.joining("\n"))
+                            + (c.gapText().size() > 8 ? "\n… et " + (c.gapText().size() - 8) + " autre(s)" : "")
+                            + "\nValeur au prix d'achat : " + OwnerAlertService.money(c.gapValue()),
                     null, "StockControl", id.toString());
         }
-        return get(id);
     }
 
     private static String fmt(BigDecimal v) {
@@ -313,7 +350,7 @@ public class StockControlService {
     }
 
     /** « caisse CS-… · Soir · Awa Diop · fermée le 15/12 à 22:10 » (ou « · en cours »). */
-    static String label(String number, String team, String cashier, Timestamp closedAt) {
+    public static String label(String number, String team, String cashier, Timestamp closedAt) {
         StringBuilder b = new StringBuilder("caisse ").append(number);
         if (team != null && !team.isBlank()) {
             b.append(" · ").append(switch (team) {

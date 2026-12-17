@@ -1,6 +1,12 @@
 <template>
   <AppModal v-if="x && !done" :title="'Clôturer ' + shift.ShiftID" icon="clock" size="lg" @close="$emit('close')">
     <p class="fHint" style="margin-top:0">Comptez votre tiroir coupure par coupure. {{ owner ? '' : 'Vous ne voyez pas l\'écart : le titulaire, si.' }}</p>
+    <!-- rappel : BL reçus pendant la caisse à saisir avant de clôturer (commandes attendues, brouillons) -->
+    <div v-if="blTodo" class="blRemind">
+      <AppIcon name="truck" :size="16" />
+      <span><b>BL à saisir ?</b> {{ blTodo }}. Les livraisons reçues pendant la caisse se saisissent avant la clôture, avec le BL prérempli de la commande.</span>
+      <button class="btn secondary sm" type="button" @click="$emit('bl', shift.ShiftUUID)">Voir les BL de la caisse</button>
+    </div>
     <!-- fond de caisse : compté avec la recette, ou mis de côté avant de compter (selon l'usage de la pharmacie) -->
     <div class="floatBox">
       <div class="tRow"><span class="tl">Fond de caisse de départ</span><b>{{ m(opening) }}</b></div>
@@ -61,7 +67,19 @@ import { denomTotal, cashWords, closeText, shiftSummaryRows, closeCaption } from
 import { makeShiftTicketPdf } from '../../utils/pdf.js';
 
 const props = defineProps({ shift: { type: Object, required: true } });
-const emit = defineEmits(['close', 'closed']);
+const emit = defineEmits(['close', 'closed', 'bl']);
+/** Commandes envoyées en attente de livraison et brouillons de BL (rappel à la clôture). */
+const blTodo = ref('');
+async function loadBlTodo() {
+  if (!props.shift.ShiftUUID) return;
+  try {
+    const r = await java.get('/purchasing/session/' + props.shift.ShiftUUID + '/deliveries');
+    const parts = [];
+    if (r.awaited.length) parts.push(r.awaited.length + ' commande' + (r.awaited.length > 1 ? 's' : '') + ' fournisseur attendue' + (r.awaited.length > 1 ? 's' : ''));
+    if (r.drafts.length) parts.push(r.drafts.length + ' brouillon' + (r.drafts.length > 1 ? 's' : '') + ' de BL');
+    blTodo.value = parts.join(' et ');
+  } catch (e) { blTodo.value = ''; }
+}
 const session = useSession();
 const pos = usePos();
 const ui = useUi();
@@ -117,6 +135,7 @@ onMounted(async () => {
   setAside.value = num(r[0].shift && r[0].shift.OpeningCash);
   electronic.value = { ...(r[0].summary.electronic || {}) };
   types.value = r[1].rows || [];
+  loadBlTodo();
 });
 
 async function send(differenceReason) {
@@ -163,7 +182,7 @@ async function doClose() {
     // clôture à l'aveugle : seul le titulaire voit l'écart (le serveur le renvoie à tous)
     ui.toast(r.blind || !owner.value ? 'Caisse clôturée : ' + m(r.counted) + ' comptés.' : `Caisse clôturée : écart ${m(r.difference)}.`);
     await notifyClose(id);
-    emit('closed', id);
+    emit('closed', id, props.shift.ShiftUUID);
   } finally { busy.value = false; }
 }
 
@@ -192,6 +211,8 @@ async function notifyClose(id) {
 <style scoped>
 .words { margin: 2px 0 6px; font-style: italic; text-align: right; }
 .floatBox { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; background: var(--card2, transparent); }
+.blRemind { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 9px 12px; margin-bottom: 10px; border-radius: 12px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
+.blRemind span { flex: 1; min-width: 220px; }
 .secT { display: flex; align-items: center; gap: 6px; margin: 16px 0 4px; font-size: 13.5px; }
 .rGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
 .unit { font-weight: 500; color: var(--muted); }

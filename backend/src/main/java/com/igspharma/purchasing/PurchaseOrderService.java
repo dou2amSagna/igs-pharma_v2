@@ -207,6 +207,21 @@ public class PurchaseOrderService {
         return get(o.getId());
     }
 
+    /**
+     * Commande de fin de caisse : BC brouillon qui réassortit les produits vendus pendant une caisse (à vérifier puis
+     * envoyer depuis Approvisionnement).
+     */
+    @Transactional
+    public OrderResponse createForSession(UUID supplierId, UUID sessionId, String notes, List<OrderLineRequest> reqs) {
+        Supplier s = supplierService.load(supplierId);
+        PurchaseOrder o = newOrder(s, OrderOrigin.SESSION, null, notes);
+        o.setSourceSessionId(sessionId);
+        replaceLines(o, reqs);
+        audit.record("PURCHASE_ORDER_CREATED", "PurchaseOrder", o.getId(), Map.of("number", o.getNumber(),
+                "supplier", s.getName(), "total", o.getTotalTtc(), "session", sessionId.toString()));
+        return get(o.getId());
+    }
+
     @Transactional
     public OrderResponse update(UUID id, OrderRequest req) {
         PurchaseOrder o = load(id);
