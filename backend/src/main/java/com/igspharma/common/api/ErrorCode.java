@@ -58,8 +58,12 @@ public enum ErrorCode {
     STOCK_INSUFFICIENT(HttpStatus.CONFLICT, "Stock insuffisant"),
     BATCH_EXPIRED(HttpStatus.CONFLICT, "Lot périmé"),
     RETAIL_NOT_ENABLED(HttpStatus.CONFLICT, "Vente au détail non activée pour cet article"),
+    /** Une boîte entamée de l'article n'est pas finie : en ouvrir une autre demande une confirmation. */
+    OPENED_BOX_PENDING(HttpStatus.CONFLICT, "Une boîte entamée n'est pas encore finie"),
     INVENTORY_NOT_OPEN(HttpStatus.CONFLICT, "Inventaire non ouvert"),
     INVENTORY_STATE(HttpStatus.CONFLICT, "Opération impossible dans l'état actuel de l'inventaire"),
+    /** Articles comptés deux fois (même lot, même date, même quantité) : à retirer ou confirmer avant la validation. */
+    INVENTORY_DUPLICATES(HttpStatus.CONFLICT, "Comptages en double à vérifier avant la validation"),
     IMPORT_NOT_FOUND(HttpStatus.NOT_FOUND, "Import introuvable"),
     PRODUCT_INACTIVE(HttpStatus.CONFLICT, "Article inactif"),
     PRODUCT_UNIT_SETUP_REQUIRED(HttpStatus.CONFLICT, "Unités par boîte à configurer sur la fiche avant de vendre cet article"),

@@ -47,7 +47,7 @@
           <button v-for="(p, i) in shownProducts" :key="p.ProductID" class="prodCard" :class="{ kbHi: hi === i }" :data-i="i" :style="isOut(p) ? 'opacity:.55' : ''" @click="cardClick(p)">
             <span v-if="pos.qtyInCart[p.ProductID]" class="qtyTag" :title="'Dans le panier : ' + describeStock(p, pos.qtyInCart[p.ProductID])">{{ fmtNum(Math.round(pos.qtyInCart[p.ProductID] * 100) / 100) }}</span>
             <span v-else-if="yes(p.PrescriptionRequired)" class="rxTag">Rx</span>
-            <span v-if="yes(p.StockTracking)" class="prodStock" :class="{ low: num(p.CurrentStock) <= num(p.ReorderLevel) }" :title="describeStock(p, p.CurrentStock)">{{ stockShort(p) }}</span>
+            <span v-if="yes(p.StockTracking)" class="prodStock" :class="{ low: num(p.CurrentStock) <= num(p.ReorderLevel) }" :title="stockLabel(p, p.CurrentStock)">{{ stockShort(p) }}</span>
             <span v-if="expiry(p)" class="expTag" :class="expiry(p).cls">{{ expiry(p).txt }}</span>
             <span v-if="yes(p.UnitSetupRequired)" class="setupTag" title="Unités par boîte à configurer sur la fiche avant de vendre cet article"><span aria-hidden="true">⚠</span> À configurer</span>
             <div class="prodImg"><ProductImage :url="p.ImageURL" :category="p.Category" /></div>
@@ -255,7 +255,7 @@ import { useUi } from '../stores/ui.js';
 import { api, java } from '../api.js';
 import { useOffline } from '../stores/offline.js';
 import { fold, searchWords, matchesAll } from '../utils/search.js';
-import { packLevels, unitInfo, describeStock } from '../utils/packaging.js';
+import { packLevels, unitInfo, describeStock, stockLabel } from '../utils/packaging.js';
 import { money, num, yes, fmtNum, fmtDate, daysUntil, r2 } from '../utils/format.js';
 
 const pos = usePos();

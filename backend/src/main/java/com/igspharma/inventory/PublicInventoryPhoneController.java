@@ -52,6 +52,13 @@ public class PublicInventoryPhoneController {
         return service.current(token, body == null ? null : body.get("label"));
     }
 
+    /** Comptages déjà reçus pour un article : le téléphone prévient avant d'en saisir un second (doublon). */
+    @GetMapping("/product-counts")
+    public Map<String, Object> productCounts(@RequestHeader(value = HEADER, required = false) String token,
+                                             @org.springframework.web.bind.annotation.RequestParam UUID productId) {
+        return service.productCounts(token, productId);
+    }
+
     @PostMapping("/entries")
     public Map<String, Object> entry(@RequestHeader(value = HEADER, required = false) String token,
                                      @Valid @RequestBody InventoryPhoneService.EntryRequest req) {

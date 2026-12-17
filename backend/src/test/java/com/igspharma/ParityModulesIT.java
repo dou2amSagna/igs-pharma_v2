@@ -408,6 +408,15 @@ class ParityModulesIT extends IntegrationTest {
         assertThat(phone("POST", "/entries", t2, Map.of("itemId", itemId, "qty", 1.5, "clientKey", "k1")).ok()).isTrue();
         assertThat(phone("POST", "/entries", t2, Map.of("itemId", "pas-un-article", "qty", 1, "clientKey", "k2")).ok()).isFalse();
         assertThat(phone("POST", "/entries", t2, Map.of("itemId", itemId, "qty", -1, "clientKey", "k3")).ok()).isFalse();
+        // alerte « déjà compté » : le téléphone voit les comptages de l'article, les siens marqués
+        JsonNode already = phone("GET", "/product-counts?productId=" + pid, t1, null).body().path("counts");
+        assertThat(already.size()).isEqualTo(2);
+        assertThat(already.at("/0/Mine").asBoolean()).isTrue();
+        assertThat(already.at("/1/Mine").asBoolean()).isFalse();
+        // la même personne qui rouvre le lien (casse et espaces différents) retrouve ses comptages
+        Res again = phone("POST", "/join", null, Map.of("token", qrToken, "name", "  compteur   1 "));
+        assertThat(again.body().path("alreadyCounted").asInt()).isEqualTo(1);
+        assertThat(phone("GET", "/state", again.body().path("counterToken").asText(), null).body().path("mine").size()).isEqualTo(1);
         JsonNode st1 = phone("GET", "/state", t1, null).body();
         assertThat(st1.path("mine").size()).as("renvoi idempotent").isEqualTo(1);
         assertThat(st1.path("counted").toString()).contains(pid.toString());
@@ -423,7 +432,7 @@ class ParityModulesIT extends IntegrationTest {
 
         JsonNode phones = call("GET", "/api/v1/inventories/" + invId + "/phones", "titulaire", null).body();
         assertThat(phones.path("qrActive").asBoolean()).isTrue();
-        assertThat(phones.path("counters").size()).isEqualTo(2);
+        assertThat(phones.path("counters").size()).as("deux compteurs, dont un reconnecté").isEqualTo(3);
         String unk = phones.at("/unknowns/0/UnkID").asText();
         String c2 = null;
         for (JsonNode c : phones.path("counters")) {
@@ -496,8 +505,16 @@ class ParityModulesIT extends IntegrationTest {
         assertThat(phone("POST", "/entries", t1, Map.of("itemId", itemId, "qty", 1, "clientKey", "e3", "expiryDate", "2027-06-30")).ok()).isTrue();
         assertThat(phone("GET", "/state", t1, null).body().at("/mine/1/ExpiryDate").asText()).isEqualTo("2027-06-30");
 
+        // même compteur, même lot, même date, deux quantités : signalé, la validation attend une confirmation
+        JsonNode dups = call("GET", "/api/v1/inventories/" + invId + "/duplicates", "titulaire", null).body();
+        assertThat(dups.size()).isEqualTo(1);
+        assertThat(dups.at("/0/kind").asText()).isEqualTo("SAME_PLACE");
+        Res refused = call("POST", "/api/v1/inventories/" + invId + "/close", "titulaire", null);
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.body().path("code").asText()).isEqualTo("INVENTORY_DUPLICATES");
         // validation sur l'ordinateur : le téléphone est déconnecté, le QR code ne relie plus personne
-        assertThat(call("POST", "/api/v1/inventories/" + invId + "/close", "titulaire", null)).matches(Res::ok, "réponse 2xx").isNotNull();
+        assertThat(call("POST", "/api/v1/inventories/" + invId + "/close", "titulaire", Map.of("confirmDuplicates", true)))
+                .matches(Res::ok, "réponse 2xx").isNotNull();
         Res after = phone("GET", "/state", t1, null);
         assertThat(after.status()).isEqualTo(401);
         assertThat(after.body().path("reason").asText()).isEqualTo("INVENTORY_CLOSED");

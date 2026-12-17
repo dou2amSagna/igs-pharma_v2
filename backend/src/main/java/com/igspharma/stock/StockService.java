@@ -263,12 +263,22 @@ public class StockService {
     public ProductStock decondition(StockDtos.DeconditionRequest req) {
         Batch b = batches.findById(req.batchId()).orElseThrow(() -> ApiException.notFound("Lot"));
         Product p = catalog.load(b.getProductId());
-        batches.lockByProductFefo(p.getId());
+        List<Batch> lots = batches.lockByProductFefo(p.getId());
         if (!p.isRetailEnabled()) {
             throw new ApiException(ErrorCode.RETAIL_NOT_ENABLED);
         }
+        if (b.isDeficit()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Lot à régulariser : aucune boîte à ouvrir");
+        }
         if (b.getSealedBoxes() < req.boxes()) {
             throw new ApiException(ErrorCode.STOCK_INSUFFICIENT, "Pas assez de boîtes scellées dans ce lot");
+        }
+        // on finit la boîte entamée avant d'en ouvrir une autre : ouvrir quand même demande une confirmation
+        int opened = lots.stream().filter(x -> !x.isDeficit()).mapToInt(x -> Math.max(0, x.getLooseUnits())).sum();
+        if (opened > 0 && !Boolean.TRUE.equals(req.force())) {
+            throw new ApiException(ErrorCode.OPENED_BOX_PENDING, "Une boîte entamée n'est pas finie (il reste " + opened + " "
+                    + unitLabel(p, opened) + ") : finissez-la avant d'en ouvrir une autre",
+                    com.igspharma.common.api.GlobalExceptionHandler.details("openedUnits", opened, "boxes", req.boxes()));
         }
         int units = req.boxes() * p.getUnitsPerBox();
         b.setSealedBoxes(b.getSealedBoxes() - req.boxes());
@@ -276,8 +286,14 @@ public class StockService {
         batches.save(b);
         record(p.getId(), b.getId(), MovementType.DECONDITION, -req.boxes(), units, null, null, null, null);
         audit.record("STOCK_DECONDITIONED", "Product", p.getId(), Map.of("batch", b.getId().toString(),
-                "boxes", req.boxes(), "units", units));
+                "boxes", req.boxes(), "units", units, "alreadyOpenedUnits", opened));
         return productStock(p.getId());
+    }
+
+    /** « plaquette(s) », « unité(s) »... pour les messages. */
+    private static String unitLabel(Product p, int n) {
+        String l = p.getRetailUnitLabel() == null || p.getRetailUnitLabel().isBlank() ? "unité" : p.getRetailUnitLabel().trim();
+        return n > 1 && !l.matches(".*[sxz]$") ? l + "s" : l;
     }
 
     /**

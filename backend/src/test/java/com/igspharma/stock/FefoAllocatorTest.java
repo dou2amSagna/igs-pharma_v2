@@ -67,6 +67,18 @@ class FefoAllocatorTest {
     }
 
     @Test
+    void retailFinishesTheOpenedBoxBeforeOpeningAnother() {
+        // lot proche sans boîte entamée, lot lointain avec une boîte entamée de 3 unités
+        List<BatchState> b = List.of(new BatchState(soon, TODAY.plusDays(30), 2, 0), new BatchState(late, TODAY.plusMonths(12), 5, 3));
+        List<Allocation> a = FefoAllocator.allocate(b, SaleMode.UNIT, 2, 8, TODAY);
+        assertThat(a).singleElement().matches(x -> x.batchId().equals(late) && x.boxesOpened() == 0 && x.unitsTaken() == 2);
+        // plus que la boîte entamée : on la finit, puis on ouvre une boîte du lot le plus proche
+        List<Allocation> more = FefoAllocator.allocate(b, SaleMode.UNIT, 5, 8, TODAY);
+        assertThat(more).extracting(Allocation::batchId, Allocation::boxesOpened, Allocation::unitsTaken)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(soon, 1, 2), org.assertj.core.groups.Tuple.tuple(late, 0, 3));
+    }
+
+    @Test
     void insufficientStockIsRefused() {
         assertThatThrownBy(() -> FefoAllocator.allocate(batches(), SaleMode.BOX, 11, 8, TODAY))
                 .isInstanceOf(ApiException.class)

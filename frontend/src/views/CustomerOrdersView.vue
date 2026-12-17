@@ -44,6 +44,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api, java } from '../api.js';
 import { money, num, fmtNum, fmtDate, CASH_MODE } from '../utils/format.js';
+import { stockLabel } from '../utils/packaging.js';
 import { printDepositReceipt } from '../utils/print.js';
 
 const ST = { Pending: 'En attente', Available: 'Disponible : à prévenir', Notified: 'Prévenu', Collected: 'Retirée', Cancelled: 'Annulée' };
@@ -61,7 +62,7 @@ const cols = [
   { key: 'items', label: 'Produits' }, { key: 'Total', label: 'Total', num: true, format: m }, { key: 'Deposit', label: 'Acompte', num: true, format: m }, { key: 'Status', label: 'État' }
 ];
 const custOpts = computed(() => customers.value.map((c) => ({ label: c.CustomerName + (c.Mobile ? ' | ' + c.Mobile : ''), row: c })));
-const prodOpts = computed(() => pos.products.map((p) => ({ label: `${p.ProductName} (${fmtNum(p.CurrentStock)})`, row: p })));
+const prodOpts = computed(() => pos.products.map((p) => ({ label: `${p.ProductName} (${stockLabel(p, p.CurrentStock)})`, row: p })));
 const ncTotal = computed(() => (nc.value ? nc.value.items.reduce((a, i) => a + num(i.qty) * num(i.price), 0) : 0));
 const wa = (o) => 'https://wa.me/' + String(o.Mobile).replace(/\D/g, '') + '?text=' + encodeURIComponent(`Bonjour ${o.CustomerName}, votre commande ${o.CustOrderID} est disponible à ${session.settings.BusinessName}.`);
 

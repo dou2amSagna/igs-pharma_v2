@@ -18,7 +18,7 @@
     <div class="card" style="margin-top:14px"><div class="cardBody fHint" style="line-height:1.7">
       <b>Bonnes pratiques.</b> Un ou plusieurs rayons par personne, les lettres pour partager un grand rayon. Scanner une boîte puis taper la quantité du lot.
       Compter les produits qui se vendent beaucoup à l'ouverture ou à la fermeture. Un même lot en rayon et en réserve : deux comptages qui s'additionnent.
-      Un inventaire partiel ne touche qu'aux lots comptés : on peut faire un rayon par jour.
+      Un inventaire partiel ne touche qu'aux articles comptés : on peut faire un rayon par jour. Un article compté prend exactement la quantité comptée, tous lots confondus : comptez-en tous les lots.
     </div></div>
   </template>
 
@@ -87,6 +87,15 @@
       </div>
     </div>
 
+    <!-- garde-fou : comptages en double -->
+    <div v-if="(cur.duplicates || []).length && cur.inventory.Status !== 'Validated'" class="card mb14" style="border-color:var(--warnc)">
+      <div class="cardBody rowFlex" style="gap:10px;flex-wrap:wrap">
+        <span class="tl"><b>⚠ {{ cur.duplicates.length }} article(s) compté(s) plusieurs fois</b> : même lot, même date et même quantité, ou même compteur au même rayon. Retirez les saisies en double avant de valider (ex. un compteur qui a rouvert le lien et recompté les mêmes boîtes).</span>
+        <button class="btn secondary sm" @click="filter = 'dups'">Voir les lignes</button>
+        <button v-if="cur.owner && canW" class="btn primary sm" @click="validateOpen = true">Vérifier les doublons</button>
+      </div>
+    </div>
+
     <!-- lots -->
     <div class="rowFlex" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
       <input v-model="q" type="text" placeholder="Médicament, lot, rayon..." style="max-width:260px">
@@ -100,18 +109,18 @@
         <template v-for="it in shown" :key="it.ItemID">
           <tr :class="{ gapRow: cur.owner && it.gap !== null && Math.abs(it.gap) > cur.summary.threshold }">
             <td><button class="rowBtn" @click="toggle(it.ItemID)">{{ openRows[it.ItemID] ? '▾' : '▸' }}</button></td>
-            <td><b>{{ it.ProductName }}</b><span v-if="it.Declared === 'YES'" class="pill warn" style="margin-left:4px">Déclaré</span><span v-if="it.otherZone" class="pill" style="margin-left:4px">Trouvé en {{ it.otherZone }}</span></td>
+            <td><b>{{ it.ProductName }}</b><span v-if="it.Declared === 'YES'" class="pill warn" style="margin-left:4px">Déclaré</span><span v-if="it.otherZone" class="pill" style="margin-left:4px">Trouvé en {{ it.otherZone }}</span><span v-if="dupItems.has(it.ItemID)" class="pill bad" style="margin-left:4px" title="Compté plusieurs fois : à vérifier avant la validation">Doublon ?</span></td>
             <td>{{ it.LotNo || '-' }}</td><td>{{ it.ExpiryDate ? fmtDate(it.ExpiryDate) : '-' }}</td><td>{{ it.Zone || '-' }}</td>
-            <template v-if="cur.owner && cur.inventory.Mode === 'count'"><td class="num">{{ fmtNum(it.StartQty) }}</td><td class="num">{{ fmtNum(it.before) }}</td><td class="num">{{ it.pendingSales.length ? '⚠ ' : '' }}{{ fmtNum(it.during) }}</td><td class="num">{{ fmtNum(it.after) }}</td><td class="num">{{ fmtNum(it.expected) }}</td></template>
-            <td class="num"><b v-if="cur.inventory.Mode === 'check'">{{ it.constat || '-' }}</b><b v-else>{{ it.counted === null ? '-' : fmtNum(it.counted) }}</b></td>
-            <td v-if="cur.owner && cur.inventory.Mode === 'count'" class="num"><b v-if="it.gap !== null" :style="{ color: it.gap < 0 ? 'var(--danger)' : it.gap > 0 ? 'var(--price)' : '' }">{{ it.gap > 0 ? '+' : '' }}{{ fmtNum(it.gap) }}</b></td>
+            <template v-if="cur.owner && cur.inventory.Mode === 'count'"><td class="num">{{ qn(it, it.StartQty) }}</td><td class="num">{{ qn(it, it.before) }}</td><td class="num">{{ it.pendingSales.length ? '⚠ ' : '' }}{{ qn(it, it.during, true) }}</td><td class="num">{{ qn(it, it.after) }}</td><td class="num">{{ qn(it, it.expected) }}</td></template>
+            <td class="num"><b v-if="cur.inventory.Mode === 'check'">{{ it.constat || '-' }}</b><b v-else>{{ it.counted === null ? '-' : qn(it, it.counted) }}</b></td>
+            <td v-if="cur.owner && cur.inventory.Mode === 'count'" class="num"><b v-if="it.gap !== null" :style="{ color: it.gap < 0 ? 'var(--danger)' : it.gap > 0 ? 'var(--price)' : '' }">{{ it.gap > 0 ? '+' : '' }}{{ qn(it, it.gap, true) }}</b></td>
             <td style="font-size:12px">{{ (it.countedBy || []).join(', ') }}</td>
             <td style="white-space:nowrap"><button v-if="canCount" class="btn ghost sm" @click="count(it)">{{ it.counted === null ? 'Compter' : '+ Ajouter' }}</button></td>
           </tr>
           <tr v-if="openRows[it.ItemID]" class="detail"><td></td><td :colspan="cur.owner ? 13 : 7">
             <div v-if="!it.entries.length" class="fHint">Pas encore compté.</div>
             <div v-for="e in it.entries" :key="e.EntryID" class="tRow">
-              <span class="tl">{{ fmtNum(e.Qty) }} · {{ e.Zone }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template><small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
+              <span class="tl">{{ qn(it, e.Qty) }} · {{ e.Zone }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template><small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
               <span v-if="canCount" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="change(e, 'correct')">Corriger</button><button class="btn ghost sm" @click="change(e, 'recount')">Recompter</button></span>
             </div>
             <div v-for="ps in (it.pendingSales || [])" :key="ps.ledgerId" class="tRow" style="color:var(--warn-ink)">
@@ -202,8 +211,8 @@
 
   <!-- validation -->
   <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
-    <p class="dlgText">Seuls les lots comptés sont corrigés, et seulement de leur écart : les ventes faites depuis le comptage sont conservées. Un article compté sur une partie de ses lots est signalé ci-dessous. Les lots déclarés qui n'existaient pas sont créés. La validation est définitive.</p>
-    <p class="dlgText">Péremptions lues sur les boîtes : un lot sans date (ou dont la date a été corrigée) prend la date comptée ; des boîtes d'une autre date vont sur le lot de leur date, créé au besoin. Tous les téléphones compteurs sont déconnectés.</p>
+    <p class="dlgText"><b>Chaque article compté prend exactement la quantité comptée</b> : c'est comme si on le remettait à zéro avant d'ajouter les comptages. Ses lots non comptés (et un stock négatif) passent à zéro ; les articles non comptés ne changent pas. Aucun lot n'est créé pour un article qui en a déjà un. La validation est définitive.</p>
+    <p class="dlgText">Péremptions lues sur les boîtes : les boîtes vont sur le lot de leur date, sinon sur un lot sans date (qui la prend), sinon sur le lot de la date la plus proche, qui garde la date la plus proche. Tous les téléphones compteurs sont déconnectés.</p>
     <p v-if="cur.summary.zeroUncounted" class="dlgText" style="color:var(--danger)"><b>Inventaire de démarrage (ou global de l'ancienne version) : chaque lot en stock qui n'a pas été compté passe à zéro.</b></p>
     <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés ({{ cur.summary.zeroUncounted ? 'mis à zéro' : 'inchangés' }})<b>{{ cur.summary.toCount }}</b></div>
       <div v-if="cur.inventory.Mode === 'count'" class="sumChip">Écarts au-delà du seuil<b>{{ cur.summary.overThreshold }}</b></div><div class="sumChip">Ventes sans décision (comptées « avant »)<b>{{ cur.summary.pendingDecisions }}</b></div></div>
@@ -211,17 +220,33 @@
       <b>Trouvés dans un autre rayon que celui de leur fiche</b>
       <label v-for="rc in cur.summary.rackChanges" :key="rc.productId" class="switch" style="display:flex;margin-top:6px"><input v-model="rackSel" type="checkbox" :value="rc.productId"><span class="tr"></span>{{ rc.name }} : {{ rc.from || 'sans rayon' }} → {{ rc.to }}</label>
     </div></div>
+    <div v-if="dups.length" class="card" style="margin:10px 0;border-color:var(--warnc)"><div class="cardBody">
+      <b>⚠ {{ dups.length }} article(s) compté(s) plusieurs fois</b>
+      <p class="dlgText" style="margin:6px 0">Les saisies d'un même article s'additionnent. Si ce sont les mêmes boîtes comptées deux fois, retirez la saisie en trop ; si les boîtes étaient à deux endroits, gardez-les et confirmez plus bas.</p>
+      <div class="partly">
+        <div v-for="g in dups" :key="g.kind + g.itemId + g.counts[0].id" class="partlyRow">
+          <b>{{ g.name }} <small>· lot {{ g.lotNo || 'sans n°' }}{{ g.expiryDate ? ' · ' + monthTxt(g.expiryDate) : '' }}</small></b>
+          <small>{{ g.kind === 'EXACT' ? 'Même quantité saisie ' + g.counts.length + ' fois' : 'Même compteur, même rayon, quantités différentes' }} :
+            {{ g.counts.map((x) => qn(g, x.qty) + ' par ' + x.by + ' à ' + (x.at || '').slice(11, 16) + (x.zone ? ' (' + x.zone + ')' : '')).join(' ; ') }}</small>
+          <span v-if="canW" class="rowFlex" style="gap:5px;margin-top:4px">
+            <button v-if="g.kind === 'EXACT'" class="btn secondary sm" @click="removeDup(g, 'first')">Retirer le doublon (garder 1 saisie)</button>
+            <template v-else><button class="btn secondary sm" @click="removeDup(g, 'last')">Garder la dernière saisie</button><button class="btn ghost sm" @click="removeDup(g, 'first')">Garder la première</button></template>
+          </span>
+        </div>
+      </div>
+      <label class="switch" style="display:flex;margin-top:8px"><input v-model="confirmDups" type="checkbox"><span class="tr"></span>Les saisies restantes sont réelles (boîtes à plusieurs endroits) : les additionner</label>
+    </div></div>
     <div v-if="partly.length" class="card" style="margin:10px 0"><div class="cardBody">
       <b>{{ partly.length }} article(s) compté(s) sur une partie de leurs lots</b>
-      <p class="dlgText" style="margin:6px 0">Un lot en stock de ces articles n'a pas été compté : souvent, toutes les boîtes ont été saisies sur un seul lot (exemple : lot de reprise sans date et lot du BL daté). Recomptez-les avant de valider si vous avez un doute.</p>
+      <p class="dlgText" style="margin:6px 0">Un lot en stock de ces articles n'a pas été compté : il passera à zéro (l'article prend la quantité comptée). Souvent, toutes les boîtes ont été saisies sur un seul lot (exemple : lot de reprise sans date et lot du BL daté). Recomptez-les avant de valider si vous avez un doute.</p>
       <div class="partly">
-        <div v-for="x in partly.slice(0, partlyAll ? partly.length : 8)" :key="x.productId" class="partlyRow"><b>{{ x.name }}</b><small>Compté : {{ x.counted }}</small><small>Non compté : {{ x.rest }} boîte(s)</small></div>
+        <div v-for="x in partly.slice(0, partlyAll ? partly.length : 8)" :key="x.productId" class="partlyRow"><b>{{ x.name }}</b><small>Compté : {{ x.counted }}</small><small>Non compté : {{ x.rest }}</small></div>
       </div>
       <button v-if="partly.length > 8" class="btn ghost sm" @click="partlyAll = !partlyAll">{{ partlyAll ? 'Réduire la liste' : 'Voir les ' + partly.length + ' articles' }}</button>
-      <label class="switch" style="display:flex;margin-top:8px"><input v-model="otherLotsToZero" type="checkbox"><span class="tr"></span>Ces articles ont été comptés en entier : mettre leurs lots non comptés à zéro ({{ fmtNum(partlyQty) }} boîte(s))</label>
+      <p class="fHint" style="margin:6px 0 0">Lots non comptés remis à zéro : {{ partlyLots }} lot(s) sur {{ partly.length }} article(s).</p>
     </div></div>
     <label v-if="cur.summary.overThreshold" class="switch"><input v-model="confirmGaps" type="checkbox"><span class="tr"></span>J'ai vérifié les produits dont l'écart dépasse le seuil</label>
-    <template #footer><button class="btn primary" @click="validate"><AppIcon name="check" :size="15" />Valider</button></template>
+    <template #footer><button class="btn primary" :disabled="dups.length > 0 && !confirmDups" :title="dups.length && !confirmDups ? 'Retirez les doublons ou confirmez-les' : ''" @click="validate"><AppIcon name="check" :size="15" />Valider</button></template>
   </AppModal>
 </template>
 
@@ -237,6 +262,7 @@ import { useUi } from '../stores/ui.js';
 import { useScanner } from '../stores/scanner.js';
 import { api } from '../api.js';
 import { money, num, fmtNum, fmtDate } from '../utils/format.js';
+import { stockLabel } from '../utils/packaging.js';
 import { exportObjects } from '../utils/excel.js';
 
 const KIND = { stock: 'Inventaire de stock', dispensation: 'Inventaire de dispensation', opening: 'Inventaire de démarrage' };
@@ -265,16 +291,22 @@ const openRows = ref({});
 const validateOpen = ref(false);
 const confirmGaps = ref(false);
 const rackSel = ref([]);
-// articles comptés sur une partie de leurs lots : par défaut, comptés en entier (leurs autres lots passent à zéro)
-const otherLotsToZero = ref(true);
+// comptages en double : à retirer, ou à confirmer (boîtes à plusieurs endroits) avant la validation
+const confirmDups = ref(false);
+const dups = computed(() => (cur.value && cur.value.duplicates) || []);
+const dupItems = computed(() => new Set(dups.value.map((g) => g.itemId)));
 const partlyAll = ref(false);
 const partly = computed(() => (cur.value && cur.value.summary.partlyCounted) || []);
-const partlyQty = computed(() => partly.value.reduce((a, x) => a + (Number(x.restQty) || 0), 0));
+const partlyLots = computed(() => partly.value.reduce((a, x) => a + (Number(x.restLots) || 0), 0));
 let timer = null;
 const canW = computed(() => session.canWrite('inventories'));
 const st = computed(() => (cur.value ? cur.value.inventory.Status : ''));
 const canCount = computed(() => canW.value && ['Counting', 'ToValidate'].includes(st.value) && (st.value === 'Counting' || cur.value.owner));
-const FILTERS = computed(() => (cur.value && cur.value.inventory.Mode === 'check' ? { all: 'Tous', todo: 'À compter', done: 'Vus', check: 'À vérifier' } : { all: 'Tous', todo: 'À compter', done: 'Comptés', gaps: 'Écarts' }));
+const FILTERS = computed(() => (cur.value && cur.value.inventory.Mode === 'check' ? { all: 'Tous', todo: 'À compter', done: 'Vus', check: 'À vérifier' }
+  : { all: 'Tous', todo: 'À compter', done: 'Comptés', gaps: 'Écarts', ...(dups.value.length ? { dups: 'Doublons ?' } : {}) }));
+/** Quantité sans virgule : boîtes entières + boîte entamée (unités au détail). */
+/** Quantité sans virgule ; move : écart ou ventes pendant le comptage (« 1 boîte + 9 plaquettes »), pas un stock. */
+const qn = (it, v, move = false) => (v === null || v === undefined || v === '' ? '' : stockLabel(it, v, { bare: true, move }));
 const listCols = [{ key: 'InvID', label: 'N°' }, { key: 'Title', label: 'Nom' }, { key: 'Mode', label: 'Type' }, { key: 'Scope', label: 'Périmètre' }, { key: 'CreatedAt', label: 'Créé', format: fmtDate }, { key: 'Counted', label: 'Comptages', num: true }, { key: 'Status', label: 'État' }];
 function scopeLabel(row) {
   if (row.Kind === 'dispensation') return 'Délivrés du ' + fmtDate(row.PeriodFrom) + ' au ' + fmtDate(row.PeriodTo);
@@ -303,7 +335,8 @@ const shown = computed(() => {
   return cur.value.items.filter((it) => (!t || [it.ProductName, it.LotNo, it.Zone].join(' ').toLowerCase().includes(t))
     && (filter.value === 'all' || (filter.value === 'todo' && it.counted === null) || (filter.value === 'done' && it.counted !== null)
       || (filter.value === 'gaps' && it.gap !== null && it.gap !== undefined && Math.abs(it.gap) > 0)
-      || (filter.value === 'check' && it.constat && it.constat !== 'Trouvé')));
+      || (filter.value === 'check' && it.constat && it.constat !== 'Trouvé')
+      || (filter.value === 'dups' && dupItems.value.has(it.ItemID))));
 });
 const zoneGroups = computed(() => {
   const g = {};
@@ -346,7 +379,7 @@ async function act(what, title, msg, danger) {
 async function finish() {
   const s = cur.value.summary;
   const pending = cur.value.counters.filter((c) => c.Via === 'phone' && c.Disconnected !== 'YES' && c.Finished !== 'YES').map((c) => c.Name);
-  const msg = `${s.toCount} lot(s) non compté(s) ${s.zeroUncounted ? '<b>passeront à zéro</b> à la validation (inventaire de démarrage)' : 'resteront inchangés'}.` + (pending.length ? `<br><b>${pending.join(', ')}</b> n'a pas encore indiqué avoir terminé : des comptages peuvent encore être sur son téléphone.` : '');
+  const msg = `${s.toCount} lot(s) non compté(s) ${s.zeroUncounted ? '<b>passeront à zéro</b> à la validation (inventaire de démarrage)' : 'resteront inchangés, sauf ceux d\'un article compté (il prend la quantité comptée)'}.` + (pending.length ? `<br><b>${pending.join(', ')}</b> n'a pas encore indiqué avoir terminé : des comptages peuvent encore être sur son téléphone.` : '');
   act('finish', 'Terminer le comptage', msg);
 }
 async function showQr() {
@@ -381,6 +414,11 @@ async function disableQr() {
   await ui.run('...', () => api.del(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/qr`)); qr.value = null; open(cur.value.inventory.InvID, true);
 }
 async function count(it) {
+  // déjà compté : prévenir avant d'ajouter une saisie (sinon les mêmes boîtes comptent deux fois)
+  if (it.entries.length && cur.value.inventory.Mode !== 'check') {
+    const prev = it.entries.map((e) => `${qn(it, e.Qty)} par ${e.CounterName || '?'} à ${(e.CountedAt || '').slice(11, 16)}`).join('<br>');
+    if (!(await ui.confirm('Déjà compté', `<b>${it.ProductName}</b> (lot ${it.LotNo || '-'}) est déjà compté :<br>${prev}<br><br>Mêmes boîtes ? Utilisez « Recompter » sur la saisie existante. Ajoutez un comptage seulement pour des boîtes rangées ailleurs.`, 'Ajouter (autre emplacement)'))) return;
+  }
   // péremption préremplie : date du lot, sinon celle proposée pour l'inventaire ; ajustable à la lecture de la boîte
   const base = it.ExpiryDate || cur.value.inventory.DefaultExpiry || '';
   const f = await ui.form({ title: it.ProductName, icon: 'layers', okLabel: 'Valider', message: `Lot ${it.LotNo || '-'} · ${it.ExpiryDate || 'sans date'}. ${cur.value.inventory.Mode === 'check' ? '1 = présent, 0 = vérifié absent.' : 'Nombre de boîtes (0 = vérifié, absent). Ce comptage s\'ajoute à ceux des autres zones.'}`,
@@ -462,10 +500,19 @@ async function disconnect(c) {
 }
 async function validate() {
   const changes = cur.value.summary.rackChanges.filter((rc) => rackSel.value.includes(rc.productId));
-  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes, otherLotsToZero: partly.value.length > 0 && otherLotsToZero.value }));
+  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes, confirmDuplicates: confirmDups.value }));
   if (r) { validateOpen.value = false; ui.toast(`Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate(); open(cur.value.inventory.InvID); }
 }
-watch(validateOpen, (v) => { if (v && cur.value) { rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; otherLotsToZero.value = true; partlyAll.value = false; } });
+watch(validateOpen, (v) => { if (v && cur.value) { rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; confirmDups.value = false; partlyAll.value = false; } });
+/** Doublon : garde la première (ou la dernière) saisie du groupe, retire les autres (tracé dans le journal). */
+async function removeDup(g, keep) {
+  const drop = keep === 'last' ? g.counts.slice(0, -1) : g.counts.slice(1);
+  const what = drop.map((x) => qn(g, x.qty) + ' par ' + x.by + ' à ' + (x.at || '').slice(11, 16)).join(', ');
+  if (!(await ui.confirm('Retirer ' + drop.length + ' saisie(s)', `<b>${g.name}</b> : retirer ${what} ? La saisie gardée compte seule.`, 'Retirer', true))) return;
+  const id = encodeURIComponent(cur.value.inventory.InvID);
+  const ok = await ui.run('...', async () => { for (const x of drop) await api.del(`/inventories/${id}/entries/${x.id}`); return true; });
+  if (ok) { ui.toast('Doublon retiré.'); open(cur.value.inventory.InvID, true); }
+}
 function toggle(id) { openRows.value = { ...openRows.value, [id]: !openRows.value[id] }; }
 async function setThreshold() {
   const v = await ui.prompt('Seuil d\'alerte', 'Nombre d\'unités au-delà duquel l\'écart d\'un produit doit être confirmé avant la validation', threshold.value, { type: 'number' });

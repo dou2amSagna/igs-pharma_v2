@@ -22,7 +22,7 @@
       <br><small class="sub" :title="'Taxe : ' + taxTxt(row) + ' · vente au détail : ' + retailTxt(row)">cession {{ row.PurchasePrice ? money(row.PurchasePrice, session.settings) : '—' }}<template v-if="packLevels(row)[0]"> · détail {{ money(packLevels(row)[0].price || num(row.SellingPrice) / packLevels(row)[0].per, session.settings) }}</template></small></template>
     <template #cell-CurrentStock="{ row }">
       <span v-if="row.StockTracking !== 'YES'" class="pill">n/a</span>
-      <span v-else class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'">{{ fmtNum(row.CurrentStock) }} {{ row.Unit }}</span>
+      <span v-else class="pill" :class="num(row.CurrentStock) <= num(row.ReorderLevel) ? 'bad' : 'ok'">{{ stockLabel(row, row.CurrentStock) }}</span>
     </template>
     <template #cell-ExpiryDate="{ row }">
       <span v-if="row.ExpiryDate" class="pill" :class="expCls(row)">{{ fmtDate(row.ExpiryDate) }}</span>
@@ -77,7 +77,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { money, num, fmtNum, fmtDate, daysUntil } from '../utils/format.js';
-import { packLevels } from '../utils/packaging.js';
+import { packLevels, stockLabel } from '../utils/packaging.js';
 import { PRODUCT_EXPORT_COLUMNS } from '../utils/productExport.js';
 
 const session = useSession();

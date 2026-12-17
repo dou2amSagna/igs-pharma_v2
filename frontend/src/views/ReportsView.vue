@@ -171,7 +171,7 @@ const COLS = {
   Counter: 'Comptoir', KOTNo: 'Ticket', OrderID: 'Commande', BillID: 'Facture', CreatedBy: 'Créé par', UpdatedAt: 'Mis à jour', ShiftID: 'Session',
   Username: 'Utilisateur', OpeningTime: 'Ouverture', ClosingTime: 'Clôture', OpeningCash: 'Fond', TotalSales: 'Ventes', CashSales: 'Espèces',
   ExpectedCash: 'Attendu', ActualCash: 'Compté', Difference: 'Écart', ProductCode: 'Code', ProductName: 'Produit', BatchNo: 'Lot', ExpiryDate: 'Péremption',
-  CurrentStock: 'Stock', Unit: 'Unité', ReorderLevel: 'Seuil', PurchasePrice: 'Prix de cession', SellingPrice: 'Prix public', StockValue: 'Valeur (prix de cession)', SaleValue: 'Valeur (prix public)', RackLocation: 'Rayon', ProductID: 'ID',
+  CurrentStock: 'Stock (boîtes entières)', OpenedUnits: 'Boîte entamée (unités au détail)', Unit: 'Unité', ReorderLevel: 'Seuil', PurchasePrice: 'Prix de cession', SellingPrice: 'Prix public', StockValue: 'Valeur (prix de cession)', SaleValue: 'Valeur (prix public)', RackLocation: 'Rayon', ProductID: 'ID',
   ToOrder: 'À commander', DaysLeft: 'Jours restants', State: 'État', PurchaseID: 'Achat', SupplierName: 'Fournisseur', InvoiceNo: 'N° facture',
   PaidAmount: 'Payé', Balance: 'Solde', PaymentStatus: 'Statut paiement', Purchases: 'Achats', Paid: 'Payé', ExpenseID: 'Dépense', PaidTo: 'Payé à',
   Notes: 'Notes', Customer: 'Client', Mobile: 'Téléphone', Spend: 'Dépensé', AuditID: 'N°', Timestamp: 'Horodatage', Role: 'Rôle', Action: 'Action',

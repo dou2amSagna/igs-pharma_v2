@@ -275,6 +275,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { java } from '../api.js';
 import { money, num, fmtNum } from '../utils/format.js';
+import { stockLabel } from '../utils/packaging.js';
 import { printHtml, receiptCss } from '../utils/print.js';
 
 const MODE = { CASH: 'Espèces', WAVE: 'Wave', ORANGE_MONEY: 'Orange Money', CARD: 'Carte bancaire', CREDIT: 'Crédit' };
@@ -342,7 +343,7 @@ const stockOpts = computed(() => stockRows.value.map((r) => ({ label: `${r.name}
 const tfOpts = computed(() => {
   if (!tf.value) return [];
   if (tf.value.kind === 'RETURN') return stockRows.value.map((r) => ({ label: `${r.name}${r.code ? ' · ' + r.code : ''} — ${r.quantity} au dépôt`, row: { id: r.productId, name: r.name, max: r.quantity } }));
-  return pos.products.filter((p) => p.Status !== 'Inactive').map((p) => ({ label: `${p.ProductName}${p.ProductCode ? ' · ' + p.ProductCode : ''} — ${fmtNum(p.CurrentStock)} à l'officine`, row: { id: p.ProductID, name: p.ProductName, max: Math.max(0, Math.floor(num(p.CurrentStock))) } }));
+  return pos.products.filter((p) => p.Status !== 'Inactive').map((p) => ({ label: `${p.ProductName}${p.ProductCode ? ' · ' + p.ProductCode : ''} — ${stockLabel(p, p.CurrentStock)} à l'officine`, row: { id: p.ProductID, name: p.ProductName, max: Math.max(0, Math.floor(num(p.CurrentStock))) } }));
 });
 
 const stockCols = [

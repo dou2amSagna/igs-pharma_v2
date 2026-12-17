@@ -5,7 +5,7 @@
       <input ref="qEl" v-model="q" type="search" placeholder="Rechercher sur les lignes, ou un produit à ajouter" aria-label="Rechercher sur les lignes, ou un produit à ajouter" @keydown.enter.prevent="addFirst">
     </div>
     <ul v-if="suggest.length" class="cdSuggest" aria-label="Produits à ajouter">
-      <li v-for="p in suggest" :key="p.ProductID"><button type="button" @click="add(p)"><b>{{ p.ProductName }}</b><span>{{ m(p.SellingPrice) }} · stock {{ fmtNum(p.CurrentStock) }}</span><AppIcon name="plus" :size="14" /></button></li>
+      <li v-for="p in suggest" :key="p.ProductID"><button type="button" @click="add(p)"><b>{{ p.ProductName }}</b><span>{{ m(p.SellingPrice) }} · stock {{ stockLabel(p, p.CurrentStock) }}</span><AppIcon name="plus" :size="14" /></button></li>
     </ul>
     <div class="tScroll">
       <table class="dt cdTable">
@@ -41,6 +41,7 @@ import AppIcon from '../AppIcon.vue';
 import { usePos } from '../../stores/pos.js';
 import { useSession } from '../../stores/session.js';
 import { money, num, fmtNum } from '../../utils/format.js';
+import { stockLabel } from '../../utils/packaging.js';
 import { fold, searchWords, matchesAll } from '../../utils/search.js';
 
 defineProps({ canCash: { type: Boolean, default: true } });

@@ -48,7 +48,7 @@ route('GET', '/products/:id/lots', async ({ params }) => {
   const upb = st.retailEnabled && st.unitsPerBox > 1 ? st.unitsPerBox : 1;
   const p = knownProducts()[params.id] || { ProductID: params.id, ProductName: st.productName };
   return {
-    product: { ...p, CurrentStock: boxes(st.boxes, st.units, upb) },
+    product: { ...p, CurrentStock: boxes(st.boxes, st.units, upb), SealedBoxes: st.boxes, LooseUnits: upb > 1 ? st.units : 0 },
     lots: (st.batches || []).map((b) => lotFromJava(b, upb)),
     movements: (moves.content || []).map(movementFromJava)
   };
@@ -67,6 +67,12 @@ export async function outOfStockSales(days = 90) {
   });
 }
 route('GET', '/stock/out-of-stock-sales', async ({ query }) => ({ rows: await outOfStockSales(Number(query.days) || 90) }));
+
+// ouvrir une boîte pour la vente au détail : 1 boîte en moins, ses unités au détail (refusé si une boîte entamée n'est pas finie, sauf force)
+route('POST', '/stock/decondition', async ({ body }) => {
+  await java.post('/stock/decondition', { batchId: body.lotId, boxes: 1, force: !!body.force });
+  return {};
+});
 
 // type du template -> motif Java (liste ADJUSTMENT_REASON)
 const REASON = { Adjustment: 'CORRECTION', Exit: 'OTHER', Breakage: 'DAMAGED', Expiry: 'EXPIRED' };

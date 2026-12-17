@@ -5,7 +5,7 @@
 // La vente au comprimé / à la gélule est interdite : ces niveaux (et ce qui est en dessous) sont ignorés.
 export const NO_UNIT_SALE = /^\s*(comprim|g[ée]lule|capsule|cp\b)/i;
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-const plural = (w, k) => (k > 1 && !/[sxz]$/i.test(w) ? w + 's' : w);
+export const plural = (w, k) => (k > 1 && !/[sxz]$/i.test(w) ? w + 's' : w);
 
 /** Niveaux sous la boîte : [{ name, per, price }] ; per = combien dans le niveau au-dessus. */
 export function packLevels(p) {
@@ -56,6 +56,62 @@ export function describeStock(p, qty) {
   const parts = splitStock(p, qty).filter((x) => x.qty !== 0);
   if (!parts.length) return '0 boîte';
   return parts.map((x) => `${x.qty} ${plural(x.name, Math.abs(x.qty))}`).join(' + ');
+}
+
+/**
+ * Stock sans virgule : boîtes entières + boîte entamée (déconditionnée pour la vente au détail).
+ * 4,31 boîtes de 100 plaquettes -> { whole: 4, units: 31, name: 'plaquette' } ; units garde le signe d'un stock négatif.
+ */
+export function openedBox(p, qty) {
+  const upb = n(p && p.UnitsPerBox) > 1 ? Math.round(n(p.UnitsPerBox)) : 1;
+  const total = Math.round(n(qty) * upb);
+  const whole = Math.trunc(total / upb);
+  return { whole, units: total - whole * upb, upb, name: String((p && p.UnitName) || 'unité').trim() || 'unité' };
+}
+
+/**
+ * « 4 boîtes + 1 entamée (31 plaquettes) », « 4 boîtes », « 0 boîte ». short : « 4 + entamée (31 plaquettes) » ;
+ * bare : sans le mot « boîte » (« 4 » ou « 4 + entamée (31 plaquettes) »).
+ * move : quantité d'un mouvement ou d'un écart, pas un stock (« 1 boîte + 9 plaquettes », « -3 plaquettes »).
+ * Une quantité négative (écart, stock négatif) s'écrit « -2 boîtes - 3 plaquettes ».
+ */
+export function stockLabel(p, qty, opts = {}) {
+  // article ou lot qui connaît ses boîtes fermées et ses unités au détail : compter les boîtes entamées réelles
+  if (!opts.move && p && p.SealedBoxes != null && p.LooseUnits != null && n(p.LooseUnits) > 0) {
+    const upb = n(p.UnitsPerBox) > 1 ? Math.round(n(p.UnitsPerBox)) : 1;
+    if (Math.abs(n(p.SealedBoxes) + n(p.LooseUnits) / upb - n(qty)) < 1e-6) return boxesLabel(p, p.SealedBoxes, p.LooseUnits, opts);
+  }
+  const o = openedBox(p, qty);
+  const neg = o.whole < 0 || o.units < 0;
+  const whole = Math.abs(o.whole);
+  const units = Math.abs(o.units);
+  const sign = neg ? '-' : '';
+  const boxes = (k, word) => (word ? `${k.toLocaleString('fr-FR')} ${plural('boîte', k)}` : k.toLocaleString('fr-FR'));
+  const word = !(opts.bare || opts.short);
+  if (!units) return sign + boxes(whole, word);
+  const u = `${units} ${plural(o.name, units)}`;
+  if (neg) return whole ? `-${boxes(whole, true)} - ${u}` : `-${u}`;
+  if (opts.move) return whole ? `${boxes(whole, true)} + ${u}` : u;
+  return `${boxes(whole, word)} + ${word ? '1 entamée' : 'entamée'} (${u})`;
+}
+
+/**
+ * Stock d'après les boîtes fermées et les unités au détail enregistrées : « 4 boîtes + 1 entamée (31 plaquettes) »,
+ * ou « 0 boîte + 2 entamées (15 plaquettes) » quand une boîte a été ouverte avant la fin de la précédente.
+ * Un stock négatif (lot à régulariser) s'écrit comme dans stockLabel.
+ */
+export function boxesLabel(p, sealed, loose, opts = {}) {
+  const upb = n(p && p.UnitsPerBox) > 1 ? Math.round(n(p.UnitsPerBox)) : 1;
+  const s = Math.round(n(sealed));
+  const l = Math.round(n(loose));
+  const plain = { ...opts, move: false };
+  if (s < 0 || l <= 0 || upb === 1) return stockLabel({ UnitsPerBox: upb, UnitName: p && p.UnitName }, s + l / upb, plain);
+  const opened = Math.ceil(l / upb);
+  const word = !(opts.bare || opts.short);
+  const head = word ? `${s.toLocaleString('fr-FR')} ${plural('boîte', s)}` : s.toLocaleString('fr-FR');
+  const name = String((p && p.UnitName) || 'unité').trim() || 'unité';
+  const ent = word || opened > 1 ? `${opened} ${plural('entamée', opened)}` : 'entamée';
+  return `${head} + ${ent} (${l} ${plural(name, l)})`;
 }
 
 /** Boîtes ouvertes par une sortie (déconditionnement automatique) : stock avant → après. */

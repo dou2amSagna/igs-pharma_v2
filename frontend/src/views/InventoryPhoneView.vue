@@ -44,6 +44,14 @@
         <div v-if="item" class="box">
           <div class="rowB"><b style="font-size:17px">{{ item.name }}</b><button class="btn ghost sm" @click="closeItem">Fermer</button></div>
           <p>Lot <b>{{ item.lotNo || '-' }}</b> · {{ item.expiryDate || 'sans date' }} · rayon {{ item.zone || '-' }}</p>
+          <!-- garde-fou : lot déjà compté (par moi ou un autre) -->
+          <div v-if="prevSame.length || sentHere" class="warnBox dupWarn">
+            <b>⚠ Déjà compté</b>
+            <p v-for="c in prevSame" :key="c.EntryID" style="margin:2px 0">{{ fmt(c.Qty) }} boîte(s){{ c.ExpiryDate ? ' · ' + monthTxt(c.ExpiryDate) : '' }} par <b>{{ c.Mine ? 'vous' : c.CounterName }}</b> à {{ (c.CountedAt || '').slice(11, 16) }}{{ c.Zone ? ' (' + c.Zone + ')' : '' }}</p>
+            <p v-if="sentHere && !prevSame.length" style="margin:2px 0">Compté depuis ce téléphone (en cours d'envoi).</p>
+            <p class="hint" style="margin:4px 0 0">Mêmes boîtes ? Ne les ajoutez pas une seconde fois{{ prevMine.length ? ' : remplacez votre comptage' : '' }}. Ajoutez seulement des boîtes rangées ailleurs.</p>
+          </div>
+          <p v-else-if="prevOther.length" class="hint">Autres lots de cet article déjà comptés : {{ prevOther.map((c) => fmt(c.Qty) + ' (' + (c.LotNo || 'sans n°') + ')').join(', ') }}.</p>
           <label>Zone</label>
           <input v-model="zone" type="text" list="zl"><datalist id="zl"><option v-for="z in st.zones" :key="z" :value="z" /></datalist>
           <template v-if="st.inventory.Mode === 'check'">
@@ -51,11 +59,11 @@
             <button class="btn secondary big" @click="send(0)">Vérifié absent</button>
           </template>
           <template v-else>
-            <label>Boîtes fermées</label>
+            <label>Boîtes entières (fermées)</label>
             <div class="qty"><button @click="qty = Math.max(0, num(qty) - 1)">−</button><input v-model.number="qty" type="number" min="0" inputmode="numeric"><button @click="qty = num(qty) + 1">+</button></div>
             <!-- boîte ouverte : le reste se compte par plaquette, sachet, comprimé... -->
             <template v-for="(l, i) in (item.packs || [])" :key="l.name">
-              <label>+ {{ l.name }}s (boîte ouverte)</label>
+              <label>+ {{ l.name }}s de la boîte entamée</label>
               <div class="qty"><button @click="sub[i] = Math.max(0, num(sub[i]) - 1)">−</button><input v-model.number="sub[i]" type="number" min="0" inputmode="numeric"><button @click="sub[i] = num(sub[i]) + 1">+</button></div>
             </template>
             <p class="hint">0 veut dire « vérifié, absent ».<template v-if="(item.packs || []).length"> Total : {{ totalTxt }}</template></p>
@@ -63,7 +71,15 @@
             <label>Péremption lue sur la boîte (mois / année)</label>
             <input v-model="exp" type="month" placeholder="AAAA-MM">
             <p v-if="!item.expiryDate && exp && exp === (st.inventory.DefaultExpiry || '').slice(0, 7)" class="hint">Date proposée par défaut : ajustez-la si la boîte indique autre chose.</p>
-            <button class="btn primary big" @click="send(totalBoxes)">Valider</button>
+            <template v-if="prevMine.length">
+              <button class="btn primary big" @click="replaceMine(totalBoxes)">Remplacer mon comptage ({{ fmt(prevMine[prevMine.length - 1].Qty) }})</button>
+              <button class="btn secondary big" @click="send(totalBoxes)">Ajouter : boîtes rangées ailleurs</button>
+            </template>
+            <template v-else-if="prevSame.length || sentHere">
+              <button class="btn primary big" @click="send(totalBoxes)">Ajouter : boîtes rangées ailleurs</button>
+              <button class="btn ghost" @click="closeItem">Mêmes boîtes : ne rien ajouter</button>
+            </template>
+            <button v-else class="btn primary big" @click="send(totalBoxes)">Valider</button>
             <button class="btn ghost" @click="toggleBoxMode">{{ boxMode ? 'Arrêter le comptage à la caméra' : 'Compter boîte par boîte avec la caméra' }}</button>
           </template>
         </div>
@@ -173,6 +189,12 @@ const others = ref(null);
 /** Lots comptés depuis ce téléphone (avant que l'état relu ne les marque comptés). */
 const sentIds = new Set();
 const zone = ref('');
+/** Comptages déjà reçus pour l'article ouvert (alerte « déjà compté »). */
+const prev = ref([]);
+const sentHere = ref(false);
+const prevSame = computed(() => (item.value ? prev.value.filter((c) => c.ItemID === item.value.itemId) : []));
+const prevMine = computed(() => prevSame.value.filter((c) => c.Mine));
+const prevOther = computed(() => (item.value ? prev.value.filter((c) => c.ItemID !== item.value.itemId) : []));
 // quantité préremplie à 1 (la boîte qu'on a en main) et péremption préremplie (date du lot, sinon celle de l'inventaire)
 const qty = ref(1);
 const exp = ref('');
@@ -273,7 +295,12 @@ async function refresh() {
   }
 }
 async function join() {
-  try { const r = await call('POST', '/inv-phone/join', { token: t, name: joinName.value }); me.value = r; localStorage.setItem(KEY, JSON.stringify(r)); refresh(); }
+  try {
+    const r = await call('POST', '/inv-phone/join', { token: t, name: joinName.value });
+    me.value = r; localStorage.setItem(KEY, JSON.stringify(r)); refresh();
+    // même nom qu'avant : ses comptages sont gardés, inutile de recompter
+    if (r.alreadyCounted) say('Vous retrouvez vos ' + r.alreadyCounted + ' comptage(s) : ne recomptez pas ces lots.');
+  }
   catch (e) { say(e.message); }
 }
 function rejoin() { if (self) { location.href = '/inventories'; return; } me.value = null; localStorage.removeItem(KEY); error.value = ''; needJoin.value = false; }
@@ -288,9 +315,14 @@ function openItem(x) {
   expBase = x.expiryDate || (st.value.inventory.DefaultExpiry || '');
   exp.value = expBase.slice(0, 7);
   sub.value = (x.packs || []).map(() => '');
+  prev.value = [];
+  sentHere.value = sentIds.has(x.itemId);
+  call('GET', '/inv-phone/product-counts?productId=' + encodeURIComponent(x.productId))
+    .then((r) => { if (item.value && item.value.itemId === x.itemId) prev.value = r.counts || []; })
+    .catch(() => { /* hors ligne : la coche ✓ de la liste reste l'indice */ });
   call('POST', '/inv-phone/current', { label: x.name + (x.lotNo ? ' (lot ' + x.lotNo + ')' : '') }).catch(() => {});
 }
-function closeItem() { item.value = null; boxMode.value = false; stopCam(); call('POST', '/inv-phone/current', { label: '' }).catch(() => {}); }
+function closeItem() { item.value = null; prev.value = []; boxMode.value = false; stopCam(); call('POST', '/inv-phone/current', { label: '' }).catch(() => {}); }
 /** Boîte par boîte à la caméra : le compte repart de zéro, chaque boîte scannée ajoute 1. */
 function toggleBoxMode() {
   boxMode.value = !boxMode.value;
@@ -309,6 +341,21 @@ function send(n) {
   closeItem();
   remindOtherLots(done);
   flush();
+}
+/** Mêmes boîtes recomptées : le dernier comptage de cette personne est remplacé (pas de doublon). */
+async function replaceMine(n) {
+  if (n === '' || n === null || num(n) < 0) { say('Saisissez le nombre de boîtes.'); return; }
+  const expiryDate = expiryToSend(exp.value, expBase);
+  if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
+  const last = prevMine.value[prevMine.value.length - 1];
+  try {
+    await call('PUT', '/inv-phone/entries/' + last.EntryID, { qty: num(n), mode: 'recount', expiryDate });
+    say('Comptage remplacé.');
+    const done = item.value;
+    closeItem();
+    remindOtherLots(done);
+    refresh();
+  } catch (e) { say(e.message); }
 }
 /** Article à plusieurs lots : propose de compter les lots restants (ou de les noter sans boîte). */
 function remindOtherLots(done) {

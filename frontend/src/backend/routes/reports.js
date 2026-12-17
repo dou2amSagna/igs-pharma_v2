@@ -7,6 +7,7 @@ import { knownProducts } from './pos.js';
 import { loadCatalog } from './catalog.js';
 import { priceOverrides } from './dashboard.js';
 import { outOfStockSales } from './stock.js';
+import { openedBox } from '../../utils/packaging.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const startOf = (d) => new Date(d + 'T00:00:00').toISOString();
@@ -83,12 +84,12 @@ const REPORTS = {
     return table(rows, from, to, [['Sessions', rows.length], ['Écart total', sum(rows, 'Difference')]]);
   },
   async stock_report(from, to) {
-    const rows = (await loadCatalog()).filter((p) => p.StockTracking === 'YES' && p.Status === 'Active').map((p) => ({ ProductCode: p.ProductCode, ProductName: p.ProductName, Category: p.Category, RackLocation: p.RackLocation, CurrentStock: p.CurrentStock, PurchasePrice: p.PurchasePrice, SellingPrice: p.SellingPrice, StockValue: Math.round(p.CurrentStock * p.PurchasePrice), SaleValue: Math.round(p.CurrentStock * p.SellingPrice), BatchNo: p.BatchNo, ExpiryDate: p.ExpiryDate }));
+    const rows = (await loadCatalog()).filter((p) => p.StockTracking === 'YES' && p.Status === 'Active').map((p) => ({ ProductCode: p.ProductCode, ProductName: p.ProductName, Category: p.Category, RackLocation: p.RackLocation, CurrentStock: openedBox(p, p.CurrentStock).whole, OpenedUnits: openedBox(p, p.CurrentStock).units, PurchasePrice: p.PurchasePrice, SellingPrice: p.SellingPrice, StockValue: Math.round(p.CurrentStock * p.PurchasePrice), SaleValue: Math.round(p.CurrentStock * p.SellingPrice), BatchNo: p.BatchNo, ExpiryDate: p.ExpiryDate }));
     return table(rows, from, to, [['Produits', rows.length], ['Valeur du stock (prix de cession)', sum(rows, 'StockValue')], ['Valeur du stock (prix public)', sum(rows, 'SaleValue')]]);
   },
   async low_stock(from, to) {
     const rows = (await loadCatalog()).filter((p) => p.StockTracking === 'YES' && p.Status === 'Active' && p.ReorderLevel > 0 && p.CurrentStock <= p.ReorderLevel)
-      .map((p) => ({ ProductName: p.ProductName, CurrentStock: p.CurrentStock, ReorderLevel: p.ReorderLevel, MaxStock: p.MaxStock, ToOrder: Math.max(0, Math.ceil((p.MaxStock || p.ReorderLevel * 2) - p.CurrentStock)) }));
+      .map((p) => ({ ProductName: p.ProductName, CurrentStock: openedBox(p, p.CurrentStock).whole, OpenedUnits: openedBox(p, p.CurrentStock).units, ReorderLevel: p.ReorderLevel, MaxStock: p.MaxStock, ToOrder: Math.max(0, Math.ceil((p.MaxStock || p.ReorderLevel * 2) - p.CurrentStock)) }));
     return table(rows, from, to, [['Produits à commander', rows.length]]);
   },
   async expiry_report(from, to) { return REPORTS.expiring_lots(from, to); },

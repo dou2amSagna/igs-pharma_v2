@@ -192,7 +192,7 @@
       <div v-if="sugOpen && String(scan).trim()" id="blSug" class="sugList" role="listbox">
         <div v-for="(p, i) in suggestions" :key="p.ProductID" class="sugOpt" :class="{ hl: i === sugHi }" role="option" :aria-selected="i === sugHi" @mousedown.prevent="addProduct(p)" @mouseenter="sugHi = i">
           <span class="sName">{{ p.ProductName }}<small v-if="p.DCI"> · {{ p.DCI }}</small></span>
-          <span class="sMeta">{{ [p.ProductCode, p.Barcode].filter(Boolean).join(' · ') }} · stock {{ fmtNum(num(p.CurrentStock)) }} · cession {{ m(p.PurchasePrice) }} · public {{ m(p.SellingPrice) }}</span>
+          <span class="sMeta">{{ [p.ProductCode, p.Barcode].filter(Boolean).join(' · ') }} · stock {{ stockLabel(p, p.CurrentStock) }} · cession {{ m(p.PurchasePrice) }} · public {{ m(p.SellingPrice) }}</span>
         </div>
         <div v-if="!suggestions.length" class="sugEmpty">Aucun produit ne correspond à « {{ String(scan).trim() }} ».</div>
         <div v-if="canCreateProduct" class="sugOpt create" :class="{ hl: sugHi === suggestions.length }" role="option" :aria-selected="sugHi === suggestions.length" @mousedown.prevent="createFromScan" @mouseenter="sugHi = suggestions.length">
@@ -290,6 +290,7 @@ import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { money, num, r2, fmtNum, fmtDate, statusLabel, todayStr, parseExpiry, expiryState } from '../utils/format.js';
+import { stockLabel } from '../utils/packaging.js';
 import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { askApproval, approvalNeeded } from '../utils/approval.js';
 
