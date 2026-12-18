@@ -561,8 +561,8 @@ public class SaleService {
             return;
         }
         String detail = String.join(", ", hits);
-        ownerAlerts.alert("WATCHED_SALE", "Vente d'un produit surveillé · " + s.getNumber(), seller.name() + " · " + detail,
-                "/bills", "👁️ " + ownerAlerts.pharmacyName() + "\nProduit surveillé vendu (" + s.getNumber() + ") par " + seller.name()
+        ownerAlerts.alert("WATCHED_SALE", "Vente d'un produit suivi · " + s.getNumber(), seller.name() + " · " + detail,
+                "/bills", "👁️ " + ownerAlerts.pharmacyName() + "\nProduit suivi vendu (" + s.getNumber() + ") par " + seller.name()
                         + "\n" + detail + "\nMontant de la vente : " + money(s.getTotal()), seller.userId(), "Sale", s.getId().toString());
     }
 

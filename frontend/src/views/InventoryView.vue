@@ -17,7 +17,23 @@
     <button :class="{ on: tab === 'gaps' }" @click="tab = 'gaps'">Écarts de stock<span v-if="sum && sum.openGaps" class="pill bad" style="margin-left:6px">{{ sum.openGaps }}</span></button>
     <button :class="{ on: tab === 'moves' }" @click="tab = 'moves'; loadMoves()">Mouvements</button>
     <button :class="{ on: tab === 'oos' }" @click="tab = 'oos'; loadOos()">Ventes hors stock<span v-if="oos && oos.length" class="pill warn" style="margin-left:6px">{{ oos.length }}</span></button>
+    <button :class="{ on: tab === 'watched' }" @click="tab = 'watched'">Produits suivis<span v-if="watchedRows.length" class="pill" style="margin-left:6px">{{ watchedRows.length }}</span></button>
   </div>
+
+  <!-- produits suivis : le titulaire est prévenu à chaque vente (plus de 5 000 F la boîte : suivi par défaut) -->
+  <template v-if="tab === 'watched'">
+    <p class="fHint">Le titulaire est prévenu à chaque vente d'un produit suivi (application et WhatsApp). Un nouveau produit à plus de 5 000 F la boîte est suivi par défaut ; le choix se change sur la fiche produit ou ici. Un seuil de quantité se règle dans Administration › WhatsApp › Produits surveillés.</p>
+    <div v-if="canWatch" class="watchAdd">
+      <div class="field" style="flex:1;min-width:260px;margin:0"><label>Suivre un produit</label>
+        <ComboBox v-model="watchAdd" :options="unwatchedOpts" :free="false" placeholder="Nom, DCI, code..." @pick="(o) => setWatched(o.row, true)" /></div>
+    </div>
+    <DataTable :rows="watchedRows" :columns="watchedCols" export-name="Produits suivis" storage-key="stockWatched" sort="ProductName" compact empty-icon="eye" empty-text="Aucun produit suivi.">
+      <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><span v-if="row.DrugList" class="pill bad" style="margin-left:5px">Liste {{ row.DrugList }}</span><br><small class="sub">{{ [row.ProductCode, row.Category, row.RackLocation && 'rayon ' + row.RackLocation].filter(Boolean).join(' · ') }}</small></template>
+      <template #cell-SellingPrice="{ value }"><b>{{ m(value) }}</b></template>
+      <template #cell-CurrentStock="{ row }">{{ row.StockTracking === 'YES' ? qtyTxt(row, row.CurrentStock) : '—' }}</template>
+      <template #actions="{ row }"><button v-if="canWatch" class="btn ghost sm" :aria-label="'Ne plus suivre ' + row.ProductName" @click="setWatched(row, false)">Ne plus suivre</button></template>
+    </DataTable>
+  </template>
 
   <template v-if="tab === 'stock'">
     <div class="sumChips">
@@ -181,6 +197,26 @@ const ui = useUi();
 const m = (v) => money(v, session.settings);
 const TYPES = { Entry: 'Entrée', Exit: 'Sortie', Breakage: 'Casse', Expiry: 'Péremption', Adjustment: 'Correction (+/-)' };
 const tab = ref('stock');
+// produits suivis (alerte au titulaire à chaque vente)
+const canWatch = computed(() => session.canWrite('inventory') || session.canWrite('products'));
+const watchAdd = ref('');
+const watchedRows = computed(() => pos.products.filter((p) => p.Watched === 'YES' && p.Status !== 'Inactive'));
+const unwatchedOpts = computed(() => pos.products.filter((p) => p.Watched !== 'YES' && p.Status !== 'Inactive')
+  .map((p) => ({ label: p.ProductName + (p.ProductCode ? ' · ' + p.ProductCode : '') + ' · ' + m(p.SellingPrice), row: p })));
+const watchedCols = [
+  { key: 'ProductName', label: 'Produit' }, { key: 'SellingPrice', label: 'Prix de vente', num: true },
+  { key: 'CurrentStock', label: 'Stock', num: true }, { key: 'ProductCode', label: 'Code', hidden: true }, { key: 'Category', label: 'Catégorie', hidden: true }
+];
+async function setWatched(p, on) {
+  const r = await ui.run('Enregistrement...', () => api.post('/products/' + encodeURIComponent(p.ProductID) + '/watched', { watched: on }));
+  watchAdd.value = '';
+  if (!r) return;
+  const live = pos.product(p.ProductID);
+  if (live) live.Watched = r.watched ? 'YES' : 'NO';
+  p.Watched = r.watched ? 'YES' : 'NO';
+  ui.toast(r.watched ? p.ProductName + ' : suivi (le titulaire est prévenu à chaque vente).' : p.ProductName + ' : plus suivi.');
+  pos.invalidate();
+}
 const rows = ref(null);
 const oos = ref(null);
 const adj = ref(null);
@@ -420,4 +456,5 @@ onMounted(() => {
 .tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
 .tabs button { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 10px; padding: 7px 14px; font-weight: 700; }
 .tabs button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.watchAdd { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 10px; }
 </style>

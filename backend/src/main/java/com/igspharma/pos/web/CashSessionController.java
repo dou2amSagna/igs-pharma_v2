@@ -63,6 +63,14 @@ public class CashSessionController {
         return service.addMovement(id, req, SellerContext.current(null));
     }
 
+    @Operation(summary = "Fermer une caisse restée ouverte (titulaire) : motif, espèces comptées facultatives, caissier prévenu")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PostMapping("/{id}/force-close")
+    public CashSessionService.SessionResponse forceClose(@PathVariable UUID id,
+                                                         @Valid @RequestBody CashSessionService.ForceCloseRequest req) {
+        return service.forceClose(id, req, SellerContext.current(null));
+    }
+
     @Operation(summary = "Clôturer : comptage, relevés obligatoires, justification de l'écart")
     @PreAuthorize("hasAnyAuthority('PERM_cash:session','PERM_cash:validate')")
     @PostMapping("/{id}/close")

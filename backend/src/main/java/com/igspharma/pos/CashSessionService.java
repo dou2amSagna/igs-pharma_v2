@@ -263,6 +263,56 @@ public class CashSessionService {
         return toResponse(s);
     }
 
+    /** Fermeture d'une caisse restée ouverte (ouverte par erreur, oubli) : motif, espèces comptées si quelqu'un a compté. */
+    public record ForceCloseRequest(@jakarta.validation.constraints.PositiveOrZero Long countedCash,
+                                    @NotBlank @Size(max = 300) String reason) {
+    }
+
+    /**
+     * Le titulaire (cash:validate) ferme une caisse restée ouverte, sans comptage ni relevés du caissier : sans espèces
+     * comptées, l'attendu est repris (aucun écart, « non comptée » au résumé) ; sinon l'écart est calculé. Le caissier est
+     * prévenu ; la caisse ne compte plus parmi les caisses ouvertes (contrôle de stock, ventes en cours).
+     */
+    @Transactional
+    public SessionResponse forceClose(UUID sessionId, ForceCloseRequest req, SellerContext seller) {
+        CashSession s = load(sessionId);
+        if (s.getStatus() != SessionStatus.OPEN) {
+            throw new ApiException(ErrorCode.CASH_SESSION_STATE, "Cette caisse est déjà fermée");
+        }
+        if (!seller.has("cash:validate")) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Seul le titulaire peut fermer la caisse d'un autre utilisateur");
+        }
+        String reason = req.reason().trim();
+        long expected = expectedCash(s);
+        boolean counted = req.countedCash() != null;
+        long cash = counted ? req.countedCash() : expected;
+        long difference = cash - expected;
+        Map<String, Object> summary = summary(s);
+        summary.put("expectedCash", expected);
+        summary.put("countedCash", cash);
+        summary.put("difference", difference);
+        summary.put("forcedClose", true);
+        summary.put("forcedBy", seller.name());
+        summary.put("forcedReason", reason);
+        summary.put("countedUnknown", !counted);
+        s.setSummary(summary);
+        s.setExpectedCash(expected);
+        s.setCountedCash(cash);
+        s.setCashDifference(difference);
+        s.setDifferenceReason("Fermée par " + seller.name() + " : " + reason + (counted ? "" : " (tiroir non compté)"));
+        s.setStatus(SessionStatus.CLOSED);
+        s.setClosedAt(Instant.now());
+        sessions.save(s);
+        if (!s.getCashierId().equals(seller.userId())) {
+            notifications.notifyUser(s.getCashierId(), "CASH_SESSION_FORCE_CLOSED", "Caisse " + s.getNumber() + " fermée",
+                    "Votre caisse restée ouverte a été fermée par " + seller.name() + " : " + reason, "/shifts");
+        }
+        audit.record("CASH_SESSION_FORCE_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
+                "cashier", s.getCashierName() == null ? "" : s.getCashierName(), "expected", expected, "counted", cash,
+                "countedUnknown", !counted, "difference", difference, "reason", reason));
+        return toResponse(s);
+    }
+
     /** Correction par le titulaire (fond d'ouverture ou comptage de clôture) : motif obligatoire, valeur d'origine gardée. */
     public record CorrectionRequest(@jakarta.validation.constraints.PositiveOrZero long amount,
                                     @NotBlank @Size(max = 300) String reason) {

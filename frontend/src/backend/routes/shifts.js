@@ -129,6 +129,13 @@ route('POST', '/shifts/:id/close', async ({ params, body }) => {
 });
 
 // corrections du titulaire : le comptage (ou le fond) d'origine reste dans le résumé de la session
+// titulaire : fermer la caisse d'un employé restée ouverte (sans comptage : attendu repris, aucun écart)
+route('POST', '/shifts/:id/force-close', async ({ params, body }) => {
+  const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/force-close', {
+    reason: String(body.reason || '').trim(), countedCash: body.countedCash === null || body.countedCash === undefined || body.countedCash === '' ? null : Math.round(Number(body.countedCash))
+  });
+  return { difference: s.cashDifference ?? 0, shift: shiftFromJava(s) };
+});
 route('POST', '/shifts/:id/correct-count', async ({ params, body }) => {
   const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/correct-count', { amount: Math.round(Number(body.actualCash) || 0), reason: body.reason || '' });
   return { difference: s.cashDifference, shift: shiftFromJava(s) };

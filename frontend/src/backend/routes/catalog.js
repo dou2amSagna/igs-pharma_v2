@@ -148,7 +148,17 @@ route('POST', '/modules/products', async ({ body }) => {
       catch (e) { warning = 'Produit créé, mais codes fournisseurs non enregistrés : ' + e.message + '. Corrigez-les en rouvrant la fiche.'; }
     }
   }
+  // produit suivi (titulaire prévenu à chaque vente) : choisi sur la fiche, sinon la règle du serveur (> 5 000 F)
+  if ((body.Watched === 'YES' || body.Watched === 'NO') && (body.Watched === 'YES') !== !!saved.watched) {
+    saved = await java.put('/catalog/products/' + saved.id + '/watched', { watched: body.Watched === 'YES' });
+  }
   return { id: saved.id, mode, warning, product: productFromJava(saved, null, r.byId, r.shelvesById) };
+});
+
+// produit suivi ou non (Gestion des stocks › Produits suivis)
+route('POST', '/products/:id/watched', async ({ params, body }) => {
+  const saved = await java.put('/catalog/products/' + encodeURIComponent(params.id) + '/watched', { watched: !!body.watched });
+  return { watched: !!saved.watched };
 });
 
 // « Supprimer » un produit : désactivation (l'historique des ventes et du stock est conservé)

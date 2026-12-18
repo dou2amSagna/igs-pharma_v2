@@ -1,7 +1,7 @@
 <template>
-  <div class="card"><div class="cardHead"><h3><AppIcon name="eye" :size="16" /> Produits surveillés à la vente</h3><span class="pill">{{ items.length }}</span></div>
+  <div class="card"><div class="cardHead"><h3><AppIcon name="eye" :size="16" /> Produits suivis (alerte à chaque vente)</h3><span class="pill">{{ items.length }}</span></div>
     <div class="cardBody">
-      <p class="fHint" style="margin-top:0">Le propriétaire est prévenu quand un de ces produits est vendu (stupéfiants, produits chers, produits souvent volés…), à chaque vente ou à partir d'une quantité. L'alerte « Vente d'un produit surveillé » doit être active ci-dessus.</p>
+      <p class="fHint" style="margin-top:0">Le propriétaire est prévenu quand un de ces produits est vendu (stupéfiants, produits chers, produits souvent volés…), à chaque vente ou à partir d'une quantité. Même liste que la case « Produit suivi » de la fiche produit et Gestion des stocks › Produits suivis ; un produit à plus de 5 000 F la boîte est suivi par défaut. L'alerte WhatsApp « Vente d'un produit suivi » doit être active ci-dessus (la notification dans l'application part toujours).</p>
       <div v-if="!loaded" class="skel" style="height:90px"></div>
       <template v-else>
         <div class="addRow">
@@ -10,7 +10,7 @@
         <div class="tScroll"><table class="dt">
           <thead><tr><th>Produit</th><th style="width:260px">Prévenir</th><th style="width:44px"></th></tr></thead>
           <tbody>
-            <tr v-if="!items.length"><td colspan="3" class="fHint" style="text-align:center;padding:14px">Aucun produit surveillé.</td></tr>
+            <tr v-if="!items.length"><td colspan="3" class="fHint" style="text-align:center;padding:14px">Aucun produit suivi.</td></tr>
             <tr v-for="(it, i) in items" :key="it.productId">
               <td><b>{{ it.name }}</b><small class="sub">{{ [it.code, m(it.price), SCHED[it.schedule]].filter(Boolean).join(' · ') }}</small></td>
               <td><div class="when">

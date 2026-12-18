@@ -70,7 +70,7 @@ public class WhatsAppService {
         m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
         m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");
         m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");
-        m.put("WATCHED_SALE", "Vente d'un produit surveillé");
+        m.put("WATCHED_SALE", "Vente d'un produit suivi");
         m.put("MONTHLY_STATEMENT", "Résumé financier du mois (le 1er)");
         // équipe : utilisateurs et salariés dont le WhatsApp (sinon le téléphone) est renseigné
         m.put("HR_MESSAGE", "Messages RH à l'équipe (planning, congés, avances, épargne)");
