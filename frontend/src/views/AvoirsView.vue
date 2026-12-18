@@ -53,7 +53,7 @@
 
   <AppModal v-if="nv" title="Nouvel avoir client" icon="wallet" size="lg" @close="nv = null">
     <div class="fGrid">
-      <div class="field"><label>Client *</label><ComboBox v-model="nv.name" :options="custOpts" placeholder="Nom du client (ou choisir un client enregistré)" @pick="pickCustomer" /></div>
+      <div class="field"><label>Client * <small class="sub">(enregistré ou de passage)</small></label><ComboBox v-model="nv.name" :options="custOpts" placeholder="Nom du client de passage, ou choisir un client enregistré" @pick="pickCustomer" /></div>
       <div class="field"><label>Téléphone WhatsApp *</label><input v-model="nv.phone" type="tel" placeholder="77 123 45 67"></div>
     </div>
     <div class="field"><label>Produit dû</label><ComboBox v-model="nv.prodLabel" :options="prodOpts" :free="false" placeholder="Rechercher un produit (même en rupture)..." @pick="addLine" /></div>

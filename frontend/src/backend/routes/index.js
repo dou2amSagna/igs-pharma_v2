@@ -8,6 +8,7 @@ import './shifts.js';
 import './bills.js';
 import './stock.js';
 import './inventories.js';
+import './productAlerts.js';
 import './purchases.js';
 import './supply.js';
 import './finance.js';

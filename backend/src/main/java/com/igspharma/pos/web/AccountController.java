@@ -2,6 +2,7 @@ package com.igspharma.pos.web;
 
 import com.igspharma.common.api.PageResponse;
 import com.igspharma.pos.AccountService;
+import com.igspharma.pos.CustomerCreditCorrectionService;
 import com.igspharma.pos.CustomerCreditService;
 import com.igspharma.pos.SellerContext;
 import com.igspharma.pos.domain.PosEnums.AccountType;
@@ -37,6 +38,7 @@ public class AccountController {
 
     private final AccountService service;
     private final CustomerCreditService credits;
+    private final CustomerCreditCorrectionService creditCorrections;
 
     // -------------------------------------------------------------- clients
 
@@ -82,6 +84,31 @@ public class AccountController {
     @PostMapping("/customers/{id}/payments")
     public AccountService.Statement payCustomer(@PathVariable UUID id, @Valid @RequestBody AccountService.PaymentRequest req) {
         return service.pay(AccountType.CUSTOMER, id, req, SellerContext.current(null));
+    }
+
+    @Operation(summary = "Ajuster le solde d'un client (oubli, erreur, geste commercial) : montant signé, motif obligatoire, "
+            + "titulaire prévenu")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PostMapping("/customers/{id}/adjustments")
+    public AccountService.Statement adjustCustomer(@PathVariable UUID id,
+                                                   @Valid @RequestBody CustomerCreditCorrectionService.AdjustRequest req) {
+        return creditCorrections.adjust(id, req);
+    }
+
+    @Operation(summary = "Modifier un versement du client (montant, mode, référence) ; sa caisse clôturée est recalculée")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PutMapping("/customers/{id}/payments/{movementId}")
+    public AccountService.Statement updateCustomerPayment(@PathVariable UUID id, @PathVariable UUID movementId,
+                                                          @Valid @RequestBody CustomerCreditCorrectionService.PaymentUpdate req) {
+        return creditCorrections.updatePayment(id, movementId, req);
+    }
+
+    @Operation(summary = "Supprimer un versement du client (saisi par erreur) ; sa caisse clôturée est recalculée")
+    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @PostMapping("/customers/{id}/payments/{movementId}/delete")
+    public AccountService.Statement deleteCustomerPayment(@PathVariable UUID id, @PathVariable UUID movementId,
+                                                          @Valid @RequestBody CustomerCreditCorrectionService.DeleteRequest req) {
+        return creditCorrections.deletePayment(id, movementId, req);
     }
 
     @Operation(summary = "Crédits clients : clients à crédit (plafond accordé) ou avec un solde, dettes, ancienneté, "

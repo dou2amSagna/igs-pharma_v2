@@ -40,7 +40,7 @@ route('GET', '/shifts/list', async () => ({ rows: await sessions() }));
 
 // ventes d'une session (titulaire) : correction possible même après la clôture (ligne ajoutée, retirée, quantité)
 const MODE_LABEL = { BOX: 'boîte', UNIT: 'détail' };
-const saleRow = (s) => ({
+export const saleRow = (s) => ({
   id: s.id, number: s.number, kind: s.kind, status: s.status, team: s.team || '', cashier: s.cashierName || '',
   customerId: s.customerId || '', customerName: s.customerName || '', payerId: s.payerId || '', coveragePct: s.coveragePct ?? null,
   at: dt(s.completedAt || s.createdAt), total: s.total, patientAmount: s.patientAmount, payerAmount: s.payerAmount,
@@ -53,6 +53,8 @@ route('GET', '/shifts/:id/sales', async ({ params }) => {
   const list = await java.all('/sales', { sessionId: shiftUuid(params.id) }, 100, 20);
   return { rows: list.filter((s) => s.kind !== 'QUOTE' && s.status !== 'HELD').map(saleRow) };
 });
+// une vente à corriger ouverte depuis une autre page (crédits clients)
+route('GET', '/sales/:id/fix', async ({ params }) => ({ sale: saleRow(await java.get('/sales/' + encodeURIComponent(params.id))) }));
 route('POST', '/shifts/sales/:id/correct', async ({ params, body }) => {
   const r = await java.post('/sales/' + encodeURIComponent(params.id) + '/corrections', {
     lines: body.lines || [], added: body.added || [], reason: body.reason, paymentMethod: body.paymentMethod || 'CASH'

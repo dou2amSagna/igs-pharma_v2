@@ -96,6 +96,8 @@ route('POST', '/bills/:id/refund', async ({ params, body }) => {
   // par défaut : remboursé comme le client a payé (le serveur répartit sur les modes encaissés : espèces, Wave...)
   const m = String(body.method || 'ORIGINAL');
   const refundMethod = body.keepAsCredit || m === 'CUSTOMER_CREDIT' ? 'CUSTOMER_CREDIT' : m === 'ORIGINAL' ? 'ORIGINAL' : payMethod(m);
-  const cn = await java.post('/sales/' + params.id + '/returns', { lines, reason: String(body.reason || 'Produit retourné'), refundMethod, restock: body.restock !== false, approvalToken: body.approvalToken || null });
+  // avoir gardé pour un client de passage : nom et téléphone (client retrouvé ou créé, rattaché à la vente)
+  const cn = await java.post('/sales/' + params.id + '/returns', { lines, reason: String(body.reason || 'Produit retourné'), refundMethod, restock: body.restock !== false, approvalToken: body.approvalToken || null,
+    customerName: refundMethod === 'CUSTOMER_CREDIT' ? body.customerName || null : null, customerPhone: refundMethod === 'CUSTOMER_CREDIT' ? body.customerPhone || null : null });
   return { creditNote: { number: cn.number, total: cn.total, detail: splitText(cn.refunds && cn.refunds.length ? cn.refunds : [{ method: cn.refundMethod, amount: cn.total }]) } };
 });

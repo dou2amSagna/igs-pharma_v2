@@ -31,7 +31,8 @@ public class SettingsController {
     private final CurrencyService currencies;
     private final ThresholdService thresholds;
 
-    @io.swagger.v3.oas.annotations.Operation(summary = "Seuils : péremption proche, à risque, couverture et historique des commandes")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Seuils : péremption proche, à risque, couverture et historique des commandes, "
+            + "produits dormants (mois sans vente), péremption trop proche à la réception (mois)")
     @GetMapping("/thresholds")
     @PreAuthorize("hasAnyAuthority('PERM_stock:read','PERM_purchase:manage','PERM_settings:write')")
     public ThresholdService.Thresholds thresholds() {

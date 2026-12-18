@@ -15,6 +15,10 @@ igs:
   # commandes et avoirs clients relus par les tests eux-mêmes (pas de tâche planifiée pendant les tests)
   orders:
     ready-cron: "-"
+  # alertes produits (ruptures non commandées, dormants) lancées par les tests eux-mêmes
+  products:
+    zero-cron: "-"
+    dormant-cron: "-"
   # aucun message WhatsApp ne part vers Meta pendant les tests : faux serveur Graph local (WhatsAppAlertIT)
   whatsapp:
     graph-url: http://127.0.0.1:18089

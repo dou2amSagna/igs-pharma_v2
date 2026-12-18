@@ -26,6 +26,7 @@ export const NAV = [
   { path: 'rayons', module: 'rayons', label: 'Classement par rayon', icon: 'layers', component: () => import('./views/RayonsView.vue') },
   { path: 'inventories', module: 'inventories', label: 'Inventaires', icon: 'list', component: () => import('./views/InventoriesView.vue') },
   { path: 'product-audit', module: 'inventory', label: 'Audit des produits', icon: 'eye', component: () => import('./views/ProductAuditView.vue') },
+  { path: 'product-alerts', module: 'inventory', label: 'Alertes produits', icon: 'alert', component: () => import('./views/ProductAlertsView.vue') },
   { path: 'requested', module: 'requests', label: 'Produits demandés', icon: 'list', component: () => import('./views/RequestsView.vue') },
   { path: 'procurement', module: 'purchases', option: 'supply', label: 'Approvisionnement', icon: 'truck', props: { part: 'supply' }, component: () => import('./views/ProcurementView.vue') },
   { path: 'purchasing', module: 'purchases', label: 'Achat - BL', icon: 'cart', props: { part: 'purchases' }, component: () => import('./views/ProcurementView.vue') },

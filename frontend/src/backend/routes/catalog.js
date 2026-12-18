@@ -2,6 +2,7 @@
 import { route, onMutation } from '../registry.js';
 import { java, call } from '../http.js';
 import { productFromJava, productToJava, dt } from '../mappers.js';
+import { returnFlags } from './productAlerts.js';
 
 /* --------- référentiels du catalogue (catégories, rayons) gardés quelques secondes --------- */
 let refs = null;
@@ -89,7 +90,12 @@ export async function loadCatalog(opts = {}) {
 
 export const categoryFromJava = (c) => ({ CategoryID: c.id, CategoryName: c.name, ParentID: c.parentId || '', Icon: c.icon || '', SortOrder: c.sortOrder, Status: c.active ? 'Active' : 'Inactive' });
 
-route('GET', '/modules/products', async ({ query }) => ({ rows: await loadCatalog({ fresh: query.fresh === '1' }) }));
+// pastille « à retourner » (signalement ouvert : péremption trop proche à la réception, produit dormant commandé)
+route('GET', '/modules/products', async ({ query }) => {
+  const [rows, flags] = await Promise.all([loadCatalog({ fresh: query.fresh === '1' }), returnFlags()]);
+  rows.forEach((p) => { p.ReturnFlag = flags[p.ProductID] || ''; });
+  return { rows };
+});
 
 route('GET', '/products/:id', async ({ params }) => {
   const r = await catalogRefs();

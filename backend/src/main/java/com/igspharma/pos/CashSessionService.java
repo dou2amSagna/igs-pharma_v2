@@ -491,6 +491,49 @@ public class CashSessionService {
         return closingCash - openingFloat - cashIn + cashOut;
     }
 
+    /**
+     * Caisse clôturée : attendu et écart recalculés après une correction (vente corrigée, versement d'un client modifié
+     * ou supprimé). La correction est gardée dans le résumé avec l'attendu avant / après.
+     */
+    @SuppressWarnings("unchecked")
+    public void recomputeClosed(CashSession session, Map<String, Object> correction) {
+        long expected = expectedCash(session);
+        long counted = session.getCountedCash() == null ? 0 : session.getCountedCash();
+        long oldExpected = session.getExpectedCash() == null ? expected : session.getExpectedCash();
+        Map<String, Object> kept = session.getSummary() == null ? Map.of() : session.getSummary();
+        Map<String, Object> summary = summary(session);
+        // éléments de la clôture repris tels quels (comptage, fond, corrections précédentes, valeurs du caissier)
+        for (String k : List.of("countedCash", "floatIncluded", "floatSetAside", "drawerCount", "corrections",
+                "cashierCountedCash", "cashierOpeningFloat")) {
+            if (kept.containsKey(k)) {
+                summary.put(k, kept.get(k));
+            }
+        }
+        summary.put("expectedCash", expected);
+        summary.put("difference", counted - expected);
+        List<Object> list = new ArrayList<>(summary.get("corrections") instanceof List<?> l ? (List<Object>) l : List.of());
+        Map<String, Object> c = new LinkedHashMap<>(correction);
+        c.put("from", oldExpected);
+        c.put("to", expected);
+        c.put("at", Instant.now().toString());
+        list.add(c);
+        summary.put("corrections", list);
+        session.setSummary(summary);
+        session.setExpectedCash(expected);
+        session.setCashDifference(counted - expected);
+        sessions.save(session);
+        Map<String, Object> a = new LinkedHashMap<>();
+        a.put("number", session.getNumber());
+        a.put("what", String.valueOf(correction.get("what")));
+        if (correction.get("sale") != null) {
+            a.put("sale", correction.get("sale"));
+        }
+        a.put("expectedBefore", oldExpected);
+        a.put("expected", expected);
+        a.put("difference", counted - expected);
+        audit.record("CASH_SESSION_RECOMPUTED", "CashSession", session.getId(), a);
+    }
+
     Map<String, Object> summary(CashSession s) {
         List<Sale> all = sales.findBySessionId(s.getId());
         List<Sale> completed = all.stream().filter(x -> x.getStatus() == SaleStatus.COMPLETED).toList();

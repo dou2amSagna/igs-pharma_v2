@@ -863,7 +863,15 @@ public class SaleService {
         long cashOut = split.stream().filter(r -> PaymentMethod.CASH.name().equals(r.method())).mapToLong(CreditNote.Refund::amount).sum();
         long toAccount = split.stream().filter(r -> CUSTOMER_CREDIT.equals(r.method())).mapToLong(CreditNote.Refund::amount).sum();
         if (toAccount > 0 && s.getCustomerId() == null) {
-            throw new ApiException(ErrorCode.CUSTOMER_REQUIRED, "Crédit sur compte : la vente doit avoir un client");
+            // client de passage : retrouvé par son téléphone ou créé, puis rattaché à la vente (l'avoir reste à son nom)
+            if (req.customerName() == null || req.customerName().isBlank()) {
+                throw new ApiException(ErrorCode.CUSTOMER_REQUIRED,
+                        "Avoir gardé : indiquez le nom et le téléphone du client (vente sans client)");
+            }
+            Customer c = accounts.walkInCustomer(req.customerName(), req.customerPhone(), null);
+            s.setCustomerId(c.getId());
+            s.setCustomerName(c.getName());
+            sales.save(s);
         }
         // espèces rendues : sortie du tiroir de la session ouverte (obligatoire) ; autres modes rattachés si une session est ouverte
         Optional<CashSession> open = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN);

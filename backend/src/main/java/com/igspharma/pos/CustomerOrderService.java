@@ -14,11 +14,9 @@ import com.igspharma.pos.domain.CashSessionRepository;
 import com.igspharma.pos.domain.Customer;
 import com.igspharma.pos.domain.CustomerOrder;
 import com.igspharma.pos.domain.CustomerOrderRepository;
-import com.igspharma.pos.domain.CustomerRepository;
 import com.igspharma.pos.domain.PosEnums.AccountMovementType;
 import com.igspharma.pos.domain.PosEnums.AccountType;
 import com.igspharma.pos.domain.PosEnums.CashMovementType;
-import com.igspharma.pos.domain.PosEnums.CustomerKind;
 import com.igspharma.pos.domain.PosEnums.PaymentMethod;
 import com.igspharma.pos.domain.PosEnums.SessionStatus;
 import com.igspharma.pos.domain.SaleLine;
@@ -137,7 +135,6 @@ public class CustomerOrderService {
     private final AuditService audit;
     private final WhatsAppService whatsapp;
     private final OwnerAlertService ownerAlerts;
-    private final CustomerRepository customers;
     private final SaleRepository sales;
     private final SaleLineRepository saleLines;
     private final TenantRepository tenants;
@@ -626,21 +623,11 @@ public class CustomerOrderService {
         if (req.customerId() != null) {
             return accounts.loadCustomer(req.customerId());
         }
-        String name = blank(req.customerName());
-        if (name == null || name.length() < 2) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Indiquez le nom du client.");
-        }
-        String d = digits(req.phone());
-        if (d.length() < 9) {
+        if (digits(req.phone()).length() < 9) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED,
                     "Indiquez le téléphone WhatsApp du client pour pouvoir le prévenir.");
         }
-        return customers.findByPhoneDigits(d.substring(d.length() - 9)).orElseGet(() -> {
-            AccountService.CustomerResponse c = accounts.saveCustomer(null, new AccountService.CustomerRequest(name, null,
-                    req.phone().trim(), req.phone().trim(), null, blank(req.deliveryAddress()), CustomerKind.INDIVIDUAL,
-                    null, true, null), false);
-            return accounts.loadCustomer(c.id());
-        });
+        return accounts.walkInCustomer(req.customerName(), req.phone(), req.deliveryAddress());
     }
 
     private static void log(CustomerOrder o, String how, String text, boolean ok, String by) {

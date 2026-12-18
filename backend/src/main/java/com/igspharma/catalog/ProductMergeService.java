@@ -55,10 +55,12 @@ public class ProductMergeService {
      * par article et par fournisseur (codes grossistes : celui de l'article conservé l'emporte), ou une ligne par dépôt
      * et par lot (stock des dépôts : quantités additionnées sur le lot de même numéro et même date), ou une ligne par
      * promotion (articles d'une promotion : celle de l'article conservé l'emporte), ou une ligne par contrôle de stock
-     * à plusieurs (liste à compter : une seule ligne ; comptages : un compteur qui a compté les deux fiches garde la somme).
+     * à plusieurs (liste à compter : une seule ligne ; comptages : un compteur qui a compté les deux fiches garde la somme),
+     * ou un signalement ouvert par article et par pièce (produits à retourner : celui de l'article conservé l'emporte),
+     * ou une ligne par article et par type d'alerte (journal anti-répétition : celui de l'article conservé est gardé).
      */
     public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes", "depot_stock",
-            "promotion_items", "stock_control_items", "stock_control_counts");
+            "promotion_items", "stock_control_items", "stock_control_counts", "product_flags", "product_alert_log");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -219,6 +221,19 @@ public class ProductMergeService {
             moved.put("stock_control_items", ctlItems);
             moved.put("stock_control_counts", ctlCounts);
         }
+        // produits à retourner : un signalement ouvert par article, type et pièce (celui de l'article conservé, puis le premier)
+        jdbc.update("""
+                delete from product_flags f where f.product_id = any(?::uuid[]) and f.resolved_at is null and exists (
+                    select 1 from product_flags o where o.kind = f.kind and o.ref_id is not distinct from f.ref_id
+                      and o.resolved_at is null and o.id <> f.id
+                      and (o.product_id = ? or (o.product_id = any(?::uuid[]) and (o.created_at, o.id) < (f.created_at, f.id))))
+                """, ids, targetId, ids);
+        int flags = jdbc.update("update product_flags set product_id = ? where product_id = any(?::uuid[])", targetId, ids);
+        if (flags > 0) {
+            moved.put("product_flags", flags);
+        }
+        // journal des alertes envoyées (ruptures, dormants) : celui de l'article conservé suffit
+        jdbc.update("delete from product_alert_log where product_id = any(?::uuid[])", ids);
         em.clear();
 
         // Fiche conservée : complétée avec les informations absentes, prises sur les doublons
