@@ -87,7 +87,7 @@
             <button type="submit" class="go" :disabled="busy" style="--d:.45s"><span>{{ busy ? 'Ouverture du comptoir...' : 'Se connecter' }}</span><span v-if="busy" class="spin"></span><AppIcon v-else name="chevr" :size="18" /></button>
           </form>
           <div class="safe"><AppIcon name="shield" :size="15" />Un espace réservé à votre officine.</div>
-          <p class="foot">Les comptes sont créés par l'équipe IGS, à la demande du titulaire.<br>Mot de passe oublié ? Adressez-vous au titulaire.</p>
+          <p class="foot">Les comptes sont créés par le titulaire de la pharmacie.<br>Mot de passe oublié ? Adressez-vous au titulaire.</p>
         </template>
       </div>
     </main>

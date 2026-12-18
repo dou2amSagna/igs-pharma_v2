@@ -71,15 +71,28 @@ class TeamRightsIT extends IntegrationTest {
     }
 
     @Test
-    void ownerAssignsProfilesAndRightsButAccountsComeFromIgs() throws Exception {
+    void ownerCreatesAccountsAssignsProfilesAndRights() throws Exception {
         String owner = "Bearer " + token("titulaire");
 
-        // pas de création de compte depuis la pharmacie
-        int created = mvc.perform(post("/api/v1/users").header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+        // le titulaire crée un compte (mot de passe provisoire rendu), puis le suspend et le réactive
+        String cashierRole = user(owner, "caissier").get("roles").get(0).get("id").asText();
+        String username = "nouveau" + System.nanoTime() % 100000;
+        MvcResult made = mvc.perform(post("/api/v1/users").header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                        {"username":"nouveau1","firstName":"A","lastName":"B","roleIds":[]}
-                        """)).andReturn().getResponse().getStatus();
-        assertThat(created).isIn(403, 405);
+                        {"username":"%s","firstName":"Awa","lastName":"Diop","roleIds":["%s"]}
+                        """.formatted(username, cashierRole))).andReturn();
+        assertThat(made.getResponse().getStatus()).as(made.getResponse().getContentAsString()).isEqualTo(201);
+        JsonNode createdUser = json(made);
+        assertThat(createdUser.get("temporaryPassword").asText()).isNotBlank();
+        String newId = createdUser.at("/user/id").asText();
+        assertThat(json(mvc.perform(post("/api/v1/users/" + newId + "/suspend").header("Authorization", owner))
+                .andExpect(status().isOk()).andReturn()).get("status").asText()).isEqualTo("SUSPENDED");
+        mvc.perform(post("/api/v1/users/" + newId + "/activate").header("Authorization", owner)).andExpect(status().isOk());
+        // identifiant déjà pris
+        assertThat(mvc.perform(post("/api/v1/users").header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"username":"caissier","firstName":"A","lastName":"B","roleIds":["%s"]}
+                        """.formatted(cashierRole))).andReturn().getResponse().getStatus()).isEqualTo(409);
 
         // catalogue des droits, pour l'écran Équipe et droits
         JsonNode catalog = json(mvc.perform(get("/api/v1/permissions").header("Authorization", owner))
@@ -124,6 +137,12 @@ class TeamRightsIT extends IntegrationTest {
             grant(manager, assistant.get("id").asText(), "stock:reset", true, 403);
             // ni ne modifie ses propres droits
             grant(manager, cashierId, "finance:read", true, 403);
+            // ni ne crée un compte titulaire
+            int createOwner = mvc.perform(post("/api/v1/users").header("Authorization", manager).contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"username":"faux-titulaire","firstName":"A","lastName":"B","roleIds":["%s"]}
+                            """.formatted(ownerRoleId))).andReturn().getResponse().getStatus();
+            assertThat(createOwner).isEqualTo(403);
             // ni n'attribue le profil titulaire, ni ne suspend le titulaire
             int roles = mvc.perform(put("/api/v1/users/" + assistant.get("id").asText() + "/roles").header("Authorization", manager)
                     .contentType(MediaType.APPLICATION_JSON).content("{\"roleIds\":[\"" + ownerRoleId + "\"]}"))

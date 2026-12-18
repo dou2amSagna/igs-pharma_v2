@@ -68,6 +68,9 @@ public class Product extends TenantAuditedEntity {
     private int reorderMax;
     @Column(nullable = false)
     private boolean trackStock = true;
+    /** Produit suivi : le titulaire est prévenu à chaque vente (par défaut au-delà de 5 000 F la boîte). */
+    @Column(nullable = false)
+    private boolean watched;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private ProductStatus status = ProductStatus.ACTIVE;

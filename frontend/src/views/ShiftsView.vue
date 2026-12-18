@@ -49,6 +49,7 @@
       <button v-if="owner && row.Status === 'Closed' && row.Verified !== 'YES'" class="rowBtn" title="Marquer vérifiée" @click="verify(row)"><AppIcon name="check" :size="14" /></button>
       <button v-if="owner && row.Status === 'Closed'" class="rowBtn" title="Corriger le comptage" @click="correctCount(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="owner" class="rowBtn" title="Corriger le fond d'ouverture" @click="correctOpening(row)"><AppIcon name="wallet" :size="14" /></button>
+      <button v-if="canCorrectSales && row.JavaStatus === 'OPEN' && row.CashierID !== (session.user && session.user.id)" class="rowBtn del" title="Fermer la caisse (restée ouverte par erreur ou oubliée)" :aria-label="'Fermer la caisse ' + row.ShiftID" @click="forceClose(row)"><AppIcon name="lock" :size="14" /></button>
       <button v-if="canCorrectSales" class="rowBtn" title="Ventes de la session : corriger une vente (ligne ajoutée, retirée, quantité)" :aria-label="'Ventes de la session ' + row.ShiftID" @click="salesOf = row"><AppIcon name="list" :size="14" /></button>
     </template>
   </DataTable>
@@ -139,6 +140,25 @@ async function correctCount(row) {
   if (!f) return;
   const r = await ui.run('Correction...', () => api.post('/shifts/' + encodeURIComponent(row.ShiftID) + '/correct-count', { actualCash: num(f.actualCash), reason: f.reason }));
   if (r) { ui.toast('Comptage corrigé : écart ' + m(r.difference) + '. Le comptage du caissier est gardé.'); load(); }
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// caisse d'un employé restée ouverte (ouverte par erreur, oubliée) : le titulaire la ferme, avec ou sans comptage du tiroir
+async function forceClose(row) {
+  const exp = row.ExpectedCash !== '' && row.ExpectedCash !== null && row.ExpectedCash !== undefined ? ' Espèces attendues : <b>' + m(row.ExpectedCash) + '</b>.' : '';
+  const f = await ui.form({ title: 'Fermer la caisse ' + row.ShiftID, icon: 'lock', okLabel: 'Fermer la caisse',
+    message: 'Caisse de <b>' + esc(row.Username || '—') + '</b> ouverte le ' + fmtDate(row.OpeningTime) + '.' + exp
+      + ' Elle ne comptera plus parmi les caisses ouvertes (contrôle de stock, ventes en cours) ; le caissier est prévenu.',
+    fields: [{ key: 'reason', label: 'Motif *', required: true, value: 'Caisse ouverte par erreur', options: ['Caisse ouverte par erreur', 'Oubli de fermeture', 'Employé absent'] },
+      { key: 'counted', label: 'Espèces comptées dans le tiroir (fond compris)', type: 'number', value: '',
+        hint: 'Laissez vide si personne n\'a compté le tiroir : la caisse est fermée sans écart (« tiroir non compté » au résumé).' }] });
+  if (!f) return;
+  const counted = String(f.counted ?? '').trim() === '' ? null : Math.round(num(f.counted));
+  if (counted !== null && counted < 0) { ui.toast('Montant compté invalide.', true); return; }
+  const r = await ui.run('Fermeture...', () => api.post('/shifts/' + encodeURIComponent(row.ShiftID) + '/force-close', { reason: f.reason, countedCash: counted }));
+  if (!r) return;
+  ui.toast('Caisse ' + row.ShiftID + ' fermée' + (counted === null ? ' (tiroir non compté).' : ' : écart ' + m(r.difference) + '.'));
+  pos.invalidate();
+  load();
 }
 async function correctOpening(row) {
   const f = await ui.form({ title: 'Corriger le fond d\'ouverture · ' + row.ShiftID, icon: 'wallet', okLabel: 'Corriger',

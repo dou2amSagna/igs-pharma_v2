@@ -15,7 +15,7 @@
   <AppModal v-if="d && d.kind === 'form'" :title="d.title" :icon="d.icon" sticky :z-index="90" @close="ui.closeDialog(null)">
     <form @submit.prevent="submitForm">
       <p v-if="d.message" class="dlgText" style="margin-bottom:12px" v-html="d.message"></p>
-      <div v-for="(f, i) in d.fields" :key="f.key" class="field">
+      <div v-for="(f, i) in d.fields" v-show="shown(f)" :key="f.key" class="field">
         <label v-if="f.label">{{ f.label }}</label>
         <select v-if="f.type === 'select'" v-model="f.value">
           <option v-for="o in f.options" :key="o && typeof o === 'object' ? o.value : o" :value="o && typeof o === 'object' ? o.value : o">{{ o && typeof o === 'object' ? o.label : o }}</option>
@@ -52,11 +52,14 @@ const firstInput = ref(null);
 
 watch(d, async (v) => { if (v && v.kind === 'form') { await nextTick(); firstInput.value && firstInput.value.focus(); } });
 
+// champ affiché selon les autres (when: (valeurs) => booléen) : caché, il n'est ni obligatoire ni renvoyé
+const values = () => Object.fromEntries(d.value.fields.map((f) => [f.key, f.value]));
+const shown = (f) => !f.when || !!f.when(values());
 function submitForm() {
-  const missing = d.value.fields.find((f) => f.required && String(f.value).trim() === '');
+  const missing = d.value.fields.find((f) => f.required && shown(f) && String(f.value).trim() === '');
   if (missing) { ui.toast(`« ${missing.label} » est obligatoire.`, true); return; }
   const out = {};
-  d.value.fields.forEach((f) => { out[f.key] = typeof f.value === 'string' ? f.value.trim() : f.value; });
+  d.value.fields.filter(shown).forEach((f) => { out[f.key] = typeof f.value === 'string' ? f.value.trim() : f.value; });
   ui.closeDialog(out);
 }
 </script>

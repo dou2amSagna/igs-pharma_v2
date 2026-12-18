@@ -58,7 +58,8 @@ export const settingsCache = {
     if (th) {
       Object.assign(s, {
         NearExpiryDays: String(th.expiryWarningDays), ExpiryRiskDays: String(th.expiryRiskDays),
-        OrderCoverDays: String(th.orderCoverDays), OrderHistoryDays: String(th.orderHistoryDays)
+        OrderCoverDays: String(th.orderCoverDays), OrderHistoryDays: String(th.orderHistoryDays),
+        DormantMonths: String(th.dormantMonths ?? 6), ReturnExpiryMonths: String(th.returnExpiryMonths ?? 6)
       });
     }
     if (du) s.DutyAlertDays = String(du.alertDays);
@@ -69,7 +70,7 @@ export const settingsCache = {
     }
     // réglages propres au poste (impression, affichage…) enregistrés par Paramètres : le serveur garde la main sur les siens
     const SERVER = ['BusinessName', 'LegalName', 'Address', 'City', 'Phone', 'Email', 'Website', 'Ninea', 'Rc', 'TaxID', 'RCCM', 'TenantCode', 'CurrencyCode',
-      'DutyAlertDays', 'NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'CardPaymentEnabled', 'CardPayments', 'PaymentMethods', 'Modules', 'ReceiptFooterText'];
+      'DutyAlertDays', 'NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'DormantMonths', 'ReturnExpiryMonths', 'CardPaymentEnabled', 'CardPayments', 'PaymentMethods', 'Modules', 'ReceiptFooterText'];
     try {
       const local = JSON.parse(localStorage.getItem('igs-local-settings') || '{}');
       Object.entries(local).forEach(([k, v]) => { if (!SERVER.includes(k) && v !== undefined && v !== null) s[k] = v; });

@@ -138,16 +138,31 @@ public class FinancialAuditService {
                         + (rs.getString("discount_approved_by") == null ? " · sans autorisation" : " · autorisée par " + rs.getString("discount_approved_by")),
                         rs.getLong("discount_total"), "bills"), r.from(), r.to(), DISCOUNT_ALERT_PCT),
                 (it, a) -> it.stream().anyMatch(x -> x.label().endsWith("sans autorisation")) ? "bad" : "info");
-        b.add("Ventes", "souspa", "Ventes en dessous du prix d'achat", "Prix de vente inférieur au coût d'achat : vente à perte.",
+        // vente au détail (plaquette, comprimé...) : comparée au prix de cession d'une unité (boîte / unités par boîte),
+        // jamais à celui de la boîte (coût d'une boîte resté sur des lignes reprises ou vendues avant le réglage du détail)
+        b.add("Ventes", "souspa", "Ventes en dessous du prix d'achat", "Prix de vente inférieur au coût d'achat : vente à perte "
+                        + "(au détail, comparé au coût d'une unité).",
                 jdbc.query("""
-                        select s.number, s.cashier_name, l.label, l.unit_price, l.unit_cost, l.quantity from sale_lines l join sales s on s.id = l.sale_id
-                        where s.kind = 'SALE' and s.status = 'COMPLETED' and s.completed_at >= ? and s.completed_at < ?
-                          and l.unit_cost > 0 and l.quantity > coalesce(l.returned_qty, 0)
-                          and (l.line_total * 1.0 / nullif(l.quantity, 0)) < l.unit_cost
-                        order by s.completed_at limit 500
-                        """, (rs, i) -> new Item(rs.getString("number"), rs.getString("label") + " vendu " + money(rs.getLong("unit_price"))
-                        + " (coût " + money(rs.getLong("unit_cost")) + ") par " + nz(rs.getString("cashier_name")),
-                        (rs.getLong("unit_cost") - rs.getLong("unit_price")) * rs.getLong("quantity"), "bills"), r.from(), r.to()),
+                        select number, cashier_name, label, mode, quantity, sold, cost from (
+                            select s.number, s.cashier_name, s.completed_at, l.label, l.mode, l.quantity,
+                                   l.line_total * 1.0 / nullif(l.quantity, 0) as sold,
+                                   case when l.mode = 'UNIT' and p.id is not null and p.purchase_price_box > 0
+                                        then least(l.unit_cost, round(p.purchase_price_box * 1.0 / greatest(p.units_per_box, 1)))
+                                        else l.unit_cost end as cost
+                            from sale_lines l join sales s on s.id = l.sale_id
+                            left join products p on p.id = l.product_id
+                            where s.kind = 'SALE' and s.status = 'COMPLETED' and s.completed_at >= ? and s.completed_at < ?
+                              and l.unit_cost > 0 and l.quantity > coalesce(l.returned_qty, 0)) x
+                        where cost > 0 and sold < cost
+                        order by completed_at limit 500
+                        """, (rs, i) -> {
+                    boolean unit = "UNIT".equals(rs.getString("mode"));
+                    long sold = Math.round(rs.getDouble("sold"));
+                    long cost = rs.getLong("cost");
+                    return new Item(rs.getString("number"), rs.getString("label") + " vendu " + money(sold) + (unit ? " l'unité" : "")
+                            + " (coût " + money(cost) + (unit ? " l'unité" : "") + ") par " + nz(rs.getString("cashier_name")),
+                            Math.round((cost - rs.getDouble("sold")) * rs.getLong("quantity")), "bills");
+                }, r.from(), r.to()),
                 (it, a) -> "bad");
         b.add("Ventes", "rembours", "Remboursements et avoirs", "Argent rendu ou avoir après une vente.",
                 jdbc.query("""

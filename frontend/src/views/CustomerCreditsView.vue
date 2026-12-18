@@ -47,26 +47,35 @@
     <div class="rowFlex" style="gap:6px;flex-wrap:wrap;margin:10px 0">
       <button v-if="det.debt > 0" class="btn primary sm" @click="repay(det)"><AppIcon name="wallet" :size="13" />Enregistrer un remboursement</button>
       <button v-if="session.canWrite('credits')" class="btn secondary sm" @click="grant(det)"><AppIcon name="shield" :size="13" />Modifier le crédit accordé</button>
+      <button v-if="canCorrect" class="btn secondary sm" @click="adjust(det)"><AppIcon name="edit" :size="13" />Ajuster le solde</button>
       <button class="btn ghost sm" @click="printCreditStatement(det, session.settings)"><AppIcon name="print" :size="13" />Imprimer le relevé</button>
       <a v-if="det.debt > 0 && (det.customer.WhatsApp || det.customer.Mobile)" class="btn ghost sm" target="_blank" rel="noopener" :href="reminder({ CustomerName: det.customer.CustomerName, WhatsApp: det.customer.WhatsApp || det.customer.Mobile, Debt: det.debt })"><AppIcon name="whatsapp" :size="13" />Rappel WhatsApp</a>
     </div>
     <template v-if="det.open.length">
       <h4 style="margin:6px 0">Ventes à crédit restant à payer</h4>
       <div class="tScroll"><table class="dt">
-        <thead><tr><th>Date</th><th>Vente</th><th class="num">Montant</th><th class="num">Reste à payer</th></tr></thead>
-        <tbody><tr v-for="(o, i) in det.open" :key="i"><td>{{ fmtDate(o.DateTime) }}</td><td>{{ o.SaleNo || o.Notes }}</td><td class="num">{{ m(o.Amount) }}</td><td class="num"><b>{{ m(o.Remaining) }}</b></td></tr></tbody>
+        <thead><tr><th>Date</th><th>Vente</th><th class="num">Montant</th><th class="num">Reste à payer</th><th v-if="canCorrect"></th></tr></thead>
+        <tbody><tr v-for="(o, i) in det.open" :key="i"><td>{{ fmtDate(o.DateTime) }}</td><td>{{ o.SaleNo || o.Notes }}</td><td class="num">{{ m(o.Amount) }}</td><td class="num"><b>{{ m(o.Remaining) }}</b></td>
+          <td v-if="canCorrect"><button v-if="o.SaleID" class="btn secondary sm" :aria-label="'Corriger la vente ' + o.SaleNo" @click="correctSale(o.SaleID)"><AppIcon name="edit" :size="13" />Corriger la vente</button></td></tr></tbody>
       </table></div>
       <p class="fHint">Les remboursements soldent d'abord les ventes à crédit les plus anciennes.</p>
     </template>
     <h4 style="margin:10px 0 6px">Historique</h4>
     <div class="tScroll"><table class="dt">
-      <thead><tr><th>Date</th><th>Opération</th><th class="num">Montant</th><th>Mode</th><th>Détail</th><th>Par</th><th class="num">Solde</th></tr></thead>
+      <thead><tr><th>Date</th><th>Opération</th><th class="num">Montant</th><th>Mode</th><th>Détail</th><th>Par</th><th class="num">Solde</th><th></th></tr></thead>
       <tbody><tr v-for="e in det.entries" :key="e.EntryID"><td>{{ fmtDate(e.DateTime) }}</td><td>{{ e.KindLabel }}</td>
         <td class="num"><b :style="{ color: ['PAYMENT', 'CREDIT'].includes(e.Kind) ? 'var(--price)' : '' }">{{ ['PAYMENT', 'CREDIT'].includes(e.Kind) ? '−' : '' }}{{ m(e.Amount) }}</b></td>
-        <td>{{ e.PaymentMode }}</td><td>{{ e.Notes }}</td><td>{{ e.Username }}</td><td class="num">{{ m(e.Balance) }}</td></tr>
-        <tr v-if="!det.entries.length"><td colspan="7"><div class="empty">Aucun mouvement.</div></td></tr></tbody>
+        <td>{{ e.PaymentMode }}</td><td>{{ e.Notes }}</td><td>{{ e.Username }}</td><td class="num">{{ m(e.Balance) }}</td>
+        <td style="white-space:nowrap"><template v-if="e.Kind === 'PAYMENT' && e.MovementID && canCorrect">
+          <button class="rowBtn" title="Modifier le versement" :aria-label="'Modifier le versement du ' + fmtDate(e.DateTime)" @click="editPayment(e)"><AppIcon name="edit" :size="13" /></button>
+          <button class="rowBtn del" title="Supprimer le versement" :aria-label="'Supprimer le versement du ' + fmtDate(e.DateTime)" @click="deletePayment(e)"><AppIcon name="trash" :size="13" /></button></template>
+          <button v-else-if="e.Kind === 'CHARGE' && e.SaleID && canCorrect" class="rowBtn" title="Corriger la vente" @click="correctSale(e.SaleID)"><AppIcon name="edit" :size="13" /></button></td></tr>
+        <tr v-if="!det.entries.length"><td colspan="8"><div class="empty">Aucun mouvement.</div></td></tr></tbody>
     </table></div>
+    <p v-if="canCorrect" class="fHint">Un versement saisi par erreur se modifie ou se supprime ici (motif demandé) ; en espèces, l'attendu de la caisse où il est entré suit (caisse clôturée : écart recalculé). Une vente à crédit se corrige ligne par ligne avec « Corriger la vente ». Le titulaire est prévenu.</p>
   </AppModal>
+
+  <SaleFixModal v-if="fixSale" :sale="fixSale" :z-index="70" @close="fixSale = null" @done="saleFixed" />
 </template>
 
 <script setup>
@@ -75,6 +84,7 @@ import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import DataTable from '../components/DataTable.vue';
+import SaleFixModal from '../components/shifts/SaleFixModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -122,8 +132,13 @@ const idOf = (x) => x.CustomerID || (x.customer && x.customer.CustomerID);
 const nameOf = (x) => x.CustomerName || (x.customer && x.customer.CustomerName);
 const debtOf = (x) => num(x.Debt ?? x.debt);
 
+const payModes = () => [...new Set([CASH_MODE, ...session.listOpts('Payment Mode', [CASH_MODE, 'Wave', 'Orange Money']).filter((v) => !['Autre', 'Crédit client', 'Tiers payant', 'Avoir'].includes(v)), 'Carte bancaire', 'Chèque', 'Virement'])];
+// corriger une vente (droit de valider les caisses, comme depuis les sessions de caisse)
+const canCorrect = computed(() => session.isAdmin || ((session.permissions || {}).javaPermissions || []).includes('cash:validate'));
+const fixSale = ref(null);
+
 async function repay(x) {
-  const modes = [...new Set([CASH_MODE, ...session.listOpts('Payment Mode', [CASH_MODE, 'Wave', 'Orange Money']).filter((v) => !['Autre', 'Crédit client', 'Tiers payant', 'Avoir'].includes(v)), 'Carte bancaire', 'Chèque', 'Virement'])];
+  const modes = payModes();
   const before = debtOf(x);
   const f = await ui.form({ title: 'Remboursement - ' + nameOf(x), icon: 'wallet', okLabel: 'Enregistrer',
     message: 'Reste dû : <b>' + m(before) + '</b>. Le client peut rembourser une partie seulement. En espèces, le montant entre dans votre caisse ouverte.',
@@ -173,6 +188,70 @@ async function grant(x) {
   pos.invalidate();
   await load();
   if (det.value && idOf(det.value) === id) open({ CustomerID: id });
+}
+
+async function adjust(x) {
+  const f = await ui.form({ title: 'Ajuster le solde - ' + nameOf(x), icon: 'edit', okLabel: 'Enregistrer',
+    message: 'Reste dû : <b>' + m(debtOf(x)) + '</b>. Pour une dette oubliée ou mal reprise, une erreur de saisie ou un geste commercial. Le titulaire est prévenu.',
+    fields: [{ key: 'way', label: 'Sens', type: 'select', options: ['Augmenter la dette', 'Diminuer la dette'], value: 'Augmenter la dette' },
+      { key: 'amount', label: 'Montant *', type: 'number', value: '', required: true },
+      { key: 'reason', label: 'Motif *', value: '', required: true, options: ['Reprise de l\'ancien cahier', 'Erreur de saisie', 'Geste commercial'] }] });
+  if (!f) return;
+  const amount = Math.round(num(f.amount));
+  if (!(amount > 0)) { ui.toast('Montant invalide.', true); return; }
+  const r = await ui.run('Enregistrement...', () => api.post('/customers/' + encodeURIComponent(idOf(x)) + '/credit-adjust',
+    { amount: f.way === 'Diminuer la dette' ? -amount : amount, reason: f.reason }));
+  if (!r) return;
+  det.value = r;
+  ui.toast('Solde ajusté : reste dû ' + m(r.debt) + '.');
+  load();
+  pos.invalidate();
+}
+async function editPayment(e) {
+  const modes = payModes();
+  if (e.PaymentMode && !modes.includes(e.PaymentMode)) modes.unshift(e.PaymentMode);
+  const f = await ui.form({ title: 'Modifier le versement du ' + fmtDate(e.DateTime), icon: 'edit', okLabel: 'Enregistrer',
+    message: 'Versement de <b>' + m(e.Amount) + '</b> (' + esc(e.PaymentMode) + '), saisi par ' + esc(e.Username || '—') + '. En espèces, l\'attendu de la caisse où il est entré suit ; caisse clôturée : son écart est recalculé.',
+    fields: [{ key: 'amount', label: 'Montant versé *', type: 'number', value: e.Amount, required: true },
+      { key: 'mode', label: 'Mode', type: 'select', options: modes, value: e.PaymentMode || CASH_MODE },
+      { key: 'reference', label: 'Référence (Wave, OM, chèque...)', value: e.Reference },
+      { key: 'notes', label: 'Note', value: e.Comment },
+      { key: 'reason', label: 'Motif de la modification *', value: '', required: true, options: ['Montant mal saisi', 'Mauvais mode de paiement'] }] });
+  if (!f) return;
+  const amount = Math.round(num(f.amount));
+  if (!(amount > 0)) { ui.toast('Montant invalide (pour annuler le versement, supprimez-le).', true); return; }
+  const r = await ui.run('Enregistrement...', () => api.put('/customers/' + encodeURIComponent(idOf(det.value)) + '/credit-payments/' + encodeURIComponent(e.MovementID),
+    { amount, mode: f.mode, reference: f.reference, notes: f.notes, reason: f.reason }));
+  if (!r) return;
+  det.value = r;
+  ui.toast('Versement modifié : reste dû ' + m(r.debt) + '.');
+  load();
+  pos.invalidate();
+}
+async function deletePayment(e) {
+  const f = await ui.form({ title: 'Supprimer le versement du ' + fmtDate(e.DateTime), icon: 'trash', okLabel: 'Supprimer',
+    message: 'Le versement de <b>' + m(e.Amount) + '</b> (' + esc(e.PaymentMode) + ') est retiré : la dette du client remonte d\'autant. En espèces, la caisse où il est entré est recalculée. La suppression reste tracée au journal.',
+    fields: [{ key: 'reason', label: 'Motif *', value: '', required: true, options: ['Versement saisi deux fois', 'Versement saisi sur le mauvais client', 'Chèque impayé'] }] });
+  if (!f) return;
+  const r = await ui.run('Suppression...', () => api.post('/customers/' + encodeURIComponent(idOf(det.value)) + '/credit-payments/' + encodeURIComponent(e.MovementID) + '/delete', { reason: f.reason }));
+  if (!r) return;
+  det.value = r;
+  ui.toast('Versement supprimé : reste dû ' + m(r.debt) + '.');
+  load();
+  pos.invalidate();
+}
+async function correctSale(saleId) {
+  const r = await ui.run('Chargement de la vente...', () => api.get('/sales/' + encodeURIComponent(saleId) + '/fix'));
+  if (!r) return;
+  if (r.sale.status !== 'COMPLETED') { ui.toast('Cette vente n\'est plus encaissée (annulée) : elle ne se corrige pas.', true); return; }
+  fixSale.value = r.sale;
+}
+async function saleFixed() {
+  const id = idOf(det.value);
+  fixSale.value = null;
+  pos.invalidate();
+  load();
+  await open({ CustomerID: id });
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

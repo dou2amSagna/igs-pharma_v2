@@ -155,11 +155,27 @@ public class CatalogService {
         return toResponse(p);
     }
 
+    /** Prix de vente de la boîte au-delà duquel un nouveau produit est suivi (titulaire prévenu à chaque vente). */
+    public static final long WATCHED_MIN_PRICE = 5000;
+
+    /** Produit suivi ou non (fiche produit, Gestion des stocks › Produits suivis). */
+    @Transactional
+    public ProductResponse setWatched(UUID id, boolean watched) {
+        Product p = load(id);
+        if (p.isWatched() != watched) {
+            p.setWatched(watched);
+            products.save(p);
+            audit.record(watched ? "PRODUCT_WATCHED" : "PRODUCT_UNWATCHED", "Product", p.getId(), Map.of("name", p.getName()));
+        }
+        return toResponse(p);
+    }
+
     @Transactional
     public ProductResponse create(ProductRequest req) {
         Product p = new Product();
         apply(p, req, true);
         requireCustomFields(p);
+        p.setWatched(p.getSalePriceBox() > WATCHED_MIN_PRICE);
         products.save(p);
         replaceBarcodes(p, req.barcodes());
         recordPrice(p);
@@ -497,7 +513,7 @@ public class CatalogService {
                     codes.stream().map(c -> new BarcodeDto(c.getCodeType(), c.getCode())).toList(),
                     p.getGlobalProductId(), comp.score(), comp.missing(), p.getImageMediaId(),
                     summarize(p, batchesBy.getOrDefault(p.getId(), List.of())), p.getUpdatedAt(), p.getMergedIntoId(), p.getProductFamily(),
-                    p.isUnitSetupRequired(), p.getUnitSetupNote()));
+                    p.isUnitSetupRequired(), p.getUnitSetupNote(), p.isWatched()));
         }
         return out;
     }

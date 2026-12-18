@@ -91,6 +91,7 @@ public class DeliveryService {
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
     private final com.igspharma.catalog.ProductSupplierCodeService supplierCodes;
     private final com.igspharma.stock.domain.BatchRepository batches;
+    private final com.igspharma.stock.ProductAlertService productAlerts;
 
     // ============================================================ création
 
@@ -315,6 +316,8 @@ public class DeliveryService {
                         + String.join(", ", expired), GlobalExceptionHandler.details("lines", expired));
             }
         }
+        // produits dormants avant l'entrée en stock : signalés « à retourner » une fois le BL validé
+        Set<UUID> wasDormant = productAlerts.dormantAmong(toReceive.stream().map(DeliveryLine::getProductId).toList());
         List<Map<String, Object>> priceChanges = new ArrayList<>();
         for (DeliveryLine l : toReceive) {
             receive(d, s, l, prods.get(l.getProductId()), priceChanges);
@@ -344,6 +347,12 @@ public class DeliveryService {
         audit.record("DELIVERY_VALIDATED", "Delivery", d.getId(), Map.of("number", d.getNumber(), "supplier", s.getName(),
                 "lines", toReceive.size(), "pendingLines", pending.size(), "notDelivered", all.size() - ls.size(),
                 "totalTtc", d.getTotalTtc(), "priceChanges", priceChanges));
+        // à retourner : péremption trop proche, produit dormant reçu (titulaire et équipe prévenus, pastille sur le produit)
+        productAlerts.onDeliveryValidated(d.getId(), d.getNumber(), s.getName(), toReceive.stream()
+                .filter(l -> prods.get(l.getProductId()).isTrackStock())
+                .map(l -> new com.igspharma.stock.ProductAlertService.ReceivedLine(l.getProductId(), l.getLotNumber(),
+                        l.getExpiryDate(), l.getQuantity() + l.getFreeQuantity()))
+                .toList(), wasDormant);
         return get(id);
     }
 

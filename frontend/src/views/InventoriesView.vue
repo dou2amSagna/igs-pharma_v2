@@ -50,8 +50,10 @@
       <div class="sumChip">Comptés<b>{{ cur.summary.counted }} / {{ cur.summary.lots }}</b></div>
       <div v-if="cur.inventory.Mode === 'check'" class="sumChip">Lots attendus trouvés<b>{{ cur.summary.found }} / {{ cur.summary.expectedFound }}</b></div>
       <template v-if="cur.owner && cur.inventory.Mode === 'count'">
-        <div class="sumChip">Écarts au-delà du seuil<b :style="{ color: cur.summary.overThreshold ? 'var(--danger)' : '' }">{{ cur.summary.overThreshold }}</b></div>
-        <div class="sumChip">Ventes à classer<b :style="{ color: cur.summary.pendingDecisions ? 'var(--warnc)' : '' }">{{ cur.summary.pendingDecisions }}</b></div>
+        <template v-if="st !== 'Validated'">
+          <div class="sumChip">Écarts au-delà du seuil<b :style="{ color: cur.summary.overThreshold ? 'var(--danger)' : '' }">{{ cur.summary.overThreshold }}</b></div>
+          <div class="sumChip">Ventes à classer<b :style="{ color: cur.summary.pendingDecisions ? 'var(--warnc)' : '' }">{{ cur.summary.pendingDecisions }}</b></div>
+        </template>
         <div class="sumChip">Écart de valeur<b :style="{ color: cur.summary.gapValue < 0 ? 'var(--danger)' : 'var(--price)' }">{{ m(cur.summary.gapValue) }}</b></div>
       </template>
       <div v-if="cur.inventory.qrActive" class="sumChip">QR code<b style="color:var(--price)">actif</b></div>
@@ -96,31 +98,45 @@
       </div>
     </div>
 
+    <!-- inventaire validé : résultat (attendu au moment de la validation, compté, écart) -->
+    <div v-if="hasResults" class="seg mb14">
+      <button type="button" :class="{ on: view === 'results' }" @click="view = 'results'">Résultat ({{ cur.resultRows.length }})</button>
+      <button type="button" :class="{ on: view === 'counts' }" @click="view = 'counts'">Comptages ({{ cur.items.length }})</button>
+    </div>
+    <DataTable v-if="hasResults && view === 'results'" :rows="cur.resultRows" :columns="resultCols" row-key="key" :per="50" empty-icon="layers" empty-text="Aucun article corrigé."
+      :export-name="'Resultat_' + cur.inventory.InvID" :export-title="'Résultat de l\'inventaire ' + cur.inventory.InvID">
+      <template #cell-ProductName="{ row }"><b>{{ row.ProductName }}</b><small class="sub" style="display:block">{{ lotLine(row) }}</small></template>
+      <template #cell-gap="{ row }"><b :style="{ color: row.gap < 0 ? 'var(--danger)' : row.gap > 0 ? 'var(--price)' : '' }">{{ row.gap > 0 ? '+' : '' }}{{ qn(row, row.gap, true) || '0' }}</b></template>
+    </DataTable>
+
     <!-- lots -->
+    <template v-if="!hasResults || view === 'counts'">
     <div class="rowFlex" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
       <input v-model="q" type="text" placeholder="Médicament, lot, rayon..." style="max-width:260px">
       <button v-for="(l, k) in FILTERS" :key="k" class="btn sm" :class="filter === k ? 'primary' : 'ghost'" @click="filter = k">{{ l }}</button>
+      <span style="flex:1"></span>
+      <span class="fHint" style="margin:0">{{ shown.length }} lot(s)</span>
     </div>
-    <div class="tScroll"><table class="dt">
-      <thead><tr><th></th><th>Médicament</th><th>Lot</th><th>Péremption</th><th>Rayon</th>
-        <template v-if="cur.owner && cur.inventory.Mode === 'count'"><th class="num">Début</th><th class="num">Avant</th><th class="num">Pendant</th><th class="num">Après</th><th class="num">Attendu</th></template>
-        <th class="num">{{ cur.inventory.Mode === 'check' ? 'Constat' : 'Compté' }}</th><th v-if="cur.owner && cur.inventory.Mode === 'count'" class="num">Écart</th><th>Par</th><th></th></tr></thead>
+    <div class="tScroll"><table class="dt compact invTbl">
+      <thead><tr><th style="width:28px"></th><th>Médicament</th>
+        <template v-if="gapCols"><th class="num">Attendu</th></template>
+        <th class="num">{{ cur.inventory.Mode === 'check' ? 'Constat' : 'Compté' }}</th><th v-if="gapCols" class="num">Écart</th><th>Par</th><th v-if="canCount"></th></tr></thead>
       <tbody>
-        <template v-for="it in shown" :key="it.ItemID">
-          <tr :class="{ gapRow: cur.owner && it.gap !== null && Math.abs(it.gap) > cur.summary.threshold }">
-            <td><button class="rowBtn" @click="toggle(it.ItemID)">{{ openRows[it.ItemID] ? '▾' : '▸' }}</button></td>
-            <td><b>{{ it.ProductName }}</b><span v-if="it.Declared === 'YES'" class="pill warn" style="margin-left:4px">Déclaré</span><span v-if="it.otherZone" class="pill" style="margin-left:4px">Trouvé en {{ it.otherZone }}</span><span v-if="dupItems.has(it.ItemID)" class="pill bad" style="margin-left:4px" title="Compté plusieurs fois : à vérifier avant la validation">Doublon ?</span></td>
-            <td>{{ it.LotNo || '-' }}</td><td>{{ it.ExpiryDate ? fmtDate(it.ExpiryDate) : '-' }}</td><td>{{ it.Zone || '-' }}</td>
-            <template v-if="cur.owner && cur.inventory.Mode === 'count'"><td class="num">{{ qn(it, it.StartQty) }}</td><td class="num">{{ qn(it, it.before) }}</td><td class="num">{{ it.pendingSales.length ? '⚠ ' : '' }}{{ qn(it, it.during, true) }}</td><td class="num">{{ qn(it, it.after) }}</td><td class="num">{{ qn(it, it.expected) }}</td></template>
-            <td class="num"><b v-if="cur.inventory.Mode === 'check'">{{ it.constat || '-' }}</b><b v-else>{{ it.counted === null ? '-' : qn(it, it.counted) }}</b></td>
-            <td v-if="cur.owner && cur.inventory.Mode === 'count'" class="num"><b v-if="it.gap !== null" :style="{ color: it.gap < 0 ? 'var(--danger)' : it.gap > 0 ? 'var(--price)' : '' }">{{ it.gap > 0 ? '+' : '' }}{{ qn(it, it.gap, true) }}</b></td>
+        <template v-for="it in pageRows" :key="it.ItemID">
+          <tr :class="{ gapRow: gapCols && it.gap !== null && Math.abs(it.gap) > cur.summary.threshold }">
+            <td><button class="rowBtn" :title="openRows[it.ItemID] ? 'Masquer les comptages' : 'Voir les comptages'" @click="toggle(it.ItemID)">{{ openRows[it.ItemID] ? '▾' : '▸' }}</button></td>
+            <td class="dtMain"><b>{{ it.ProductName }}</b><span v-if="it.Declared === 'YES'" class="pill warn" style="margin-left:4px">Déclaré</span><span v-if="it.otherZone" class="pill" style="margin-left:4px">Trouvé en {{ it.otherZone }}</span><span v-if="dupItems.has(it.ItemID)" class="pill bad" style="margin-left:4px" title="Compté plusieurs fois : à vérifier avant la validation">Doublon ?</span>
+              <small class="sub" style="display:block">{{ lotLine(it) }}</small></td>
+            <template v-if="gapCols"><td class="num" :title="'Stock du lot au début : ' + (qn(it, it.StartQty) || '0')">{{ it.pendingSales.length ? '⚠ ' : '' }}{{ qn(it, it.expected) || '0' }}</td></template>
+            <td class="num"><b v-if="cur.inventory.Mode === 'check'">{{ it.constat || '-' }}</b><b v-else>{{ it.counted === null ? '-' : qn(it, it.counted) || '0' }}</b></td>
+            <td v-if="gapCols" class="num"><b v-if="it.gap !== null" :style="{ color: it.gap < 0 ? 'var(--danger)' : it.gap > 0 ? 'var(--price)' : '' }">{{ it.gap > 0 ? '+' : '' }}{{ qn(it, it.gap, true) || '0' }}</b></td>
             <td style="font-size:12px">{{ (it.countedBy || []).join(', ') }}</td>
-            <td style="white-space:nowrap"><button v-if="canCount" class="btn ghost sm" @click="count(it)">{{ it.counted === null ? 'Compter' : '+ Ajouter' }}</button></td>
+            <td v-if="canCount" style="white-space:nowrap;text-align:right"><button class="btn ghost sm" @click="count(it)">{{ it.counted === null ? 'Compter' : '+ Ajouter' }}</button></td>
           </tr>
-          <tr v-if="openRows[it.ItemID]" class="detail"><td></td><td :colspan="cur.owner ? 13 : 7">
+          <tr v-if="openRows[it.ItemID]" class="detail"><td></td><td :colspan="nCols - 1">
             <div v-if="!it.entries.length" class="fHint">Pas encore compté.</div>
             <div v-for="e in it.entries" :key="e.EntryID" class="tRow">
-              <span class="tl">{{ qn(it, e.Qty) }} · {{ e.Zone }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template><small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
+              <span class="tl">{{ qn(it, e.Qty) || '0' }} · {{ e.Zone || 'sans rayon' }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template><small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
               <span v-if="canCount" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="change(e, 'correct')">Corriger</button><button class="btn ghost sm" @click="change(e, 'recount')">Recompter</button></span>
             </div>
             <div v-for="ps in (it.pendingSales || [])" :key="ps.ledgerId" class="tRow" style="color:var(--warn-ink)">
@@ -129,9 +145,15 @@
             </div>
           </td></tr>
         </template>
-        <tr v-if="!shown.length"><td colspan="14"><div class="empty">Aucun lot.</div></td></tr>
+        <tr v-if="!shown.length"><td :colspan="nCols"><div class="empty">Aucun lot.</div></td></tr>
       </tbody>
     </table></div>
+    <div v-if="pageCount > 1" class="rowFlex invPager">
+      <button class="btn ghost sm" :disabled="page <= 1" @click="page--">‹ Précédent</button>
+      <span class="fHint" style="margin:0">Page {{ page }} / {{ pageCount }} · lots {{ (page - 1) * PER + 1 }} à {{ Math.min(page * PER, shown.length) }} sur {{ shown.length }}</span>
+      <button class="btn ghost sm" :disabled="page >= pageCount" @click="page++">Suivant ›</button>
+    </div>
+    </template>
   </template>
 
   <!-- nouvel inventaire -->
@@ -288,6 +310,22 @@ const qr = ref(null);
 const q = ref('');
 const filter = ref('all');
 const openRows = ref({});
+// tableau des lots : 50 par page (un inventaire global compte des milliers de lots)
+const PER = 50;
+const page = ref(1);
+const view = ref('results');
+const hasResults = computed(() => !!(cur.value && st.value === 'Validated' && (cur.value.resultRows || []).length));
+// attendu et écart : pour le titulaire pendant le comptage ; après la validation, voir « Résultat »
+const gapCols = computed(() => !!(cur.value && cur.value.owner && cur.value.inventory.Mode === 'count' && st.value !== 'Validated'));
+const nCols = computed(() => 4 + (gapCols.value ? 2 : 0) + (canCount.value ? 1 : 0));
+const lotLine = (it) => ['Lot ' + (it.LotNo || '-'), it.ExpiryDate ? 'pér. ' + fmtDate(it.ExpiryDate) : 'sans date', ...(it.Zone !== undefined ? [it.Zone || 'sans rayon'] : [])].join(' · ');
+const resultCols = [
+  { key: 'ProductName', label: 'Médicament' },
+  { key: 'expected', label: 'Attendu', num: true, format: (v, r) => qn(r, v) || '0' },
+  { key: 'counted', label: 'Compté', num: true, format: (v, r) => qn(r, v) || '0' },
+  { key: 'gap', label: 'Écart', num: true, format: (v, r) => (v > 0 ? '+' : '') + (qn(r, v, true) || '0') },
+  { key: 'value', label: 'Valeur', num: true, format: (v) => m(v) }
+];
 const validateOpen = ref(false);
 const confirmGaps = ref(false);
 const rackSel = ref([]);
@@ -302,6 +340,9 @@ let timer = null;
 const canW = computed(() => session.canWrite('inventories'));
 const st = computed(() => (cur.value ? cur.value.inventory.Status : ''));
 const canCount = computed(() => canW.value && ['Counting', 'ToValidate'].includes(st.value) && (st.value === 'Counting' || cur.value.owner));
+const pageCount = computed(() => Math.max(1, Math.ceil(shown.value.length / PER)));
+const pageRows = computed(() => shown.value.slice((page.value - 1) * PER, page.value * PER));
+watch([q, filter, () => cur.value && cur.value.inventory.InvID], () => { page.value = 1; });
 const FILTERS = computed(() => (cur.value && cur.value.inventory.Mode === 'check' ? { all: 'Tous', todo: 'À compter', done: 'Vus', check: 'À vérifier' }
   : { all: 'Tous', todo: 'À compter', done: 'Comptés', gaps: 'Écarts', ...(dups.value.length ? { dups: 'Doublons ?' } : {}) }));
 /** Quantité sans virgule : boîtes entières + boîte entamée (unités au détail). */
@@ -562,6 +603,12 @@ onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.ro
 .counter.off { opacity: .5; }
 .gapRow td { background: rgba(176, 87, 60, .07); }
 .detail td { background: var(--softer); }
+.invTbl td.num { white-space: normal; min-width: 70px; }
+.invTbl small.sub { margin-top: 2px; }
+.invPager { justify-content: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 10px; overflow: hidden; }
+.seg button { border: none; background: var(--card); padding: 7px 11px; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--muted); cursor: pointer; }
+.seg button.on { background: var(--brand); color: #fff; }
 .zoneList { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
 .zg { display: block; font-size: 13px; }
 .zi { display: inline-flex; gap: 4px; margin: 2px 10px 2px 18px; font-size: 12.5px; }

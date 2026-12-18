@@ -85,6 +85,12 @@ public class Tenant extends AuditedEntity {
     private int orderHistoryDays = 30;
     @Column(nullable = false)
     private int dutyAlertDays = 2;
+    /** Produit dormant : en stock et non vendu depuis ce nombre de mois. */
+    @Column(nullable = false)
+    private int dormantMonths = 6;
+    /** BL reçu avec une péremption à moins de ce nombre de mois : produit à retourner au fournisseur. */
+    @Column(nullable = false)
+    private int returnExpiryMonths = 6;
 
     public boolean isOperational() {
         return status == Status.ACTIVE || status == Status.TRIAL;

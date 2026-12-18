@@ -136,10 +136,19 @@ public final class SaleDtos {
             + "répartition explicite dont la somme doit égaler le montant de l'avoir")
     public record ReturnRequest(@NotEmpty List<@Valid ReturnLineRequest> lines, @NotBlank @Size(max = 300) String reason,
                                 String refundMethod, boolean restock, String approvalToken,
-                                List<@Valid RefundPart> refunds) {
+                                List<@Valid RefundPart> refunds,
+                                @Schema(description = "Avoir gardé pour un client de passage : son nom (la vente n'a pas de client)")
+                                @Size(max = 160) String customerName,
+                                @Schema(description = "Avoir gardé pour un client de passage : son téléphone (client retrouvé ou créé)")
+                                @Size(max = 30) String customerPhone) {
         public ReturnRequest(List<ReturnLineRequest> lines, String reason, String refundMethod, boolean restock,
                              String approvalToken) {
-            this(lines, reason, refundMethod, restock, approvalToken, null);
+            this(lines, reason, refundMethod, restock, approvalToken, null, null, null);
+        }
+
+        public ReturnRequest(List<ReturnLineRequest> lines, String reason, String refundMethod, boolean restock,
+                             String approvalToken, List<RefundPart> refunds) {
+            this(lines, reason, refundMethod, restock, approvalToken, refunds, null, null);
         }
     }
 

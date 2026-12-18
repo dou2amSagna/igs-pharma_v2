@@ -116,7 +116,12 @@ public final class CatalogDtos {
                                   int completeness, List<String> missingFields, UUID imageMediaId,
                                   StockSummary stock, Instant updatedAt, UUID mergedIntoId, String productFamily,
                                   @Schema(description = "Conditionnement à vérifier : vente refusée tant que la fiche n'est pas enregistrée")
-                                  boolean unitSetupRequired, String unitSetupNote) {
+                                  boolean unitSetupRequired, String unitSetupNote,
+                                  @Schema(description = "Produit suivi : titulaire prévenu à chaque vente")
+                                  boolean watched) {
+    }
+
+    public record WatchedRequest(boolean watched) {
     }
 
     public record PriceHistoryResponse(long purchasePriceBox, long salePriceBox, Long retailPrice, Instant changedAt,

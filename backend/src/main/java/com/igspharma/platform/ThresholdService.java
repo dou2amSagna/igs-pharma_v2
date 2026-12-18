@@ -27,7 +27,12 @@ public class ThresholdService {
             @NotNull @Min(7) @Max(730) Integer expiryWarningDays,
             @NotNull @Min(7) @Max(730) Integer expiryRiskDays,
             @NotNull @Min(1) @Max(120) Integer orderCoverDays,
-            @NotNull @Min(7) @Max(365) Integer orderHistoryDays) {
+            @NotNull @Min(7) @Max(365) Integer orderHistoryDays,
+            @Min(1) @Max(36) Integer dormantMonths,
+            @Min(1) @Max(24) Integer returnExpiryMonths) {
+        public Thresholds(Integer expiryWarningDays, Integer expiryRiskDays, Integer orderCoverDays, Integer orderHistoryDays) {
+            this(expiryWarningDays, expiryRiskDays, orderCoverDays, orderHistoryDays, null, null);
+        }
     }
 
     private final TenantRepository tenants;
@@ -36,7 +41,8 @@ public class ThresholdService {
     @Transactional(readOnly = true)
     public Thresholds get() {
         Tenant t = tenant();
-        return new Thresholds(t.getExpiryWarningDays(), t.getExpiryRiskDays(), t.getOrderCoverDays(), t.getOrderHistoryDays());
+        return new Thresholds(t.getExpiryWarningDays(), t.getExpiryRiskDays(), t.getOrderCoverDays(), t.getOrderHistoryDays(),
+                t.getDormantMonths(), t.getReturnExpiryMonths());
     }
 
     @Transactional
@@ -46,10 +52,18 @@ public class ThresholdService {
         t.setExpiryRiskDays(req.expiryRiskDays());
         t.setOrderCoverDays(req.orderCoverDays());
         t.setOrderHistoryDays(req.orderHistoryDays());
+        // non envoyés (anciens écrans) : valeurs gardées
+        if (req.dormantMonths() != null) {
+            t.setDormantMonths(req.dormantMonths());
+        }
+        if (req.returnExpiryMonths() != null) {
+            t.setReturnExpiryMonths(req.returnExpiryMonths());
+        }
         tenants.save(t);
         audit.record("THRESHOLDS_UPDATED", "Tenant", t.getId(), Map.of("expiryWarningDays", req.expiryWarningDays(),
                 "expiryRiskDays", req.expiryRiskDays(), "orderCoverDays", req.orderCoverDays(),
-                "orderHistoryDays", req.orderHistoryDays()));
+                "orderHistoryDays", req.orderHistoryDays(), "dormantMonths", t.getDormantMonths(),
+                "returnExpiryMonths", t.getReturnExpiryMonths()));
         return get();
     }
 

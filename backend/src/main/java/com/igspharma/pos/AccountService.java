@@ -87,7 +87,7 @@ public class AccountService {
     }
 
     public record StatementLine(Instant date, AccountMovementType type, long amount, String method, String reference,
-                                UUID saleId, String comment, long runningBalance, String userName) {
+                                UUID saleId, String comment, long runningBalance, String userName, UUID id) {
     }
 
     public record Statement(UUID accountId, String name, long balance, List<StatementLine> lines) {
@@ -140,6 +140,25 @@ public class AccountService {
         return customers.findById(id).orElseThrow(() -> ApiException.notFound("Client"));
     }
 
+    /**
+     * Client de passage (avoir gardé, avoir client) : retrouvé par son téléphone (9 derniers chiffres), sinon créé
+     * avec son nom et son téléphone.
+     */
+    @Transactional
+    public Customer walkInCustomer(String name, String phone, String address) {
+        String n = blank(name);
+        if (n == null || n.length() < 2) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Indiquez le nom du client.");
+        }
+        String d = phone == null ? "" : phone.replaceAll("[^0-9]", "");
+        if (d.length() < 9) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Indiquez le téléphone du client (9 chiffres au moins).");
+        }
+        return customers.findByPhoneDigits(d.substring(d.length() - 9)).orElseGet(() -> loadCustomer(saveCustomer(null,
+                new CustomerRequest(n, null, phone.trim(), phone.trim(), null, blank(address), CustomerKind.INDIVIDUAL,
+                        null, true, null), false).id()));
+    }
+
     public long balance(AccountType type, UUID id) {
         return movements.balance(type, id);
     }
@@ -174,7 +193,7 @@ public class AccountService {
         for (AccountMovement m : movements.findByAccountTypeAndAccountIdOrderByCreatedAt(type, accountId)) {
             running += signed(m);
             lines.add(new StatementLine(m.getCreatedAt(), m.getType(), m.getAmount(), m.getMethod(), m.getReference(),
-                    m.getSaleId(), m.getComment(), running, m.getUserName()));
+                    m.getSaleId(), m.getComment(), running, m.getUserName(), m.getId()));
         }
         return new Statement(accountId, name, running, lines);
     }

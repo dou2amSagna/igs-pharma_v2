@@ -124,25 +124,34 @@ async function voidBill(b) {
 }
 // rembourser : par défaut comme le client a payé (paiement combiné : chaque mode récupère sa part), ou par un mode choisi
 const ORIGINAL = 'Comme le client a payé';
-const KEEP = 'Avoir gardé sur le compte du client';
+const KEEP = 'Avoir gardé au nom du client';
 async function refund(b) {
   const reasons = session.listOpts('Refund Reason', ['Produit retourné']);
   const remaining = (num(b.InsurerShare) > 0 ? num(b.PatientShare) : num(b.GrandTotal)) - num(b.RefundAmount);
   const paidWith = b.PaymentDetail || b.PaymentMode;
-  const modes = [ORIGINAL, 'Espèces', 'Wave', 'Orange Money', 'Free Money', 'Carte bancaire', ...(b.CustomerID ? [KEEP] : [])];
+  // avoir gardé : client de la vente, ou client de passage (nom et téléphone : retrouvé ou créé, l'avoir reste à son nom)
+  const modes = [ORIGINAL, 'Espèces', 'Wave', 'Orange Money', 'Free Money', 'Carte bancaire', KEEP];
+  const walkIn = b.CustomerID ? [] : [
+    { key: 'custName', label: 'Nom du client *', value: '', required: true, placeholder: 'Client de passage', when: (v) => v.method === KEEP },
+    { key: 'custPhone', label: 'Téléphone du client *', type: 'tel', value: '', required: true, placeholder: '77 123 45 67', when: (v) => v.method === KEEP,
+      hint: 'Déjà enregistré : retrouvé par son téléphone. Sinon sa fiche client est créée et l\'avoir reste à son nom (à utiliser à la caisse avec « Avoir client »).' }
+  ];
   const f = await ui.form({
     title: 'Rembourser ' + b.BillNo, icon: 'wallet', okLabel: 'Rembourser',
     message: 'Reste remboursable : <b>' + money(remaining, session.settings) + '</b><br>Payé : <b>' + paidWith + '</b>',
     fields: [
       { key: 'amount', label: 'Montant (vide = totalité)', type: 'number', value: '' },
       { key: 'method', label: 'Rembourser par', type: 'select', value: ORIGINAL, options: modes, hint: b.PaymentDetail ? '« ' + ORIGINAL + ' » rend à chaque mode sa part (' + b.PaymentDetail + ').' : '' },
+      ...walkIn,
       { key: 'reason', label: 'Motif *', value: reasons[0], options: reasons, required: true },
       { key: 'restock', label: 'Remettre les articles en stock ?', type: 'select', value: 'Oui', options: ['Oui', 'Non'] }
     ]
   });
   if (!f) return;
   const method = f.method === ORIGINAL ? 'ORIGINAL' : f.method === KEEP ? 'CUSTOMER_CREDIT' : f.method;
-  const r = await ui.run('Remboursement...', () => api.post('/bills/' + encodeURIComponent(b.BillID) + '/refund', { amount: f.amount, reason: f.reason, restock: f.restock === 'Oui', method }));
+  if (method === 'CUSTOMER_CREDIT' && !b.CustomerID && String(f.custPhone || '').replace(/\D/g, '').length < 9) { ui.toast('Indiquez le téléphone du client (9 chiffres au moins).', true); return; }
+  const r = await ui.run('Remboursement...', () => api.post('/bills/' + encodeURIComponent(b.BillID) + '/refund', { amount: f.amount, reason: f.reason, restock: f.restock === 'Oui', method,
+    customerName: f.custName || null, customerPhone: f.custPhone || null }));
   if (r) { ui.toast('Avoir ' + r.creditNote.number + ' : ' + money(r.creditNote.total, session.settings) + ' remboursé (' + r.creditNote.detail + ').'); pos.invalidate(); load(); }
 }
 onMounted(load);

@@ -39,6 +39,8 @@
       <div class="field"><label>Prix d'achat</label><input v-model.number="f.PurchasePrice" type="number" step="any" min="0"></div>
       <div class="field"><label>Taux de taxe %</label><ComboBox v-model="f.TaxRate" :options="session.listOpts('Tax Rate')" :placeholder="'Par défaut : ' + (session.settings.DefaultTaxRate || 0) + ' %'" /></div>
       <div class="field"><label>Suivi du stock ?</label><select v-model="f.StockTracking"><option value="YES">OUI</option><option value="NO">NON</option></select></div>
+      <div class="field"><label>Produit suivi ?</label><select v-model="f.Watched" @change="watchTouched = true"><option value="YES">OUI</option><option value="NO">NON</option></select>
+        <div class="fHint">Le titulaire est prévenu à chaque vente (oui par défaut au-delà de 5 000 F la boîte).</div></div>
       <div v-if="!fromPurchase" class="field"><label>{{ p.ProductID ? 'Stock actuel (via ajustement)' : 'Stock initial' }}</label>
         <input v-if="!p.ProductID" v-model.number="f.OpeningStock" type="number" step="any">
         <input v-else :value="stockLabel(p, p.CurrentStock)" type="text" readonly></div>
@@ -75,7 +77,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, watch } from 'vue';
 import AppModal from './AppModal.vue';
 import AppIcon from './AppIcon.vue';
 import { packLevels, NO_UNIT_SALE, stockLabel } from '../utils/packaging.js';
@@ -97,6 +99,9 @@ const pre = (!props.product && props.prefill) || null;
 const fromPurchase = !!pre;
 const p = props.product || (pre ? { ProductName: pre.ProductName || '', Barcode: pre.Barcode || '', PurchasePrice: pre.PurchasePrice ?? '', SellingPrice: pre.SellingPrice ?? '' } : {});
 const busy = ref(false);
+// produit suivi : oui par défaut au-delà de 5 000 F la boîte (nouvelle fiche), tant qu'il n'est pas choisi à la main
+const WATCHED_MIN_PRICE = 5000;
+const watchTouched = ref(false);
 const fileEl = ref(null);
 const pending = ref(null);
 
@@ -105,6 +110,7 @@ const f = reactive({
   ProductCode: p.ProductCode || '', Barcode: p.Barcode || '', Brand: p.Brand || '', SizeVolume: p.SizeVolume || '', Unit: p.Unit || '',
   SellingPrice: p.SellingPrice ?? '', PurchasePrice: p.PurchasePrice ?? '', TaxRate: p.TaxRate === null || p.TaxRate === undefined ? '' : String(p.TaxRate),
   StockTracking: p.ProductID ? (p.StockTracking === 'YES' ? 'YES' : 'NO') : 'YES', // correction : suivi du stock activé par défaut
+  Watched: p.ProductID ? (p.Watched === 'YES' ? 'YES' : 'NO') : (Number(p.SellingPrice) > WATCHED_MIN_PRICE ? 'YES' : 'NO'),
   OpeningStock: 0, ReorderLevel: p.ReorderLevel ?? 0, PurchaseUnit: p.PurchaseUnit || '', ConversionFactor: p.ConversionFactor || 1,
   BatchNo: p.BatchNo || '', ExpiryDate: p.ExpiryDate || '', PrescriptionRequired: p.PrescriptionRequired === 'YES' ? 'YES' : 'NO',
   DrugList: p.DrugList || '', MaxStock: p.MaxStock || '',
@@ -157,6 +163,7 @@ const packText = computed(() => {
   return t;
 });
 const zones = ref([]);
+watch(() => f.SellingPrice, (v) => { if (!p.ProductID && !watchTouched.value) f.Watched = Number(v) > WATCHED_MIN_PRICE ? 'YES' : 'NO'; });
 onMounted(async () => { loadSupCodes(); if (pre && refQ.value.trim() && refEl.value) refEl.value.focus(); try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
 const preview = computed(() => (pending.value ? pending.value.dataUrl : assetUrl(f.ImageURL)));
 

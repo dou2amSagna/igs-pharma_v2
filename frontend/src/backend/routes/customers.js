@@ -121,12 +121,31 @@ async function creditDetail(id) {
     debtSince: d.debtSince ? dt(d.debtSince) : '', insurer: d.insurer || '',
     open: (d.openCredits || []).map((o) => ({ SaleID: o.saleId || '', SaleNo: o.saleNumber || '', DateTime: dt(o.date), Amount: o.amount, Remaining: o.remaining, Notes: o.comment || '' })),
     entries: lines.slice().reverse().map((l, i) => ({
-      EntryID: i, DateTime: dt(l.date), Kind: l.type, KindLabel: KIND_FR[l.type] || l.type, Amount: Number(l.amount) || 0,
+      EntryID: i, MovementID: l.id || '', SaleID: l.saleId || '', Method: l.method || '', Reference: l.reference || '', Comment: l.comment || '',
+      DateTime: dt(l.date), Kind: l.type, KindLabel: KIND_FR[l.type] || l.type, Amount: Number(l.amount) || 0,
       PaymentMode: PAY_FR[l.method] || (l.method === 'CREDIT' ? 'Crédit client' : l.method) || '', Notes: [l.comment, l.reference].filter(Boolean).join(' — '),
       Username: l.userName || '', Balance: l.runningBalance
     }))
   };
 }
+
+// ajustement du solde (montant signé : + augmente la dette, − la diminue), motif obligatoire
+route('POST', '/customers/:id/credit-adjust', async ({ params, body }) => {
+  const amount = Math.round(Number(body.amount));
+  if (!amount) throw new Error('Montant de l\'ajustement invalide.');
+  await java.post('/customers/' + params.id + '/adjustments', { amount, reason: String(body.reason || '').trim() });
+  return creditDetail(params.id);
+});
+// versement modifié (montant, mode, référence) ou supprimé : la caisse clôturée du versement est recalculée
+route('PUT', '/customers/:id/credit-payments/:mid', async ({ params, body }) => {
+  await java.put('/customers/' + params.id + '/payments/' + params.mid, { amount: Math.round(Number(body.amount)), method: payMethod(body.mode || 'Espèces'),
+    reference: body.reference || null, comment: body.notes || null, reason: String(body.reason || '').trim() });
+  return creditDetail(params.id);
+});
+route('POST', '/customers/:id/credit-payments/:mid/delete', async ({ params, body }) => {
+  await java.post('/customers/' + params.id + '/payments/' + params.mid + '/delete', { reason: String(body.reason || '').trim() });
+  return creditDetail(params.id);
+});
 
 route('GET', '/customers/:id/credit', async ({ params }) => creditDetail(params.id));
 

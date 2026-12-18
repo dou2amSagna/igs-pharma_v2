@@ -64,6 +64,10 @@
           <div class="fHint">Libres pour tous les vendeurs, sans plafond ni validation. Le propriétaire reçoit une notification (et un WhatsApp selon ses réglages) à chaque remise : montant, pourcentage, vendeur, client et motif.</div></div>
         <Toggle v-model="s.RxVerificationEnabled" label="Contrôle d'ordonnance (Rx) à l'encaissement" />
         <div class="field"><label>Alerte de péremption (jours)</label><input v-model="s.NearExpiryDays" type="number" min="1"></div>
+        <div class="field"><label>Produit dormant : non vendu depuis (mois)</label><input v-model="s.DormantMonths" type="number" min="1" max="36">
+          <div class="fHint">Produit en stock qui ne s'est pas vendu depuis cette durée (6 mois par défaut) : listé dans Alertes produits, le titulaire est prévenu ; commandé ou reçu, il est signalé « à retourner ».</div></div>
+        <div class="field"><label>À retourner : péremption à la réception à moins de (mois)</label><input v-model="s.ReturnExpiryMonths" type="number" min="1" max="24">
+          <div class="fHint">Un BL reçu avec un lot qui périme avant cette durée (6 mois par défaut) signale le produit « à retourner » au fournisseur : titulaire et équipe prévenus, pastille sur le produit.</div></div>
         <div class="field"><label>Type de vente par défaut</label><select v-model="s.DefaultOrderType"><option v-for="o in session.listOpts('Order Type', ['Vente directe'])" :key="o">{{ o }}</option></select></div>
         <div class="field"><label>Montant pour 1 point de fidélité (0 = désactivé)</label><input v-model="s.LoyaltyAmountPerPoint" type="number" min="0"></div>
       </div></div>

@@ -421,41 +421,15 @@ public class SaleCorrectionService {
         l.setAllocations(allocs);
     }
 
-    @SuppressWarnings("unchecked")
     private void recompute(CashSession session, Sale s, long diff, PaymentMethod method, String reason, String by) {
-        long expected = cash.expectedCash(session);
-        long counted = session.getCountedCash() == null ? 0 : session.getCountedCash();
-        long oldExpected = session.getExpectedCash();
-        Map<String, Object> kept = session.getSummary() == null ? Map.of() : session.getSummary();
-        Map<String, Object> summary = cash.summary(session);
-        // éléments de la clôture repris tels quels (comptage, fond, corrections précédentes, valeurs du caissier)
-        for (String k : List.of("countedCash", "floatIncluded", "floatSetAside", "drawerCount", "corrections",
-                "cashierCountedCash", "cashierOpeningFloat")) {
-            if (kept.containsKey(k)) {
-                summary.put(k, kept.get(k));
-            }
-        }
-        summary.put("expectedCash", expected);
-        summary.put("difference", counted - expected);
-        List<Object> list = new ArrayList<>(summary.get("corrections") instanceof List<?> l ? (List<Object>) l : List.of());
         Map<String, Object> c = new LinkedHashMap<>();
         c.put("what", "SALE");
         c.put("sale", s.getNumber());
-        c.put("from", oldExpected);
-        c.put("to", expected);
         c.put("difference", diff);
         c.put("method", method.name());
         c.put("reason", reason);
         c.put("by", by);
-        c.put("at", Instant.now().toString());
-        list.add(c);
-        summary.put("corrections", list);
-        session.setSummary(summary);
-        session.setExpectedCash(expected);
-        session.setCashDifference(counted - expected);
-        sessions.save(session);
-        audit.record("CASH_SESSION_RECOMPUTED", "CashSession", session.getId(), Map.of("number", session.getNumber(),
-                "sale", s.getNumber(), "expectedBefore", oldExpected, "expected", expected, "difference", counted - expected));
+        cash.recomputeClosed(session, c);
     }
 
     private boolean inRxRegister(UUID saleLineId) {

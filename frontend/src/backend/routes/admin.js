@@ -62,7 +62,7 @@ route('GET', '/users', async () => {
   };
 });
 
-/* ---------------------------------------------- équipe et droits (le titulaire ; comptes créés par l'équipe IGS) */
+/* ---------------------------------------------- équipe et droits (le titulaire crée les comptes, profils et droits) */
 let catalogCache = null;
 route('GET', '/users/rights/catalog', async () => {
   if (!catalogCache) catalogCache = list(await java.get('/permissions'));
@@ -85,7 +85,7 @@ route('DELETE', '/users/:id/rights/:oid', async ({ params }) => {
 
 route('POST', '/users', async ({ body }) => {
   const rs = await roles();
-  const role = rs.find((r) => r.name === body.Role || r.code === body.Role);
+  const role = body.NewRoleID ? rs.find((r) => r.id === body.NewRoleID) : rs.find((r) => r.name === body.Role || r.code === body.Role);
   const { firstName, lastName } = body.FirstName ? { firstName: body.FirstName, lastName: body.LastName } : splitName(body.Name);
   const info = { firstName, lastName, email: body.Email || null, phone: body.Phone || null, whatsapp: body.WhatsApp || null, matricule: body.Matricule || null, jobTitle: body.JobTitle || null, team: body.Team || null, language: null };
   const uid = body.UserID ? realId(body.UserID) : null;
@@ -95,7 +95,13 @@ route('POST', '/users', async ({ body }) => {
     if (body.Status === 'Inactive') await java.post('/users/' + uid + '/suspend', {}).catch(() => {});
     return { id: uid, mode: 'updated' };
   }
-  throw new Error('Les comptes sont créés par l\'équipe IGS : utilisez « Demander un compte ».');
+  // nouveau compte créé par le titulaire (ou un délégué) : mot de passe provisoire montré une fois, envoi par WhatsApp possible
+  if (!role) throw new Error('Choisissez le profil de la personne.');
+  const username = String(body.Username || '').trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,60}$/.test(username)) throw new Error('Identifiant : 3 caractères au moins, lettres sans accent, chiffres, point, tiret ou souligné.');
+  const r = await java.post('/users', { username, ...info, roleIds: [role.id] });
+  await showTemporary(r.user.username, r);
+  return { id: r.user.id, mode: 'created' };
 });
 
 // réinitialisation : le serveur génère un mot de passe provisoire (le mot de passe saisi n'est pas utilisé)
@@ -130,10 +136,12 @@ route('GET', '/modules/audit', async ({ query }) => {
 route('PUT', '/settings', async ({ body }) => {
   const cur = settingsCache.get();
   const tasks = [];
-  if (['NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays'].some((k) => body[k] !== undefined)) {
+  if (['NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'DormantMonths', 'ReturnExpiryMonths'].some((k) => body[k] !== undefined)) {
+    const months = (v, max) => Math.max(1, Math.min(max, Math.round(Number(v)) || 6));
     tasks.push(java.put('/settings/thresholds', {
       expiryWarningDays: Number(body.NearExpiryDays ?? cur.NearExpiryDays) || 90, expiryRiskDays: Number(body.ExpiryRiskDays ?? cur.ExpiryRiskDays) || 30,
-      orderCoverDays: Number(body.OrderCoverDays ?? cur.OrderCoverDays) || 15, orderHistoryDays: Number(body.OrderHistoryDays ?? cur.OrderHistoryDays) || 60
+      orderCoverDays: Number(body.OrderCoverDays ?? cur.OrderCoverDays) || 15, orderHistoryDays: Number(body.OrderHistoryDays ?? cur.OrderHistoryDays) || 60,
+      dormantMonths: months(body.DormantMonths ?? cur.DormantMonths, 36), returnExpiryMonths: months(body.ReturnExpiryMonths ?? cur.ReturnExpiryMonths, 24)
     }));
   }
   if (body.ReceiptFooterText !== undefined && body.ReceiptFooterText !== cur.ReceiptFooterText) {

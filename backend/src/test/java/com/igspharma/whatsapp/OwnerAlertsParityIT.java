@@ -91,9 +91,9 @@ class OwnerAlertsParityIT extends IntegrationTest {
         big.put(fromThree, 3);
         assertThat(asDemo(() -> watched.matches(big, prods))).containsExactly("SURV À partir de 3 ×3");
 
-        // plus rien de surveillé : aucune alerte
+        // plus rien de suivi : aucune alerte (fiches relues, comme à chaque vente)
         asDemo(() -> watched.save(new WatchedProductService.Request(false, List.of())));
-        assertThat(asDemo(() -> watched.matches(small, prods))).isEmpty();
+        assertThat(asDemo(() -> watched.matches(small, load(each, fromThree, other)))).isEmpty();
     }
 
     @Test

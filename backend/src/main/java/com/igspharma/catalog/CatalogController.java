@@ -105,6 +105,13 @@ public class CatalogController {
         return supplierCodes.save(id, req.codes());
     }
 
+    @Operation(summary = "Produit suivi ou non : le titulaire est prévenu à chaque vente d'un produit suivi")
+    @PreAuthorize("hasAnyAuthority('PERM_catalog:write','PERM_stock:adjust')")
+    @PutMapping("/products/{id}/watched")
+    public CatalogDtos.ProductResponse watched(@PathVariable UUID id, @RequestBody CatalogDtos.WatchedRequest req) {
+        return catalog.setWatched(id, req.watched());
+    }
+
     @Operation(summary = "Modifier un article (la modification des prix exige le droit price:write)")
     @PreAuthorize("hasAuthority('PERM_catalog:write')")
     @PutMapping("/products/{id}")

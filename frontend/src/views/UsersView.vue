@@ -1,6 +1,6 @@
 <template>
-  <PageHead :compact="embedded" title="Équipe et droits" sub="Les comptes sont créés par l'équipe IGS. Vous affectez chaque personne à un profil, changez son profil ou lui accordez des droits en plus.">
-    <button class="btn primary" @click="ask = { name: '', role: defaultRoleName, phone: '', email: '', note: '' }"><AppIcon name="plus" :size="15" />Demander un compte</button>
+  <PageHead :compact="embedded" title="Équipe et droits" sub="Créez les comptes de votre équipe, affectez chaque personne à un profil, accordez-lui des droits en plus, suspendez un compte.">
+    <button class="btn primary" @click="openNew"><AppIcon name="plus" :size="15" />Nouveau compte</button>
   </PageHead>
   <div v-if="!rows" class="skel" style="height:380px"></div>
   <DataTable v-else :rows="rows" :columns="cols" export-name="Equipe" empty-icon="shield">
@@ -23,7 +23,7 @@
     <template #actions="{ row }">
       <button class="rowBtn" title="Modifier les coordonnées" @click="edit = { ...row }"><AppIcon name="edit" :size="14" /></button>
       <button v-if="canTouch(row)" class="rowBtn" title="Réinitialiser le mot de passe" @click="resetPw(row)"><AppIcon name="lock" :size="14" /></button>
-      <button v-if="row.UserUUID !== session.user.id && canTouch(row)" class="rowBtn del" :title="row.Status === 'Active' ? 'Désactiver' : 'Réactiver'" @click="toggle(row)"><AppIcon :name="row.Status === 'Active' ? 'x' : 'check'" :size="14" /></button>
+      <button v-if="row.UserUUID !== session.user.id && canTouch(row)" class="rowBtn del" :title="row.Status === 'Active' ? 'Suspendre le compte' : 'Réactiver le compte'" @click="toggle(row)"><AppIcon :name="row.Status === 'Active' ? 'x' : 'check'" :size="14" /></button>
     </template>
   </DataTable>
   <p class="fHint" style="margin-top:8px">Un changement de profil ou de droits s'applique à la prochaine connexion de la personne (ou au plus tard dans quelques minutes). Le titulaire a toujours tous les droits.</p>
@@ -69,15 +69,21 @@
     <template #footer><button class="btn primary" @click="save"><AppIcon name="check" :size="15" />Enregistrer</button></template>
   </AppModal>
 
-  <!-- demande de compte à l'équipe IGS -->
-  <AppModal v-if="ask" title="Demander un compte à l'équipe IGS" icon="plus" size="sm" @close="ask = null">
-    <p class="fHint" style="margin-top:0">Les comptes sont créés par l'équipe IGS. Une fois le compte créé, vous recevez l'identifiant et le mot de passe provisoire à transmettre, puis vous ajustez ici son profil et ses droits.</p>
-    <div class="field"><label>Nom complet *</label><input v-model="ask.name" type="text"></div>
-    <div class="field"><label>Profil souhaité</label><select v-model="ask.role"><option v-for="r in roleList" :key="r.id">{{ r.name }}</option></select></div>
-    <div class="field"><label>Téléphone / WhatsApp</label><input v-model="ask.phone" type="tel"></div>
-    <div class="field"><label>E-mail</label><input v-model="ask.email" type="email"></div>
-    <div class="field"><label>Précisions</label><textarea v-model="ask.note" rows="2" placeholder="Équipe, droits particuliers..."></textarea></div>
-    <template #footer><button class="btn primary waBtn" @click="sendAsk"><AppIcon name="whatsapp" :size="15" />Envoyer à l'équipe IGS</button></template>
+  <!-- nouveau compte : mot de passe provisoire montré à la création (et envoyé par e-mail s'il y en a un) -->
+  <AppModal v-if="nw" title="Nouveau compte" icon="plus" @close="nw = null">
+    <div class="fGrid">
+      <div class="field"><label>Prénom *</label><input v-model="nw.FirstName" type="text" @input="suggestLogin"></div>
+      <div class="field"><label>Nom *</label><input v-model="nw.LastName" type="text" @input="suggestLogin"></div>
+      <div class="field"><label>Identifiant de connexion *</label><input v-model="nw.Username" type="text" autocomplete="off" placeholder="ex. awa.diop" @input="nw.loginTouched = true"></div>
+      <div class="field"><label>Profil *</label><select v-model="nw.NewRoleID"><option v-for="r in roleChoices({})" :key="r.id" :value="r.id">{{ r.name }}</option></select></div>
+      <div class="field"><label>E-mail</label><input v-model="nw.Email" type="email" placeholder="reçoit le mot de passe provisoire"></div>
+      <div class="field"><label>Téléphone</label><input v-model="nw.Phone" type="tel"></div>
+      <div class="field"><label>WhatsApp</label><input v-model="nw.WhatsApp" type="tel"></div>
+      <div class="field"><label>Fonction</label><input v-model="nw.JobTitle" type="text" placeholder="Caissière, préparateur..."></div>
+      <div class="field"><label>Équipe</label><input v-model="nw.Team" type="text" placeholder="MATIN, SOIR..."></div>
+    </div>
+    <p class="fHint">Un mot de passe provisoire est créé : il s'affiche une seule fois (envoi possible par WhatsApp) et part par e-mail si l'adresse est renseignée. La personne le change à sa première connexion.</p>
+    <template #footer><button class="btn primary" @click="create"><AppIcon name="check" :size="15" />Créer le compte</button></template>
   </AppModal>
 </template>
 
@@ -92,7 +98,6 @@ import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { assetUrl, fmtDate } from '../utils/format.js';
-import { whatsappLink } from '../utils/support.js';
 
 const session = useSession();
 // embedded : affiché dans l'onglet « Équipe et droits » d'Administration (en-tête réduit aux boutons)
@@ -101,7 +106,7 @@ const ui = useUi();
 const rows = ref(null);
 const roleList = ref([]);
 const edit = ref(null);
-const ask = ref(null);
+const nw = ref(null);
 const rt = ref(null);
 const busy = ref('');
 const cols = [
@@ -115,7 +120,6 @@ const MODULES = { CAISSE: 'Caisse', CATALOGUE: 'Catalogue', STOCK: 'Stock', ACHA
 // moi : titulaire (tous les droits) ou responsable délégué (n'accorde que ce qu'il a)
 const iAmOwner = computed(() => !!session.permissions.admin);
 const myPerms = computed(() => new Set(session.permissions.javaPermissions || []));
-const defaultRoleName = computed(() => (roleList.value.find((r) => r.code === 'CAISSIER') || roleList.value[0] || {}).name || '');
 const canTouch = (row) => iAmOwner.value || !row.Owner;
 function roleChoices(row) {
   if (iAmOwner.value) return roleList.value;
@@ -227,21 +231,27 @@ async function resetPw(u) {
 }
 async function toggle(u) {
   const r = await ui.run('Mise à jour...', () => api.post('/users/' + encodeURIComponent(u.UserUUID) + '/toggle'));
-  if (r) { ui.toast(r.status === 'Active' ? 'Utilisateur réactivé.' : 'Utilisateur désactivé.'); load(); }
+  if (r) { ui.toast(r.status === 'Active' ? 'Compte réactivé.' : 'Compte suspendu : la personne ne peut plus se connecter.'); load(); }
 }
 
-// ---------------------------------------------------------------- demande de compte (WhatsApp de l'assistance IGS)
-async function sendAsk() {
-  const a = ask.value;
-  if (!a.name.trim()) { ui.toast('Indiquez le nom de la personne.', true); return; }
-  const info = await api.get('/support/info').catch(() => ({}));
-  const text = ['Bonjour ' + (info.name || 'équipe IGS') + ',', 'Merci de créer un compte IGS Pharma :', '',
-    'Pharmacie : ' + (session.settings.BusinessName || '-'), 'Nom : ' + a.name.trim(), 'Profil souhaité : ' + (a.role || '-'),
-    a.phone ? 'Téléphone / WhatsApp : ' + a.phone : '', a.email ? 'E-mail : ' + a.email : '', a.note ? 'Précisions : ' + a.note : '',
-    '', 'Demandé par : ' + (session.user.name || session.user.username)].filter((l, i, all) => l !== '' || (all[i - 1] !== '' && i > 0)).join('\n');
-  window.open(whatsappLink(info.whatsapp, text), '_blank', 'noopener');
-  ask.value = null;
-  ui.toast('Demande prête dans WhatsApp : envoyez-la à l\'équipe IGS.');
+// ---------------------------------------------------------------- nouveau compte
+const ascii = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+function openNew() {
+  const def = roleChoices({}).find((r) => r.code === 'CAISSIER') || roleChoices({})[0] || {};
+  nw.value = { FirstName: '', LastName: '', Username: '', NewRoleID: def.id || '', Email: '', Phone: '', WhatsApp: '', JobTitle: '', Team: '', loginTouched: false };
+}
+// identifiant proposé « prenom.nom », tant qu'il n'a pas été tapé à la main
+function suggestLogin() {
+  const n = nw.value;
+  if (n && !n.loginTouched) n.Username = [ascii(n.FirstName.split(/\s+/)[0]), ascii(n.LastName)].filter(Boolean).join('.');
+}
+async function create() {
+  const n = nw.value;
+  if (!n.FirstName.trim() || !n.LastName.trim()) { ui.toast('Le prénom et le nom sont obligatoires.', true); return; }
+  if (!n.Username.trim()) { ui.toast('Indiquez l\'identifiant de connexion.', true); return; }
+  if (!n.NewRoleID) { ui.toast('Choisissez le profil.', true); return; }
+  const r = await ui.run('Création du compte...', () => api.post('/users', { ...n, FirstName: n.FirstName.trim(), LastName: n.LastName.trim() }));
+  if (r) { ui.toast('Compte ' + n.Username.trim().toLowerCase() + ' créé.'); nw.value = null; load(); }
 }
 
 onMounted(load);
@@ -266,5 +276,4 @@ onMounted(load);
 .exTag { font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 99px; white-space: nowrap; }
 .exTag.ok { background: color-mix(in srgb, var(--ok, #16a34a) 15%, transparent); color: var(--ok, #16a34a); }
 .exTag.no { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
-.waBtn { background: #25D366 !important; border-color: #25D366 !important; color: #fff !important; }
 </style>

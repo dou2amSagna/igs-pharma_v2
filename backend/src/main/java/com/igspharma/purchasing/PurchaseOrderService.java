@@ -77,6 +77,7 @@ public class PurchaseOrderService {
     private final DocumentNumberService numbers;
     private final AuditService audit;
     private final JdbcTemplate jdbc;
+    private final com.igspharma.stock.ProductAlertService productAlerts;
 
     // ============================================================ suggestions
 
@@ -398,6 +399,14 @@ public class PurchaseOrderService {
         o.setProfileVersion(profileVersion);
         orders.save(o);
         audit.record("PURCHASE_ORDER_SENT", "PurchaseOrder", o.getId(), Map.of("number", o.getNumber()));
+        // produits dormants commandés : signalés « à retourner » (titulaire et équipe prévenus)
+        Map<UUID, Integer> qty = new java.util.LinkedHashMap<>();
+        for (PurchaseOrderLine l : lines.findByOrderIdOrderByLineNo(o.getId())) {
+            if (l.getProductId() != null) {
+                qty.merge(l.getProductId(), l.getQuantity(), Integer::sum);
+            }
+        }
+        productAlerts.onOrderSent(o.getId(), o.getNumber(), suppliers.findById(o.getSupplierId()).map(Supplier::getName).orElse(null), qty);
     }
 
     private Map<UUID, String> supplierCodes(Supplier s, List<PurchaseOrderLine> ls) {
