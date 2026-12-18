@@ -232,6 +232,52 @@ class ParityModulesIT extends IntegrationTest {
     }
 
     /**
+     * Régulariser sans garde-fou (cas PH-PUASZ) : un manquant plus grand que le stock restant met le stock à zéro au lieu
+     * de refuser « Stock insuffisant » ; boîte entamée et surplus sans erreur ; « Régulariser tout » / « Garder tout ».
+     */
+    @Test
+    void stockGapsResolvedWithoutGuardAndInBulk() throws Exception {
+        String tag = UUID.randomUUID().toString().substring(0, 6);
+        UUID gone = product("Écart vendu " + tag, 5);
+        UUID half = product("Écart entamé " + tag, 4);
+        UUID more = product("Écart surplus " + tag, 4);
+        UUID kept = product("Écart gardé " + tag, 4);
+        Res ctl = call("POST", "/api/v1/stock/controls", "caissier", Map.of("scope", "ALL", "lines", List.of(
+                Map.of("productId", gone, "counted", 2), Map.of("productId", half, "counted", 2.5),
+                Map.of("productId", more, "counted", 6), Map.of("productId", kept, "counted", 1))));
+        assertThat(ctl.body().path("status").asText()).isEqualTo("GAP");
+        String controlId = ctl.body().path("id").asText();
+        // après le comptage, 4 boîtes sortent : il en reste 1, moins que le manquant de 3 (refusé avant)
+        as(() -> stock.adjust(new StockDtos.AdjustmentRequest(gone, null, -4, 0, "CORRECTION", "test")));
+        Map<String, String> lineOf = new HashMap<>();
+        for (JsonNode g : call("GET", "/api/v1/stock/controls/gaps", "titulaire", null).body()) {
+            if (g.path("controlId").asText().equals(controlId)) {
+                lineOf.put(g.path("productId").asText(), g.path("lineId").asText());
+            }
+        }
+        assertThat(lineOf).hasSize(4);
+        Res one = call("POST", "/api/v1/stock/controls/lines/" + lineOf.get(gone.toString()) + "/resolve", "titulaire",
+                Map.of("action", "ADJUST"));
+        assertThat(one.ok()).as("régularisation sans garde-fou %s", one).isTrue();
+        assertThat(as(() -> stock.productStock(gone)).totalUnits()).as("stock à zéro, jamais négatif").isZero();
+        assertThat(call("POST", "/api/v1/stock/controls/lines/resolve", "caissier",
+                Map.of("action", "ADJUST", "lineIds", List.of(lineOf.get(half.toString())))).status()).isEqualTo(403);
+        Res all = call("POST", "/api/v1/stock/controls/lines/resolve", "titulaire", Map.of("action", "ADJUST",
+                "lineIds", List.of(lineOf.get(gone.toString()), lineOf.get(half.toString()), lineOf.get(more.toString()))));
+        assertThat(all.ok()).as("régulariser tout %s", all).isTrue();
+        assertThat(all.body().path("adjusted").asInt()).isEqualTo(2);
+        assertThat(all.body().path("skipped").asInt()).as("déjà traité").isEqualTo(1);
+        assertThat(as(() -> stock.productStock(half)).totalUnits()).as("2 boîtes + 5 plaquettes").isEqualTo(25);
+        assertThat(as(() -> stock.productStock(more)).totalUnits()).as("surplus rangé sur le lot").isEqualTo(60);
+        Res keep = call("POST", "/api/v1/stock/controls/lines/resolve", "titulaire", Map.of("action", "KEEP",
+                "lineIds", List.of(lineOf.get(kept.toString())), "note", "Erreur de comptage"));
+        assertThat(keep.body().path("kept").asInt()).isEqualTo(1);
+        assertThat(as(() -> stock.productStock(kept)).totalUnits()).as("stock du logiciel gardé").isEqualTo(40);
+        assertThat(call("GET", "/api/v1/stock/controls/" + controlId, "titulaire", null).body().path("status").asText())
+                .isEqualTo("DONE");
+    }
+
+    /**
      * Contrôle après vente : avant d'ouvrir, l'équipe du matin recompte les produits vendus pendant la dernière caisse
      * fermée (équipe du soir) ; ventes VISA et lignes retournées exclues ; contrôle rattaché à la caisse vérifiée.
      */

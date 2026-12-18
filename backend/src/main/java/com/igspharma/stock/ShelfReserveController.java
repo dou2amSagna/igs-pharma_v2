@@ -137,4 +137,11 @@ public class ShelfReserveController {
                                                        @Valid @RequestBody StockControlService.ResolveRequest req) {
         return controls.resolve(lineId, req);
     }
+
+    @Operation(summary = "Régulariser tout (ADJUST) ou garder tout (KEEP) : écarts choisis, déjà traités ignorés")
+    @PostMapping("/controls/lines/resolve")
+    @PreAuthorize("hasAuthority('PERM_stock:adjust')")
+    public StockControlService.ResolveManyResponse resolveMany(@Valid @RequestBody StockControlService.ResolveManyRequest req) {
+        return controls.resolveMany(req);
+    }
 }

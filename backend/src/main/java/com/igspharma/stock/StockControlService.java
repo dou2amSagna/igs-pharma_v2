@@ -371,14 +371,48 @@ public class StockControlService {
                 .withZone(ZoneId.of("Africa/Dakar")).format(closedAt.toInstant())).toString();
     }
 
+    /** Régularise ou garde d'un coup plusieurs écarts (ceux de la liste « À traiter », déjà traités ignorés). */
+    public record ResolveManyRequest(@NotNull @Pattern(regexp = "ADJUST|KEEP") String action,
+                                     @NotNull @Size(min = 1, max = 2000) List<@NotNull UUID> lineIds,
+                                     @Size(max = 300) String note) {
+    }
+
+    public record ResolveManyResponse(int adjusted, int kept, int skipped) {
+    }
+
+    @Transactional
+    public ResolveManyResponse resolveMany(ResolveManyRequest req) {
+        int adjusted = 0;
+        int kept = 0;
+        int skipped = 0;
+        for (UUID lineId : new java.util.LinkedHashSet<>(req.lineIds())) {
+            String done = resolveLine(lineId, new ResolveRequest(req.action(), null, null, req.note()), true);
+            if (done == null) {
+                skipped++;
+            } else if ("ADJUSTED".equals(done)) {
+                adjusted++;
+            } else {
+                kept++;
+            }
+        }
+        return new ResolveManyResponse(adjusted, kept, skipped);
+    }
+
     /**
-     * Régularise un écart : ADJUST applique la différence au stock (sortie FEFO si manquant, entrée sur un lot si
-     * surplus), KEEP le garde sans toucher au stock (recomptage prévu, erreur de comptage).
+     * Régularise un écart : ADJUST met le stock à la quantité comptée (plus les ventes et entrées faites depuis le
+     * contrôle), sans garde-fou ; KEEP le garde sans toucher au stock (erreur de comptage, produit retrouvé...).
      */
     @Transactional
     public ControlResponse resolve(UUID lineId, ResolveRequest req) {
+        resolveLine(lineId, req, false);
+        UUID controlId = jdbc.queryForObject("select control_id from stock_control_lines where id = ?", UUID.class, lineId);
+        return get(controlId);
+    }
+
+    /** @return résolution appliquée, ou {@code null} si l'écart était déjà traité (en lot seulement) */
+    private String resolveLine(UUID lineId, ResolveRequest req, boolean many) {
         List<Map<String, Object>> found = jdbc.queryForList("""
-                select l.id, l.control_id, l.product_id, l.product_name, l.diff, l.resolution, c.number
+                select l.id, l.control_id, l.product_id, l.product_name, l.diff, l.resolution, c.number, c.created_at
                 from stock_control_lines l join stock_controls c on c.id = l.control_id where l.id = ? for update of l
                 """, lineId);
         if (found.isEmpty()) {
@@ -386,6 +420,9 @@ public class StockControlService {
         }
         Map<String, Object> l = found.get(0);
         if (l.get("resolution") != null) {
+            if (many) {
+                return null;
+            }
             throw new ApiException(ErrorCode.CONFLICT, "Écart déjà traité");
         }
         BigDecimal diff = (BigDecimal) l.get("diff");
@@ -393,44 +430,33 @@ public class StockControlService {
         UUID productId = (UUID) l.get("product_id");
         String number = (String) l.get("number");
         String resolution = "KEPT";
-        if ("ADJUST".equals(req.action()) && diff.signum() != 0) {
-            Map<String, Object> p = jdbc.queryForMap("select units_per_box, retail_enabled from products where id = ?", productId);
-            int upb = Math.max(1, ((Number) p.get("units_per_box")).intValue());
-            boolean retail = Boolean.TRUE.equals(p.get("retail_enabled"));
-            BigDecimal abs = diff.abs();
-            int boxes = abs.setScale(0, RoundingMode.DOWN).intValue();
-            int units = retail ? abs.subtract(BigDecimal.valueOf(boxes)).multiply(BigDecimal.valueOf(upb))
-                    .setScale(0, RoundingMode.HALF_UP).intValue() : 0;
-            if (!retail && abs.compareTo(BigDecimal.valueOf(boxes)) != 0) {
-                boxes = abs.setScale(0, RoundingMode.HALF_UP).intValue();
-            }
-            if (boxes == 0 && units == 0) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Écart inférieur à une unité : gardez-le");
-            }
-            int sign = diff.signum();
-            String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim()
-                    : sign > 0 ? "FOUND" : "CORRECTION";
-            UUID batchId = req.batchId();
-            if (sign > 0 && batchId == null) {
-                List<UUID> ids = jdbc.queryForList("""
-                        select id from batches where product_id = ? and not blocked
-                        order by (expiry_date is null or expiry_date >= current_date) desc, expiry_date desc nulls last,
-                                 received_at desc limit 1
-                        """, UUID.class, productId);
-                if (ids.isEmpty()) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED,
-                            "Aucun lot pour ranger le surplus : faites une entrée de stock depuis la fiche de l'article");
-                }
-                batchId = ids.get(0);
-            }
-            stock.adjust(new StockDtos.AdjustmentRequest(productId, sign > 0 ? batchId : null, sign * boxes, sign * units,
-                    reason, "Contrôle de stock " + number + (req.note() == null || req.note().isBlank() ? "" : " · " + req.note().trim())));
+        String note = req.note() == null || req.note().isBlank() ? null : req.note().trim();
+        if ("ADJUST".equals(req.action())) {
             resolution = "ADJUSTED";
+            // un inventaire validé après le contrôle a déjà remis l'article à sa quantité comptée : on n'y retouche pas
+            Timestamp recount = jdbc.queryForObject("""
+                    select max(c.closed_at) from inventory_results r join inventory_campaigns c on c.id = r.campaign_id
+                    where r.product_id = ? and c.closed_at > ?
+                    """, Timestamp.class, productId, l.get("created_at"));
+            if (recount != null) {
+                note = "Recompté à l'inventaire du " + java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")
+                        .withZone(ZoneId.of("Africa/Dakar")).format(recount.toInstant()) + " : stock inchangé"
+                        + (note == null ? "" : " · " + note);
+            } else if (diff.signum() != 0) {
+                Map<String, Object> p = jdbc.queryForMap("select units_per_box, retail_enabled from products where id = ?", productId);
+                int upb = Boolean.TRUE.equals(p.get("retail_enabled")) ? Math.max(1, ((Number) p.get("units_per_box")).intValue()) : 1;
+                int diffUnits = diff.multiply(BigDecimal.valueOf(upb)).setScale(0, RoundingMode.HALF_UP).intValue();
+                String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim()
+                        : diff.signum() > 0 ? "FOUND" : "CORRECTION";
+                // stock = compté + mouvements faits depuis le contrôle (ventes, entrées), jamais négatif : aucun refus
+                stock.setTotalUnits(productId, current -> current + diffUnits, reason,
+                        "Contrôle de stock " + number + (note == null ? "" : " · " + note), "STOCK_CONTROL", controlId.toString());
+            }
         }
         jdbc.update("""
                 update stock_control_lines set resolution = ?, resolution_note = ?, resolved_by = ?, resolved_at = now()
                 where id = ?
-                """, resolution, req.note() == null ? null : req.note().trim(), TenantContext.actorName(), lineId);
+                """, resolution, note, TenantContext.actorName(), lineId);
         Integer open = jdbc.queryForObject("select count(*) from stock_control_lines where control_id = ? and diff <> 0 and resolution is null",
                 Integer.class, controlId);
         if (open != null && open == 0) {
@@ -438,7 +464,7 @@ public class StockControlService {
         }
         audit.record("STOCK_CONTROL_RESOLVED", "StockControl", controlId, Map.of("line", lineId.toString(),
                 "product", String.valueOf(l.get("product_name")), "diff", diff.toPlainString(), "resolution", resolution));
-        return get(controlId);
+        return resolution;
     }
 
     @Transactional(readOnly = true)

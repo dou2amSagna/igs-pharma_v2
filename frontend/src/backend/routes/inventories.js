@@ -127,6 +127,12 @@ async function detail(id) {
       countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
   });
   items.sort((a, b) => a.ProductName.localeCompare(b.ProductName, 'fr') || (a.ExpiryDate || '').localeCompare(b.ExpiryDate || ''));
+  // inventaire validé : le stock des lots a déjà pris les quantités comptées ; seuls les lots comptés restent à voir
+  if (c.status === 'CLOSED') {
+    const keep = items.filter((x) => x.counted !== null);
+    items.length = 0;
+    items.push(...keep);
+  }
   const done = items.filter((x) => x.counted !== null);
   const th = threshold();
   const price = Object.fromEntries(catalog.map((p) => [p.ProductID, p.PurchasePrice]));
@@ -164,6 +170,14 @@ async function detail(id) {
   }
   // garde-fou : articles comptés plusieurs fois (même lot, même date, même quantité ; ou même compteur au même rayon)
   const byPid = Object.fromEntries(catalog.map((p) => [p.ProductID, p]));
+  // résultat de la validation, en boîtes : attendu (stock au moment de la validation), compté, écart et valeur
+  const resultRows = ((results && results.results) || []).map((l, i) => {
+    const p = byPid[l.productId] || {};
+    const u = perBox(p);
+    return { key: i, ProductID: l.productId, ProductName: l.productName || p.ProductName || '', UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName,
+      LotNo: l.lotNumber || '', ExpiryDate: l.expiryDate || '', expected: Number(l.expectedUnits) / u, counted: Number(l.countedUnits) / u,
+      gap: Number(l.diffUnits) / u, value: Number(l.valueDiff) || 0 };
+  });
   const duplicates = (dupGroups || []).map((g) => {
     const p = byPid[g.productId] || {};
     return {
@@ -185,6 +199,7 @@ async function detail(id) {
     duplicates,
     owner: true,
     results,
+    resultRows,
     summary: {
       lots: items.length, counted: done.length, toCount: items.length - done.length, threshold: th, zeroUncounted: c.scope === 'FULL',
       overThreshold: done.filter((x) => Math.abs(x.gap) > th).length, pendingDecisions: 0,

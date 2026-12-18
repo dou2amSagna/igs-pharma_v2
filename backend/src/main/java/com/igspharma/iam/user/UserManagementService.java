@@ -72,8 +72,21 @@ public class UserManagementService {
 
     @Transactional
     public CreatedUserResponse create(UserDtos.CreateUserRequest req) {
+        Set<Role> wanted = resolveRoles(req.roleIds());
         if (byPharmacy()) {
-            throw new ApiException(ErrorCode.FORBIDDEN, "Les comptes sont créés par l'équipe IGS : demandez-le au support");
+            // le titulaire crée les comptes de son équipe ; un délégué (users:manage) ni titulaire ni profil plus large que lui
+            Actor a = actor();
+            if (!a.owner()) {
+                if (wanted.stream().anyMatch(r -> TITULAIRE.equals(r.getCode()))) {
+                    throw new ApiException(ErrorCode.FORBIDDEN, "Seul le titulaire peut créer un compte titulaire");
+                }
+                for (Role r : wanted) {
+                    if (!a.permissions().containsAll(r.getPermissions())) {
+                        throw new ApiException(ErrorCode.FORBIDDEN, "Le profil « " + r.getName()
+                                + " » donne des droits que vous n'avez pas : demandez au titulaire");
+                    }
+                }
+            }
         }
         Tenant tenant = currentTenant();
         if (tenant.getMaxUsers() != null && users.count() >= tenant.getMaxUsers()) {
@@ -86,7 +99,7 @@ public class UserManagementService {
         u.setUsername(req.username().trim().toLowerCase());
         applyProfile(u, req.firstName(), req.lastName(), req.email(), req.phone(), req.whatsapp(), req.matricule(),
                 req.jobTitle(), req.team(), req.language());
-        u.setRoles(resolveRoles(req.roleIds()));
+        u.setRoles(wanted);
         String temp = Tokens.temporaryPassword();
         Instant expires = Instant.now().plus(props.security().tempPasswordTtl());
         u.setPasswordHash(passwordEncoder.encode(temp));
@@ -182,15 +195,21 @@ public class UserManagementService {
                         .html());
     }
 
-    /** Le titulaire est prévenu par e-mail de chaque compte créé pour sa pharmacie (par l'équipe IGS). */
+    /** Le titulaire est prévenu par e-mail de chaque compte créé pour sa pharmacie (par l'équipe IGS ou un délégué). */
     private void accountCreatedOwnerEmail(Tenant tenant, User u) {
         if (u.getRoles().stream().anyMatch(r -> TITULAIRE.equals(r.getCode()))) {
             return;
         }
+        boolean fromPharmacy = byPharmacy();
+        if (fromPharmacy && actor().owner()) {
+            return; // créé par le titulaire lui-même
+        }
+        String by = fromPharmacy ? TenantContext.actorName() : "l'équipe IGS";
         owners.ifAvailable(o -> {
             String html = com.igspharma.notification.MailTemplates.card(tenant.getName(), "Nouveau compte créé")
                     .para("Un compte IGS Pharma vient d'être créé pour votre pharmacie. La personne a reçu ses accès "
-                            + (u.getEmail() == null || u.getEmail().isBlank() ? "par l'équipe IGS (pas d'e-mail sur son compte)." : "par e-mail."))
+                            + (u.getEmail() == null || u.getEmail().isBlank() ? "par " + by + " (pas d'e-mail sur son compte)." : "par e-mail.")
+                            + (fromPharmacy ? " Compte créé par " + by + "." : ""))
                     .row("Nom", u.fullName())
                     .row("Identifiant", u.getUsername())
                     .row("Profil", roleNames(u.getRoles()))

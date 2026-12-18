@@ -1,7 +1,7 @@
 <template>
   <div>
     <p class="fHint" style="margin-top:0">Écarts constatés à la caisse (« Contrôle stock ») : quantité comptée différente du stock du logiciel.
-      <b>Régulariser</b> ajuste le stock à la quantité comptée (mouvement tracé) ; <b>Garder</b> classe l'écart sans toucher au stock (erreur de comptage, produit retrouvé...).</p>
+      <b>Régulariser</b> met le stock à la quantité comptée (avec les ventes et entrées faites depuis le contrôle, mouvement tracé) ; <b>Garder</b> garde le stock du logiciel et classe l'écart.</p>
     <div class="rowFlex" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:end">
       <div class="seg">
         <button type="button" :class="{ on: open }" @click="open = true; load()">À traiter</button>
@@ -12,6 +12,10 @@
         <label class="dFld">Au <input v-model="to" type="date" @change="load"></label>
       </template>
       <span style="flex:1"></span>
+      <template v-if="canFix && openN">
+        <button class="btn primary sm" :disabled="busy" title="Mettre le stock à la quantité comptée pour tous les écarts à traiter" @click="fixAll"><AppIcon name="check" :size="14" />Régulariser tout ({{ openN }})</button>
+        <button class="btn secondary sm" :disabled="busy" title="Garder le stock du logiciel pour tous les écarts à traiter" @click="keepAll">Garder tout ({{ openN }})</button>
+      </template>
       <button class="btn secondary sm" :disabled="!rows || !rows.length" @click="print"><AppIcon name="print" :size="14" />Imprimer</button>
       <button class="btn ghost sm" @click="load"><AppIcon name="refresh" :size="14" />Actualiser</button>
     </div>
@@ -85,16 +89,35 @@ async function resolve(row, body, msg) {
     if (r) { ui.toast(msg); await load(); emit('changed'); pos.invalidate(); }
   } finally { busy.value = false; }
 }
-async function fix(row) {
-  const ok = await ui.confirm('Régulariser l\'écart', `Le stock de <b>${row.productName}</b> sera ${row.diff < 0 ? 'diminué' : 'augmenté'} de <b>${fmtNum(Math.abs(row.diff))}</b> (contrôle ${row.number}). Le mouvement est tracé.`, 'Ajuster le stock');
-  if (!ok) return;
-  resolve(row, { action: 'ADJUST', reason: row.diff < 0 ? 'CORRECTION' : 'FOUND', note: 'Contrôle ' + row.number }, 'Stock de ' + row.productName + ' ajusté.');
+// un clic suffit : le stock prend la quantité comptée (sans garde-fou), ou garde celle du logiciel
+function fix(row) {
+  resolve(row, { action: 'ADJUST', reason: row.diff < 0 ? 'CORRECTION' : 'FOUND' }, 'Stock de ' + row.productName + ' ajusté.');
 }
-async function keep(row) {
-  const f = await ui.form({ title: 'Garder le stock du logiciel', message: `L'écart sur <b>${row.productName}</b> sera classé sans modifier le stock.`, okLabel: 'Classer',
+const openRows = () => (rows.value || []).filter((r) => !r.resolution);
+async function many(action, note, msg) {
+  const ids = openRows().map((r) => r.lineId);
+  if (!ids.length) return;
+  busy.value = true;
+  try {
+    const r = await ui.run('Enregistrement...', () => java.post('/stock/controls/lines/resolve', { action, lineIds: ids, note: note || undefined }));
+    if (r) { ui.toast(msg(r)); await load(); emit('changed'); pos.invalidate(); }
+  } finally { busy.value = false; }
+}
+async function fixAll() {
+  const n = openRows().length;
+  const ok = await ui.confirm('Régulariser tout', `Le stock des <b>${n}</b> article(s) à traiter sera mis à la quantité comptée (ventes et entrées faites depuis comprises). Chaque mouvement est tracé.`, 'Tout régulariser');
+  if (!ok) return;
+  many('ADJUST', null, (r) => r.adjusted + ' écart(s) régularisé(s).');
+}
+async function keepAll() {
+  const n = openRows().length;
+  const f = await ui.form({ title: 'Garder tout le stock du logiciel', message: `Les <b>${n}</b> écart(s) à traiter seront classés sans modifier le stock.`, okLabel: 'Tout classer',
     fields: [{ key: 'note', label: 'Motif', type: 'select', value: 'Erreur de comptage', options: ['Erreur de comptage', 'Produit retrouvé ailleurs', 'Vente non encore saisie', 'Autre'] }, { key: 'more', label: 'Précision (facultatif)' }] });
   if (!f) return;
-  resolve(row, { action: 'KEEP', note: f.note + (f.more ? ' · ' + f.more : '') }, 'Écart classé.');
+  many('KEEP', f.note + (f.more ? ' · ' + f.more : ''), (r) => r.kept + ' écart(s) classé(s).');
+}
+function keep(row) {
+  resolve(row, { action: 'KEEP', note: 'Stock du logiciel gardé' }, 'Stock du logiciel gardé pour ' + row.productName + '.');
 }
 function print() {
   printList(open.value ? 'Écarts de stock à traiter' : 'Écarts de stock', rows.value.length + ' écart(s)',

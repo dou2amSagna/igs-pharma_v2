@@ -1,7 +1,5 @@
 package com.igspharma.iam.user;
 
-import com.igspharma.common.api.ApiException;
-import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.api.PageResponse;
 import com.igspharma.iam.Permission;
 import com.igspharma.iam.User;
@@ -12,6 +10,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -22,17 +21,19 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
 
 /**
- * Équipe de la pharmacie. Les comptes sont créés par l'équipe IGS (console) ; le titulaire affecte chaque personne à un
- * profil, change son profil, lui accorde ou retire des droits individuels, la suspend ou réinitialise son mot de passe.
+ * Équipe de la pharmacie. Le titulaire (ou un délégué users:manage, dans la limite de ses droits) crée les comptes, affecte
+ * chaque personne à un profil, change son profil, lui accorde ou retire des droits individuels, la suspend ou réinitialise
+ * son mot de passe. L'équipe IGS peut aussi créer des comptes depuis la console.
  * Les droits changés s'appliquent à la prochaine connexion ou au prochain renouvellement de session (quelques minutes).
  */
-@Tag(name = "Utilisateurs (pharmacie)", description = "Le titulaire affecte son équipe aux profils et ajuste les droits de chacun")
+@Tag(name = "Utilisateurs (pharmacie)", description = "Le titulaire crée les comptes de son équipe, les affecte aux profils et ajuste les droits de chacun")
 @SecurityRequirement(name = "bearer")
 @RestController
 @RequestMapping("/api/v1")
@@ -56,10 +57,11 @@ public class UserController {
         return service.get(id);
     }
 
-    @Operation(summary = "Création de compte : réservée à l'équipe IGS (console), refusée depuis la pharmacie")
+    @Operation(summary = "Créer un compte (mot de passe provisoire rendu à l'auteur et envoyé par e-mail)")
     @PostMapping("/users")
-    public UserDtos.CreatedUserResponse create() {
-        throw new ApiException(ErrorCode.FORBIDDEN, "Les comptes sont créés par l'équipe IGS : demandez-le au support");
+    @ResponseStatus(HttpStatus.CREATED)
+    public UserDtos.CreatedUserResponse create(@Valid @RequestBody UserDtos.CreateUserRequest req) {
+        return service.create(req);
     }
 
     @PutMapping("/users/{id}")

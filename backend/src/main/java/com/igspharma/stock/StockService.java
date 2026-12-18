@@ -259,6 +259,99 @@ public class StockService {
         return productStock(p.getId());
     }
 
+    /**
+     * Met le stock total de l'article à {@code targetUnits} (unités au détail ; boîtes sans vente au détail), sans
+     * garde-fou : régularisation d'un écart compté. Une entrée solde d'abord le stock négatif (lot « à régulariser »)
+     * puis va sur le lot le plus récent non bloqué (créé s'il n'y en a aucun) ; une sortie prend les unités en vrac puis
+     * les boîtes, du lot le plus proche de la péremption au plus lointain, lots bloqués en dernier. Rend l'écart appliqué.
+     *
+     * @param target stock voulu selon le stock actuel (lu sous verrou), ramené à zéro s'il est négatif
+     */
+    @Transactional
+    public int setTotalUnits(UUID productId, java.util.function.IntUnaryOperator target, String reason, String comment,
+                             String refType, String refId) {
+        return setTotalUnits(catalog.load(productId), target, reason, comment, refType, refId);
+    }
+
+    public int setTotalUnits(Product p, java.util.function.IntUnaryOperator target, String reason, String comment,
+                             String refType, String refId) {
+        int upb = p.effectiveUnitsPerBox();
+        List<Batch> locked = batches.lockByProductFefo(p.getId());
+        int current = locked.stream().mapToInt(b -> b.getSealedBoxes() * upb + b.getLooseUnits()).sum();
+        int targetUnits = Math.max(0, target.applyAsInt(current));
+        int delta = targetUnits - current;
+        if (delta > 0) {
+            int rest = delta;
+            for (Batch d : locked) {
+                int neg = -(d.getSealedBoxes() * upb + d.getLooseUnits());
+                if (!d.isDeficit() || neg <= 0 || rest == 0) {
+                    continue;
+                }
+                int left = neg - Math.min(rest, neg);
+                rest -= neg - left;
+                setLot(p, d, -(left / upb), -(left % upb), MovementType.ADJUSTMENT, reason, comment, refType, refId);
+            }
+            if (rest > 0) {
+                LocalDate today = LocalDate.now();
+                Batch b = locked.stream().filter(x -> !x.isDeficit() && !x.isBlocked())
+                        .max(Comparator.comparing((Batch x) -> x.getExpiryDate() == null || !x.getExpiryDate().isBefore(today))
+                                .thenComparing(Batch::getExpiryDate, Comparator.nullsFirst(Comparator.naturalOrder()))
+                                .thenComparing(Batch::getReceivedAt))
+                        .orElseGet(() -> {
+                            Batch n = new Batch();
+                            n.setProductId(p.getId());
+                            n.setPurchasePriceBox(p.getPurchasePriceBox());
+                            return n;
+                        });
+                setLot(p, b, b.getSealedBoxes() + rest / upb, b.getLooseUnits() + rest % upb, MovementType.ADJUSTMENT,
+                        reason, comment, refType, refId);
+            }
+        } else if (delta < 0) {
+            int need = -delta;
+            List<Batch> order = locked.stream().filter(x -> !x.isDeficit())
+                    .sorted(Comparator.comparing(Batch::isBlocked)).toList(); // tri stable : FEFO gardé
+            for (Batch b : order) {
+                int inLot = b.getSealedBoxes() * upb + b.getLooseUnits();
+                if (need == 0 || inLot <= 0) {
+                    continue;
+                }
+                int take = Math.min(need, inLot);
+                need -= take;
+                int fromLoose = Math.min(take, Math.max(0, b.getLooseUnits()));
+                int rest = take - fromLoose;
+                int boxesOut = rest / upb;
+                int partial = rest % upb;
+                if (partial > 0) {
+                    // boîte ouverte pour sortir le reste au détail
+                    b.setSealedBoxes(b.getSealedBoxes() - 1);
+                    b.setLooseUnits(b.getLooseUnits() + upb);
+                    record(p.getId(), b.getId(), MovementType.DECONDITION, -1, upb, null, "Déconditionnement automatique",
+                            refType, refId);
+                }
+                setLot(p, b, b.getSealedBoxes() - boxesOut, b.getLooseUnits() - fromLoose - partial, MovementType.ADJUSTMENT,
+                        reason, comment, refType, refId);
+            }
+        }
+        if (delta != 0) {
+            audit.record("STOCK_ADJUSTED", "Product", p.getId(), Map.of("unitsDelta", delta, "targetUnits", targetUnits,
+                    "reason", reason == null ? "" : reason));
+        }
+        return delta;
+    }
+
+    /** Nouvelles quantités d'un lot, mouvement tracé pour la différence. */
+    private void setLot(Product p, Batch b, int sealed, int loose, MovementType type, String reason, String comment,
+                        String refType, String refId) {
+        int db = sealed - b.getSealedBoxes();
+        int du = loose - b.getLooseUnits();
+        b.setSealedBoxes(sealed);
+        b.setLooseUnits(loose);
+        batches.save(b);
+        if (db != 0 || du != 0) {
+            record(p.getId(), b.getId(), type, db, du, reason, comment, refType, refId);
+        }
+    }
+
     @Transactional
     public ProductStock decondition(StockDtos.DeconditionRequest req) {
         Batch b = batches.findById(req.batchId()).orElseThrow(() -> ApiException.notFound("Lot"));
