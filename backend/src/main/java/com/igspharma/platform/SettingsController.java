@@ -1,6 +1,8 @@
 package com.igspharma.platform;
 
 import com.igspharma.audit.AuditService;
+import com.igspharma.common.api.ApiException;
+import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.tenant.TenantContext;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.branding.BrandingService;
@@ -16,15 +18,22 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -120,6 +129,35 @@ public class SettingsController {
     @PutMapping("/documents")
     public BrandingService.BrandingResponse documents(@Valid @RequestBody BrandingService.DocumentSettingsRequest req) {
         return branding.updateDocumentSettings(req);
+    }
+
+    @Operation(summary = "Titulaire : logo, signature ou cachet de la pharmacie (PNG, JPEG ou WEBP, 4 Mo)")
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    @PostMapping(value = "/branding/{kind}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public BrandingService.BrandingResponse uploadImage(@PathVariable String kind, @RequestParam("file") MultipartFile file) {
+        return branding.setImage(imageKind(kind), file);
+    }
+
+    @Operation(summary = "Titulaire : retirer le logo, la signature ou le cachet")
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    @DeleteMapping("/branding/{kind}")
+    public BrandingService.BrandingResponse removeImage(@PathVariable String kind) {
+        return branding.setImage(imageKind(kind), null);
+    }
+
+    @Operation(summary = "Titulaire : représentant légal et mention au-dessus de la signature")
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    @PutMapping("/branding/signature-text")
+    public BrandingService.BrandingResponse signatureText(@Valid @RequestBody BrandingService.SignatureTextRequest req) {
+        return branding.setSignatureText(req);
+    }
+
+    private static BrandingService.ImageKind imageKind(String kind) {
+        try {
+            return BrandingService.ImageKind.valueOf(kind.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Image inconnue : logo, signature ou stamp");
+        }
     }
 
     @Operation(summary = "Billets et pièces proposés au comptage de caisse (ouverture / fermeture)")

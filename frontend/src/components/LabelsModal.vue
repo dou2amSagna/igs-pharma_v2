@@ -19,6 +19,7 @@
               <label class="chk"><input v-model="show.price" type="checkbox"> Prix</label>
               <label class="chk"><input v-model="show.unit" type="checkbox"> Prix au détail</label>
               <label class="chk"><input v-model="show.exp" type="checkbox"> Péremption</label>
+              <label class="chk"><input v-model="show.recv" type="checkbox"> Date de réception</label>
               <label class="chk"><input v-model="show.shop" type="checkbox"> Nom de la pharmacie</label>
               <label class="chk"><input v-model="show.code" type="checkbox"> Code en clair</label>
             </div></div>
@@ -64,7 +65,7 @@
 // Étiquettes : planche A4 (65 ou 24) ou rouleau ; code-barres, QR code ou les deux, avec nom, prix et péremption.
 // Aperçu de l'étiquette et de la page, cases déjà utilisées d'une planche entamée à sauter.
 import { fold, searchWords, matchesAll } from '../utils/search.js';
-import { ref, reactive, computed, watch } from 'vue';
+import { ref, reactive, computed, watch, onMounted } from 'vue';
 import AppModal from './AppModal.vue';
 import AppIcon from './AppIcon.vue';
 import DocPreview from './DocPreview.vue';
@@ -83,7 +84,7 @@ const ui = useUi();
 const m = (v) => money(v, session.settings);
 const saved = (() => { try { return JSON.parse(localStorage.getItem('igs-labels') || '{}'); } catch (e) { return {}; } })();
 const fmt = ref(saved.fmt || 'a4-65'), q = ref(''), codeMode = ref(saved.code || 'bar');
-const show = reactive({ name: true, price: true, shop: false, exp: false, unit: false, code: true, ...(saved.show || {}) });
+const show = reactive({ name: true, price: true, shop: false, exp: false, recv: false, unit: false, code: true, ...(saved.show || {}) });
 const qty = reactive(Object.fromEntries(props.preselect.map((id) => [id, 1])));
 const used = reactive([]);
 const focusId = ref(props.preselect[0] || '');
@@ -97,6 +98,9 @@ const LAYOUT = {
   'roll-40x30': { w: 40, h: 30 }, 'roll-50x25': { w: 50, h: 25 }, 'roll-58x40': { w: 58, h: 40 }
 };
 const L = computed(() => LAYOUT[fmt.value]);
+// nom de la pharmacie : relu sur le serveur si ce poste n'a gardé que la valeur par défaut (session ouverte sans réponse du serveur)
+const shopName = computed(() => session.settings.BusinessName || '');
+onMounted(() => { if (!session.settings.TenantCode || session.settings.BusinessName === 'IGS Pharma') session.reloadSettings(); });
 const perPage = computed(() => (L.value.cols ? L.value.cols * L.value.rows : 1));
 const zoom = computed(() => Math.min(3, 250 / (L.value.w * 3.78)));
 // texte de recherche des articles calculé une fois par liste (sans accents, nom + code-barres + code)
@@ -134,12 +138,16 @@ function label(p) {
   const bar = codeMode.value === 'bar' || codeMode.value === 'both';
   const lv = packLevels(p)[0];
   const unit = show.unit && lv ? unitInfo(p, 'L1') : null;
-  const txt = (show.shop ? `<div class="shop">${esc(session.settings.BusinessName)}</div>` : '') +
-    (show.name ? `<div class="nm">${esc(p.ProductName)}</div>` : '') +
+  const shop = show.shop ? `<div class="shop">${esc(shopName.value)}</div>` : '';
+  // péremption et date de réception (dernier arrivage encore en stock) sur une ligne
+  const dates = [show.exp && p.ExpiryDate ? 'Exp. ' + fmtDate(p.ExpiryDate) : '', show.recv && p.LastReceived ? 'Reçu le ' + fmtDate(p.LastReceived) : ''].filter(Boolean).join(' · ');
+  const txt = (show.name ? `<div class="nm">${esc(p.ProductName)}</div>` : '') +
     (show.price ? `<div class="pr">${esc(m(p.SellingPrice))}${unit ? `<small> · ${esc(m(unit.price))}/${esc(unit.name)}</small>` : ''}</div>` : '') +
-    (show.exp && p.ExpiryDate ? `<div class="ex">Exp. ${esc(fmtDate(p.ExpiryDate))}</div>` : '') +
+    (dates ? `<div class="ex">${esc(dates)}</div>` : '') +
     (bar ? `<div class="bc">${code128Svg(code, { height: small ? 34 : 40, showText: show.code && !qr })}</div>` : show.code && code ? `<div class="cd">${esc(code)}</div>` : '');
-  return `<div class="lb${qr ? ' q' : ''}">${qr ? `<div class="qr">${qrSvg(code, 200)}</div>` : ''}<div class="tx">${txt}</div></div>`;
+  // avec le QR code, le nom de la pharmacie prend toute la largeur en haut (il ne déborde plus à droite du texte)
+  if (qr) return `<div class="lb q col">${shop}<div class="row"><div class="qr">${qrSvg(code, 200)}</div><div class="tx">${txt}</div></div></div>`;
+  return `<div class="lb"><div class="tx">${shop}${txt}</div></div>`;
 }
 function css() {
   const Lv = L.value;
@@ -148,8 +156,9 @@ function css() {
     `.lb{width:${Lv.w}mm;height:${Lv.h}mm;padding:1.2mm 1.5mm;overflow:hidden;display:flex;gap:1.4mm;align-items:stretch;text-align:center;background:#fff}` +
     '.lb.q{text-align:left}.tx{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between}' +
     `.qr{flex:none;height:100%;aspect-ratio:1;max-width:${Math.round(Lv.w * 0.45)}mm;display:flex;align-items:center}.qr svg{width:100%;height:auto}` +
-    `.shop{font-size:${s ? 5 : 6.5}pt;color:#333;white-space:nowrap;overflow:hidden}.nm{font-size:${s ? 6.5 : 8}pt;font-weight:bold;line-height:1.1;max-height:2.3em;overflow:hidden}` +
-    `.pr{font-size:${s ? 8 : 11}pt;font-weight:bold}.pr small{font-size:.7em;font-weight:normal}.ex{font-size:6pt}.cd{font-size:${s ? 5.5 : 6.5}pt;letter-spacing:.3px}` +
+    '.lb.col{flex-direction:column;gap:.5mm}.lb.col .row{flex:1;min-height:0;display:flex;gap:1.4mm;align-items:stretch}.lb.col .shop{flex:none;text-align:center}' +
+    `.shop{font-size:${s ? 5 : 6.5}pt;color:#333;line-height:1.1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.nm{flex:none;font-size:${s ? 6.5 : 8}pt;font-weight:bold;line-height:1.1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}` +
+    `.pr{flex:none;font-size:${s ? 8 : 11}pt;font-weight:bold;line-height:1.1}.pr small{font-size:.7em;font-weight:normal}.ex{font-size:${s ? 5 : 6}pt;line-height:1.1}.cd{font-size:${s ? 5.5 : 6.5}pt;letter-spacing:.3px}` +
     `.bc{flex:1;min-height:4mm;max-height:${s ? 8 : 13}mm;display:flex;align-items:flex-end;justify-content:center}.bc svg{max-width:100%;height:100%}`;
 }
 /** Document à imprimer (le même sert à l'aperçu de la page : à l'écran les étiquettes sont entourées de pointillés). */

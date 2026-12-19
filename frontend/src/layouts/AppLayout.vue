@@ -64,6 +64,7 @@
               <div v-show="accOpen(n)" class="accBody">
                 <router-link v-for="c in n.children" :key="c.path" :to="'/' + c.path" class="navItem sub" :class="{ offDim: !off.online && !OFFLINE_OK.includes(c.module) }" active-class="active" @click="sideOpen = false">
                   <span class="nIc"><AppIcon :name="c.icon" :size="15" /></span>{{ c.label }}
+                  <span v-if="c.path === 'orders' && pos.heldCount" class="badge">{{ pos.heldCount }}</span>
                 </router-link>
               </div>
             </div>
@@ -271,7 +272,7 @@ const navItems = computed(() => {
   const groups = {};
   NAV.forEach((n) => {
     if (n.sec) { pending = n; return; }
-    if (n.accordion) { groups[n.accordion] = { acc: true, key: n.accordion, label: n.label, icon: n.icon, children: [] }; return; }
+    if (n.accordion) { groups[n.accordion] = { acc: true, key: n.accordion, label: n.label, icon: n.icon, open: !!n.open, children: [] }; return; }
     if (!session.sees(n)) return;
     if (n.parent && groups[n.parent]) {
       const g = groups[n.parent];
@@ -285,12 +286,13 @@ const navItems = computed(() => {
     if (pending) { out.push(pending); pending = null; }
     out.push(n);
   });
-  return out;
+  // menu déroulant d'une seule page autorisée (ex. caissier) : la page s'affiche directement
+  return out.map((x) => (x.acc && x.children.length === 1 ? x.children[0] : x));
 });
 
 const accState = ref(JSON.parse(localStorage.getItem('igs.navAcc') || '{}'));
 const accActive = (g) => g.children.some((c) => route.path === '/' + c.path);
-const accOpen = (g) => (accState.value[g.key] !== undefined ? accState.value[g.key] : accActive(g));
+const accOpen = (g) => (accState.value[g.key] !== undefined ? accState.value[g.key] : accActive(g) || g.open);
 function toggleAcc(g) {
   accState.value = { ...accState.value, [g.key]: !accOpen(g) };
   localStorage.setItem('igs.navAcc', JSON.stringify(accState.value));

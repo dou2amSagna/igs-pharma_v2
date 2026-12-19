@@ -4,7 +4,7 @@
 import QRCode from 'qrcode';
 import { money, fmtDate } from './format.js';
 import { numberToWords } from './print.js';
-import { INVOICE_CSS } from './invoiceDoc.js';
+import { INVOICE_CSS, sigImagesHtml } from './invoiceDoc.js';
 
 export const FI_TYPES = [
   { k: 'FM', l: 'Facture', t: 'FACTURE', noL: 'Facture n°', f: true, art: 'la présente facture', cli: 'Facturé à', due: 'Échéance' },
@@ -97,7 +97,6 @@ export function manualHtml(d, s = {}) {
   const C = calcDoc(d);
   const c1 = s.DocumentColor || '#14B8A6';
   const logo = s.LogoImageURL ? absUrl(s.LogoImageURL) : '';
-  const stamp = d.stamp && s.StampImageURL ? absUrl(s.StampImageURL) : '';
   const tagline = s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ');
   const ids = [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCCM ' + s.RCCM : ''].filter(Boolean).join(' · ');
   const hasR = d.lines.some((l) => !l.title && nz(l.r));
@@ -131,7 +130,7 @@ ${C.disc ? `<div class="r"><span>Remise</span><b>-${n0(C.disc)}</b></div>` : ''}
 ${nz(d.tva) ? `<div class="r"><span>${esc(s.TaxName || 'TVA')} ${nq(d.tva)} %</span><b>${n0(C.tvaAmt)}</b></div>` : ''}
 <div class="r tot"><span>${d.type === 'AV' ? 'Total de l\'avoir' : nz(d.tva) ? 'Total TTC' : 'Total'}</span><b>${esc(m(C.total))}</b></div>
 ${C.paid ? `<div class="r"><span>Acompte reçu</span><b>-${n0(C.paid)}</b></div><div class="r"><span><b>Reste à payer</b></span><b>${esc(m(C.rest))}</b></div>` : ''}
-<div class="ivSig"><div class="ivSigT">Signature et cachet</div>${stamp ? `<img src="${esc(stamp)}" alt="cachet">` : '<div style="height:64px"></div>'}<div class="ivSigL">${esc([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', '))}</div></div>
+<div class="ivSig"><div class="ivSigT">Signature et cachet</div>${d.stamp ? sigImagesHtml(s) : '<div style="height:64px"></div>'}<div class="ivSigL">${esc([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', '))}</div></div>
 </div></div>
 ${d.words ? `<div class="ivWords">${esc(wordsSentence(d, s))}</div>` : ''}
 ${d.status === 'Annulée' ? '<div class="ivStamp void">ANNULÉ</div>' : d.status === 'Payée' && d.type !== 'DV' && d.type !== 'PF' ? '<div class="ivStamp paid">PAYÉ</div>' : ''}

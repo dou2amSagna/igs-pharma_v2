@@ -1,6 +1,7 @@
 <template>
   <PageHead title="Gestion des stocks" sub="Quantités par lot (FEFO), stock au rayon et en réserve, transferts, écarts constatés, mouvements, audit d'un produit et ventes hors stock.">
     <button v-if="session.canWrite('inventory')" class="btn primary" @click="openAdjust()"><AppIcon name="updown" :size="15" />Mouvement de stock</button>
+    <button v-if="session.canWrite('inventory')" class="btn secondary" title="Recompter un produit au rayon avec un téléphone : le stock devient ce compte" @click="phoneAdjOpen = true"><AppIcon name="phone" :size="15" />Ajuster le stock</button>
     <button class="btn secondary" @click="zonesOpen = true"><AppIcon name="layers" :size="15" />Rayons</button>
     <button class="btn secondary" @click="load(true)"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
@@ -163,6 +164,7 @@
   </AppModal>
 
   <ZonesModal v-if="zonesOpen" @close="zonesOpen = false; load(true)" />
+  <StockAdjustPhoneModal v-if="phoneAdjOpen" @close="phoneAdjOpen = false; load(true)" />
   <ReserveModal v-if="reserveFor" :product="reserveFor" @close="reserveFor = null" @changed="onReserveChanged" />
 </template>
 
@@ -174,6 +176,7 @@ import AppModal from '../components/AppModal.vue';
 import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import ZonesModal from '../components/ZonesModal.vue';
+import StockAdjustPhoneModal from '../components/stock/StockAdjustPhoneModal.vue';
 import ReserveModal from '../components/pos/ReserveModal.vue';
 import ShelfReserveTab from '../components/stock/ShelfReserveTab.vue';
 import TransfersTab from '../components/stock/TransfersTab.vue';
@@ -238,6 +241,7 @@ const lots = ref(null);
 const recallRows = ref(null);
 const recallLot = ref('');
 const zonesOpen = ref(false);
+const phoneAdjOpen = ref(false); // Ajuster le stock : QR code pour un téléphone
 const fStatus = ref('');
 const fZone = ref('');
 const fExp = ref('');

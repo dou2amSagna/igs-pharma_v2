@@ -5,7 +5,6 @@
     <div class="settGrid">
       <div v-if="sec('org')" class="card"><div class="cardHead"><h3><AppIcon name="box" :size="16" /> Identité de la pharmacie</h3></div><div class="cardBody">
         <div class="field"><label>Nom de la pharmacie</label><input v-model="s.BusinessName" type="text"></div>
-        <div class="field"><label>URL du logo (reçus + bandeau)</label><input v-model="s.LogoImageURL" type="text"></div>
         <div class="field"><label>URL de l'image de connexion</label><input v-model="s.LoginImageURL" type="text"></div>
         <div class="fGrid"><div class="field"><label>NINEA</label><input v-model="s.TaxID" type="text"></div><div class="field"><label>RCCM</label><input v-model="s.RCCM" type="text"></div></div>
         <div class="fGrid"><div class="field"><label>Représentant légal (signe les contrats de travail)</label><input v-model="s.OwnerName" type="text" placeholder="Dr Aminata Diop, pharmacien titulaire"></div><div class="field"><label>Ville (« Fait à … »)</label><input v-model="s.City" type="text"></div></div>
@@ -30,13 +29,17 @@
         <div class="field"><label>Horaires de l'assistance</label><input v-model="s.SupportHours" type="text" placeholder="Lundi au samedi, 8 h - 20 h"></div>
       </div></div>
 
-      <div v-if="sec('docs')" class="card"><div class="cardHead"><h3><AppIcon name="edit" :size="16" /> Cachet et signature</h3></div><div class="cardBody">
-        <p class="fHint" style="margin-top:0">Imprimés dans la case « Signature et cachet » des factures A4, proformas et bulletins de paie validés. Photographiez-les sur une feuille blanche bien à plat ; un PNG à fond transparent rend le mieux. Une image de signature n'est pas une signature électronique : pour un contrat, signez à la main.</p>
-        <div class="field"><label>Cachet / signature (image PNG transparente) pour les factures A4, proformas et bulletins</label>
-          <div class="rowFlex"><input v-model="s.StampImageURL" type="text" placeholder="téléversez l'image du cachet"><button type="button" class="btn secondary sm" @click="stampEl.click()"><AppIcon name="upload" :size="14" />Téléverser</button></div>
-          <input ref="stampEl" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" @change="uploadStamp">
-          <img v-if="s.StampImageURL" :src="assetUrl(s.StampImageURL)" alt="cachet" style="max-height:80px;margin-top:6px;transform:rotate(-6deg)"></div>
-        <div class="field"><label>Mention au-dessus du cachet</label><input v-model="s.SignatureLabel" type="text"></div>
+      <div v-if="sec('org') || sec('docs')" class="card"><div class="cardHead"><h3><AppIcon name="edit" :size="16" /> Logo, signature et cachet</h3></div><div class="cardBody">
+        <p class="fHint" style="margin-top:0">Gardés sur le serveur : ils s'impriment sur les factures, proformas, lettres administratives, rapports et audits, depuis tous les postes. PNG à fond transparent conseillé (4 Mo au plus) ; photographiez la signature et le cachet sur une feuille blanche bien à plat. Une image de signature n'est pas une signature électronique : pour un contrat, signez à la main.</p>
+        <div class="brandImgs">
+          <div v-for="b in BRAND_IMGS" :key="b.k" class="brandImg">
+            <b>{{ b.label }}</b><small>{{ b.hint }}</small>
+            <div class="brandPrev"><img v-if="s[b.key]" :src="assetUrl(s[b.key])" :alt="b.label" :style="b.k === 'stamp' ? 'transform:rotate(-6deg)' : ''"><small v-else>Aucun</small></div>
+            <div class="rowFlex" style="gap:5px;justify-content:center"><button type="button" class="btn secondary sm" @click="pickImg(b.k)"><AppIcon name="upload" :size="14" />{{ s[b.key] ? 'Remplacer' : 'Téléverser' }}</button><button v-if="s[b.key]" type="button" class="btn ghost sm" @click="dropImg(b)">Retirer</button></div>
+          </div>
+        </div>
+        <input ref="imgEl" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" @change="uploadImg">
+        <div class="field"><label>Mention sous la signature</label><input v-model="s.SignatureLabel" type="text" placeholder="Le pharmacien titulaire"></div>
       </div></div>
 
       <div v-if="sec('security')" class="card"><div class="cardHead"><h3><AppIcon name="shield" :size="16" /> Accès du support</h3></div><div class="cardBody">
@@ -153,14 +156,47 @@ const canWa = (() => { const p = (session.permissions && session.permissions.jav
 const pos = usePos();
 const ui = useUi();
 const s = ref(null);
-const stampEl = ref(null);
-async function uploadStamp(e) {
-  const f = e.target.files[0];
-  if (!f) return;
-  if (f.size > 3 * 1024 * 1024) { ui.toast('Image de 3 Mo au plus.', true); return; }
+// logo, signature et cachet : envoyés tout de suite au serveur (pas besoin d'« Enregistrer les paramètres »)
+const BRAND_IMGS = [
+  { k: 'logo', key: 'LogoImageURL', label: 'Logo', hint: 'En-tête des documents, reçus et bandeau' },
+  { k: 'signature', key: 'SignatureImageURL', label: 'Signature', hint: 'Case « Signature et cachet »' },
+  { k: 'stamp', key: 'StampImageURL', label: 'Cachet', hint: 'Posé sous la signature' }
+];
+const imgEl = ref(null);
+let imgKind = '';
+function pickImg(k) { imgKind = k; imgEl.value.value = ''; imgEl.value.click(); }
+// photo du téléphone (souvent 3 à 8 Mo) : ramenée à 900 px, assez pour l'impression, légère dans les PDF envoyés
+async function shrinkImage(f, max = 900) {
   const b = await fileToBase64(f);
-  const up = await ui.run('Envoi du cachet...', () => api.post('/uploads', { name: b.name, type: b.type, base64: b.base64 }));
-  if (up) { s.value.StampImageURL = up.url; ui.toast('Cachet téléversé : enregistrez les paramètres.'); }
+  try {
+    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = 'data:' + b.type + ';base64,' + b.base64; });
+    const k = Math.min(1, max / Math.max(img.width, img.height));
+    if (k === 1 && f.size < 600 * 1024) return b;
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const type = b.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+    return { name: b.name.replace(/\.\w+$/, '') + (type === 'image/jpeg' ? '.jpg' : '.png'), type, base64: c.toDataURL(type, 0.9).split(',')[1] };
+  } catch (e) { return b; }
+}
+function applyImages(data) {
+  session.setSettings({ ...session.settings, ...data });
+  BRAND_IMGS.forEach((b) => { s.value[b.key] = data[b.key] || ''; });
+}
+async function uploadImg(e) {
+  const f = e.target.files[0];
+  if (!f || !imgKind) return;
+  if (f.size > 15 * 1024 * 1024) { ui.toast('Image de 15 Mo au plus.', true); return; }
+  const b = await shrinkImage(f);
+  if (b.base64.length * 0.75 > 4 * 1024 * 1024) { ui.toast('Image trop lourde (4 Mo au plus après réduction).', true); return; }
+  const label = BRAND_IMGS.find((x) => x.k === imgKind).label;
+  const r = await ui.run('Envoi : ' + label.toLowerCase() + '...', () => api.post('/settings/branding-image', { kind: imgKind, name: b.name, type: b.type, base64: b.base64 }));
+  if (r) { applyImages(r.data); ui.toast(label + ' enregistré(e) pour tous les postes.'); }
+}
+async function dropImg(b) {
+  if (!(await ui.confirm('Retirer : ' + b.label.toLowerCase(), 'Les prochains documents seront imprimés sans cette image.', 'Retirer', true))) return;
+  const r = await ui.run('...', () => api.del('/settings/branding-image/' + b.k));
+  if (r) { applyImages(r.data); ui.toast(b.label + ' retiré(e).'); }
 }
 
 const sup = ref(null);
@@ -180,3 +216,11 @@ function testPrint() {
   );
 }
 </script>
+
+<style scoped>
+.brandImgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.brandImg { display: grid; gap: 5px; justify-items: center; text-align: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--softer); }
+.brandImg small { color: var(--muted); font-size: 11px; }
+.brandPrev { display: grid; place-items: center; width: 100%; height: 86px; background: #fff; border: 1px dashed var(--line2); border-radius: 9px; }
+.brandPrev img { max-width: 92%; max-height: 76px; object-fit: contain; }
+</style>

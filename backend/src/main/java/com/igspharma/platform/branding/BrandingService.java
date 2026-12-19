@@ -20,11 +20,20 @@ public class BrandingService {
     private static final String COLOR = "^#[0-9A-Fa-f]{6}$";
 
     public record BrandingResponse(String primaryColor, String secondaryColor, String documentColor,
-                                   UUID logoMediaId, UUID logoMonoMediaId, String legalMentions, String footerText) {
+                                   UUID logoMediaId, UUID logoMonoMediaId, String legalMentions, String footerText,
+                                   UUID signatureMediaId, UUID stampMediaId, String signatureLabel, String ownerName) {
         static BrandingResponse of(TenantBranding b) {
             return new BrandingResponse(b.getPrimaryColor(), b.getSecondaryColor(), b.getDocumentColor(),
-                    b.getLogoMediaId(), b.getLogoMonoMediaId(), b.getLegalMentions(), b.getFooterText());
+                    b.getLogoMediaId(), b.getLogoMonoMediaId(), b.getLegalMentions(), b.getFooterText(),
+                    b.getSignatureMediaId(), b.getStampMediaId(), b.getSignatureLabel(), b.getOwnerName());
         }
+    }
+
+    /** Images de la pharmacie que le titulaire téléverse lui-même. */
+    public enum ImageKind { LOGO, SIGNATURE, STAMP }
+
+    /** Représentant légal (contrats, lettres) et mention au-dessus de la signature. */
+    public record SignatureTextRequest(@Size(max = 160) String ownerName, @Size(max = 160) String signatureLabel) {
     }
 
     /** Console : identité visuelle et mentions. */
@@ -80,6 +89,30 @@ public class BrandingService {
         }
         repository.save(b);
         audit.record("LOGO_UPDATED", "TenantBranding", b.getTenantId(), Map.of("monochrome", monochrome));
+        return BrandingResponse.of(b);
+    }
+
+    /** Logo, signature ou cachet téléversé depuis Administration › Organisation ; {@code file} null = image retirée. */
+    @Transactional
+    public BrandingResponse setImage(ImageKind kind, MultipartFile file) {
+        TenantBranding b = load();
+        UUID id = file == null ? null : media.storeImage(file, kind.name(), b.getTenantId().toString(), false).id();
+        switch (kind) {
+            case LOGO -> b.setLogoMediaId(id);
+            case SIGNATURE -> b.setSignatureMediaId(id);
+            case STAMP -> b.setStampMediaId(id);
+        }
+        repository.save(b);
+        audit.record(kind.name() + (id == null ? "_REMOVED" : "_UPDATED"), "TenantBranding", b.getTenantId(), Map.of());
+        return BrandingResponse.of(b);
+    }
+
+    @Transactional
+    public BrandingResponse setSignatureText(SignatureTextRequest req) {
+        TenantBranding b = load();
+        b.setOwnerName(req.ownerName() == null || req.ownerName().isBlank() ? null : req.ownerName().trim());
+        b.setSignatureLabel(req.signatureLabel() == null || req.signatureLabel().isBlank() ? null : req.signatureLabel().trim());
+        repository.save(b);
         return BrandingResponse.of(b);
     }
 

@@ -86,7 +86,7 @@ function print() {
     + ', annulations +' + q(r.cancellations) + (r.internal ? ', internes ' + q(r.internal) : '') + ', finale ' + q(r.last),
   ['Date', 'Action', 'Lot', 'Qté', 'Solde', 'Motif', 'Référence', 'Par'],
   rows.value.map((x) => [at(x.at), x.typeLabel, x.lotNumber || '', (x.qty > 0 ? '+' : '') + fmtNum(x.qty), fmtNum(x.balance), x.detail, x.reference || '', x.userName || '']),
-  session.settings, { landscape: true, num: [3, 4] });
+  session.settings, { landscape: true, num: [3, 4], stamp: true });
 }
 /** Ouvre l'audit d'un produit précis (depuis la liste des produits). */
 function open(p) { label.value = p.ProductName; productId.value = p.ProductID; load(); }

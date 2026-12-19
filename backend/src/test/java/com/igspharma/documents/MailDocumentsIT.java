@@ -234,9 +234,13 @@ class MailDocumentsIT extends IntegrationTest {
     @Test
     void everyServerPdfIsSignedIgsPharma() {
         String a4 = "<html><head><style>@page { size: A4; @bottom-center { content: counter(page); } }</style></head><body>x</body></html>";
-        assertThat(PdfService.sign(a4)).contains("@bottom-right").contains(PdfService.SIGNATURE);
+        assertThat(PdfService.sign(a4)).contains("@bottom-right").contains("une solution de <b>DIXIT Groupe</b>")
+                .contains("data:image/png;base64,");
+        // la marge basse avec l'élément courant (texte + trame) se rend sans erreur, comme le ticket
+        assertThat(new PdfService().renderHtml(a4, "signature-a4")).isNotEmpty();
+        assertThat(new PdfService().renderHtml("<html><head></head><body>ticket</body></html>", "signature-ticket")).isNotEmpty();
         String ticket = "<html><head></head><body>ticket</body></html>";
-        assertThat(PdfService.sign(ticket)).contains("Généré par <b>IGS Pharma</b>").endsWith("</body></html>");
+        assertThat(PdfService.sign(ticket)).contains("<b>IGS Pharma</b> - une solution de <b>DIXIT Groupe</b>").endsWith("</body></html>");
         assertThat(PdfService.sign(PdfService.sign(ticket))).isEqualTo(PdfService.sign(ticket));
     }
 

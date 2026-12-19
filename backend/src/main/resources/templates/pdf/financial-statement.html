@@ -25,6 +25,7 @@
         <td class="right">
             <h1>Résumé financier</h1>
             <div th:text="${h.name()}"/>
+            <div class="muted" th:if="${!h.legalIds().isEmpty()}" th:text="${h.legalIds()}"/>
             <div><strong th:text="${periodLabel}"/></div>
             <div class="muted" th:text="${'Édité le ' + f.dateTime(now)}"/>
         </td>
@@ -93,5 +94,13 @@
     <tr><td>Fournisseurs payés</td><td class="right" th:text="${'− ' + f.money(suppliers.get('total'))}"/></tr>
     <tr class="total"><td>Trésorerie de la période</td><td class="right" th:text="${f.money(treasury)}"/></tr>
 </table>
+<div th:if="${h.hasSeal() or h.signer() != null}" style="width: 84mm; margin-left: auto; margin-top: 12px; text-align: center; page-break-inside: avoid;">
+    <div class="muted">Signature et cachet</div>
+    <table th:if="${h.hasSeal()}" style="width: 100%; border-collapse: collapse;"><tr>
+        <td th:if="${h.signature() != null}" style="text-align: center; vertical-align: middle; padding: 2px; border: 0;"><img th:src="${h.signature()}" style="max-width: 40mm; max-height: 20mm;"/></td>
+        <td th:if="${h.stamp() != null}" style="text-align: center; vertical-align: middle; padding: 2px; border: 0;"><img th:src="${h.stamp()}" style="max-width: 36mm; max-height: 28mm;"/></td>
+    </tr></table>
+    <div class="muted" th:if="${h.signer() != null}" th:text="${h.signer()}"/>
+</div>
 </body>
 </html>

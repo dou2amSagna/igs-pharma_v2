@@ -7,6 +7,15 @@ import { numberToWords } from './print.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const absUrl = (u) => (u && u.startsWith('/') ? location.origin + u : u);
+
+/** Case « Signature et cachet » : cachet (incliné) et signature posée dessus ; vide = place laissée pour signer à la main. */
+export function sigImagesHtml(s) {
+  const stamp = s.StampImageURL ? absUrl(s.StampImageURL) : '';
+  const sign = s.SignatureImageURL ? absUrl(s.SignatureImageURL) : '';
+  if (!stamp && !sign) return '<div style="height:64px"></div>';
+  return '<div class="ivSigImgs">' + (stamp ? `<img src="${esc(stamp)}" alt="cachet">` : '')
+    + (sign ? `<img class="ivSign${stamp ? ' on' : ''}" src="${esc(sign)}" alt="signature">` : '') + '</div>';
+}
 const n0 = (v) => Math.round(num(v)).toLocaleString('fr-FR').replace(/ | /g, ' ');
 const isCredit = (mode) => /crédit client|tiers payant/i.test(String(mode || ''));
 
@@ -124,6 +133,9 @@ body{margin:0;background:#fff}
 .ivSig{text-align:center;margin-top:10px;position:relative;min-height:100px}
 .ivSigT{font-weight:800;color:var(--c2);font-size:13px;border-bottom:2px solid var(--c1);display:inline-block;padding-bottom:2px}
 .ivSig img{display:block;margin:4px auto 0;max-width:130px;max-height:100px;object-fit:contain;transform:rotate(-8deg);opacity:.9}
+.ivSigImgs{position:relative;display:inline-block;min-width:140px}
+.ivSig img.ivSign{max-width:150px;max-height:70px;transform:none;opacity:1}
+.ivSig img.ivSign.on{position:absolute;left:50%;top:50%;margin:0;transform:translate(-50%,-45%)}
 .ivSigL{font-size:11px;color:#55606c;margin-top:2px}
 .ivWords{font-size:11px;margin-top:10px;padding:6px 8px;border:1px dashed #c9d2d8;border-radius:4px}
 .ivFoot{text-align:center;font-size:10.5px;color:#55606c;margin-top:8px}
@@ -140,7 +152,6 @@ export function invoiceHtml(D, s, { title } = {}) {
   const c2 = '#1B3A5C';
   const m = (v) => money(v, s);
   const logo = s.LogoImageURL ? absUrl(s.LogoImageURL) : '';
-  const stamp = s.StampImageURL ? absUrl(s.StampImageURL) : '';
   const initials = String(s.BusinessName || '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase();
   const isQuote = D.kind === 'quote';
   const tagline = s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ');
@@ -181,7 +192,7 @@ ${D.ins ? `<div class="r"><span>Part ${esc(D.ins.name)} (${D.ins.rate} %)</span>
 ${D.pays.length ? `<div class="r" style="margin-top:4px"><span>${D.pays.length > 1 ? 'Règlement fractionné' : 'Payé'}</span><b>${D.pays.length > 1 ? n0(paidSum) : ''}</b></div>${D.pays.map((p) => `<div class="r sm"><span>${esc(p.mode)}</span><b>${n0(p.amount)}</b></div>`).join('')}` : ''}
 ${D.change ? `<div class="r sm"><span>Monnaie rendue</span><b>${n0(D.change)}</b></div>` : ''}
 ${D.refund ? `<div class="r neg"><span>Remboursé</span><b>-${n0(D.refund)}</b></div>` : ''}
-<div class="ivSig"><div class="ivSigT">Signature et cachet</div>${stamp ? `<img src="${esc(stamp)}" alt="cachet">` : '<div style="height:64px"></div>'}<div class="ivSigL">${esc(s.OwnerName || s.SignatureLabel || '')}${s.OwnerName && s.SignatureLabel ? ', ' + esc(s.SignatureLabel.toLowerCase()) : ''}</div></div>
+<div class="ivSig"><div class="ivSigT">Signature et cachet</div>${sigImagesHtml(s)}<div class="ivSigL">${esc(s.OwnerName || s.SignatureLabel || '')}${s.OwnerName && s.SignatureLabel ? ', ' + esc(s.SignatureLabel.toLowerCase()) : ''}</div></div>
 </div></div>
 <div class="ivWords">Arrêtée la présente ${isQuote ? 'facture proforma' : 'facture'} à la somme de : <b>${esc(words)} ${esc(cur)}</b></div>
 ${D.stamp ? `<div class="ivStamp ${D.stamp.cls}">${esc(D.stamp.text)}${D.stamp.cls === 'void' && D.reason ? `<small>${esc(D.reason.slice(0, 40))}</small>` : D.stamp.cls === 'refund' && D.refund ? `<small>${esc(m(D.refund))}</small>` : ''}</div>` : ''}

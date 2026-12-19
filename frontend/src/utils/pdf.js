@@ -15,14 +15,14 @@ export const pdfFileName = (bill, kind) => `${kind === 'invoice' ? 'Facture' : '
 /** Facture proforma (devis de la caisse) au même modèle A4 que la facture. */
 export async function makeQuotePdf(q, s) {
   const { jsPDF } = await import('jspdf');
-  const imgs = { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL) };
+  const imgs = { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL), sign: await imgData(s.SignatureImageURL) };
   const doc = signPdf(invoicePdf(jsPDF, {}, [], s, imgs, quoteDoc(q)));
   return { blob: doc.output('blob'), name: ('Proforma_' + q.QuoteID).replace(/[^\w.-]+/g, '_') + '.pdf' };
 }
 
 export async function makeBillPdf(bill, items, s, kind) {
   const { jsPDF } = await import('jspdf');
-  const imgs = kind === 'invoice' ? { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL) } : {};
+  const imgs = kind === 'invoice' ? { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL), sign: await imgData(s.SignatureImageURL) } : {};
   const doc = signPdf(kind === 'invoice' ? invoicePdf(jsPDF, bill, items, s, imgs) : receiptPdf(jsPDF, bill, items, s));
   const blob = doc.output('blob');
   const base64 = doc.output('datauristring').split(',')[1];
@@ -102,6 +102,13 @@ async function imgData(url) {
   }
 }
 const fit = (img, w, h) => { const k = Math.min(w / img.w, h / img.h); return [img.w * k, img.h * k]; };
+/** Case « Signature et cachet » : cachet incliné, signature posée dessus ; renvoie la hauteur utilisée (0 = rien). */
+function sigStamp(doc, imgs, cx, top) {
+  let h = 0;
+  if (imgs.stamp) { const [w, hh] = fit(imgs.stamp, 34, 24); doc.addImage(imgs.stamp.data, imgs.stamp.fmt, cx - w / 2, top, w, hh, undefined, undefined, 8); h = hh; }
+  if (imgs.sign) { const [w, hh] = fit(imgs.sign, 38, 18); doc.addImage(imgs.sign.data, imgs.sign.fmt, cx - w / 2, top + Math.max(0, (h - hh) / 2), w, hh); h = Math.max(h, hh); }
+  return h;
+}
 
 function poly(doc, pts, style = 'F') {
   const [x0, y0] = pts[0];
@@ -236,7 +243,7 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
   ry += 3;
   doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
   doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
-  if (imgs.stamp) { const [w, h] = fit(imgs.stamp, 34, 24); doc.addImage(imgs.stamp.data, imgs.stamp.fmt, (X + R) / 2 - w / 2, ry + 3, w, h, undefined, undefined, 8); ry += h + 5; } else ry += 18;
+  { const h = sigStamp(doc, imgs, (X + R) / 2, ry + 3); ry += h ? h + 5 : 18; }
   doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
   y = Math.max(ry + 6, qy + 27);
   // somme en lettres
@@ -260,7 +267,7 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
 export async function makeManualPdf(d, s) {
   const { jsPDF } = await import('jspdf');
   const { fiType, calcDoc, wordsSentence, fileName } = await import('./manualInvoice.js');
-  const imgs = { logo: await imgData(s.LogoImageURL), stamp: d.stamp ? await imgData(s.StampImageURL) : null };
+  const imgs = { logo: await imgData(s.LogoImageURL), stamp: d.stamp ? await imgData(s.StampImageURL) : null, sign: d.stamp ? await imgData(s.SignatureImageURL) : null };
   const T = fiType(d.type);
   const C = calcDoc(d);
   const m = (v) => t(money(v, s));
@@ -371,7 +378,7 @@ export async function makeManualPdf(d, s) {
   ry += 3;
   doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
   doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
-  if (imgs.stamp) { const [w, h] = fit(imgs.stamp, 34, 24); doc.addImage(imgs.stamp.data, imgs.stamp.fmt, (X + R) / 2 - w / 2, ry + 3, w, h, undefined, undefined, 8); ry += h + 5; } else ry += 18;
+  { const h = sigStamp(doc, imgs, (X + R) / 2, ry + 3); ry += h ? h + 5 : 18; }
   doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
   y = Math.max(ry + 6, ly + 2);
   if (d.words) {

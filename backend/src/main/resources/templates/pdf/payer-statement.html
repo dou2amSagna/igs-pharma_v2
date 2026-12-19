@@ -33,7 +33,7 @@
             <div class="name" th:text="${h.name()}">Pharmacie</div>
             <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
             <div class="muted" th:text="${'Tél. ' + f.text(h.phone()) + (h.email() != null ? ' · ' + h.email() : '')}"/>
-            <div class="muted" th:if="${h.ninea() != null}" th:text="${'NINEA ' + h.ninea()}"/>
+            <div class="muted" th:if="${!h.legalIds().isEmpty()}" th:text="${h.legalIds()}"/>
         </td>
         <td style="vertical-align: top;">
             <div class="doc-title" th:text="${title}">RÉCAPITULATIF</div>
@@ -92,7 +92,10 @@
 
 <table class="sign" style="width: 100%; margin-top: 14px; border-collapse: collapse;">
     <tr>
-        <td><div class="muted">La pharmacie</div></td>
+        <td><div class="muted">La pharmacie</div>
+            <img th:if="${h.signature() != null}" th:src="${h.signature()}" style="max-width: 36mm; max-height: 18mm;"/>
+            <img th:if="${h.stamp() != null}" th:src="${h.stamp()}" style="max-width: 32mm; max-height: 24mm; margin-left: 2mm;"/>
+            <div class="muted" th:if="${h.signer() != null}" th:text="${h.signer()}"/></td>
         <td><div class="muted">Visa de l'organisme</div></td>
     </tr>
 </table>

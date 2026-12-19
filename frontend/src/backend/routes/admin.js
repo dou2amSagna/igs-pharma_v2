@@ -1,6 +1,6 @@
 // Administration : utilisateurs et profils, journal d'audit, listes paramétrables, paramètres de la pharmacie.
 import { route } from '../registry.js';
-import { java } from '../http.js';
+import { java, call } from '../http.js';
 import { dt, alias, realId } from '../mappers.js';
 import { settingsCache } from '../settings.js';
 import { useUi } from '../../stores/ui.js';
@@ -153,6 +153,12 @@ route('PUT', '/settings', async ({ body }) => {
       dormantMonths: months(body.DormantMonths ?? cur.DormantMonths, 36), returnExpiryMonths: months(body.ReturnExpiryMonths ?? cur.ReturnExpiryMonths, 24)
     }));
   }
+  // représentant légal et mention au-dessus de la signature : serveur (tous les postes, tous les documents)
+  // comparé à la valeur du serveur (et non à l'ancienne valeur du poste, qui part ainsi au serveur au premier enregistrement)
+  const srvSig = cur.BrandingOnServer || {};
+  if ((body.OwnerName !== undefined && txt(body.OwnerName) !== txt(srvSig.ownerName)) || (body.SignatureLabel !== undefined && txt(body.SignatureLabel) !== txt(srvSig.signatureLabel))) {
+    tasks.push(java.put('/settings/branding/signature-text', { ownerName: txt(body.OwnerName ?? cur.OwnerName) || null, signatureLabel: txt(body.SignatureLabel ?? cur.SignatureLabel) || null }));
+  }
   if (body.ReceiptFooterText !== undefined && body.ReceiptFooterText !== cur.ReceiptFooterText) {
     tasks.push(java.put('/settings/documents', { footerText: body.ReceiptFooterText, documentColor: cur.DocumentColor || null }).catch(() => null));
   }
@@ -165,9 +171,43 @@ route('PUT', '/settings', async ({ body }) => {
   }
   await Promise.all(tasks);
   // réglages d'affichage propres au poste (non gérés par le serveur v2) : gardés sur ce navigateur
-  try { localStorage.setItem('igs-local-settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('igs-local-settings') || '{}'), ...body })); } catch (e) { /* stockage indisponible */ }
+  // logo, signature, cachet, signataire : gardés sur le serveur, jamais recopiés sur le poste
+  try {
+    const keep = { ...JSON.parse(localStorage.getItem('igs-local-settings') || '{}'), ...body };
+    ['BrandingOnServer', 'OwnerName', 'SignatureLabel'].forEach((k) => delete keep[k]);
+    // image du serveur : jamais recopiée ; ancienne image du poste : gardée tant que le serveur n'en a pas
+    ['LogoImageURL', 'SignatureImageURL', 'StampImageURL'].forEach((k) => { if (String(keep[k] || '').includes('/api/v1/public/branding/')) delete keep[k]; });
+    localStorage.setItem('igs-local-settings', JSON.stringify(keep));
+  } catch (e) { /* stockage indisponible */ }
   const data = await settingsCache.load(true);
   return { data, settings: data };
+});
+
+/* ------------------------------------------------- logo, signature et cachet (Administration › Organisation) */
+const IMAGE_KIND = { logo: 'logo', signature: 'signature', stamp: 'stamp' };
+const LEGACY_KEY = { logo: 'LogoImageURL', signature: 'SignatureImageURL', stamp: 'StampImageURL' };
+/** Ancienne valeur gardée sur ce poste seulement : retirée, le serveur fait foi. */
+function dropLocal(kind) {
+  try { const l = JSON.parse(localStorage.getItem('igs-local-settings') || '{}'); delete l[LEGACY_KEY[kind]]; localStorage.setItem('igs-local-settings', JSON.stringify(l)); } catch (e) { /* stockage indisponible */ }
+}
+route('POST', '/settings/branding-image', async ({ body }) => {
+  const kind = IMAGE_KIND[body.kind];
+  if (!kind) throw new Error('Image inconnue.');
+  const bin = atob(String(body.base64 || '').replace(/^data:[^,]*,/, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: body.type || 'image/png' }), body.name || kind + '.png');
+  await call('POST', '/settings/branding/' + kind, undefined, { form });
+  dropLocal(body.kind);
+  return { data: await settingsCache.load(true) };
+});
+route('DELETE', '/settings/branding-image/:kind', async ({ params }) => {
+  const kind = IMAGE_KIND[params.kind];
+  if (!kind) throw new Error('Image inconnue.');
+  await java.del('/settings/branding/' + kind);
+  dropLocal(params.kind);
+  return { data: await settingsCache.load(true) };
 });
 
 /* ------------------------------------------------- relevés de conservation */

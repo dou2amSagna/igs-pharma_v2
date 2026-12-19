@@ -31,6 +31,11 @@ public class TenantBranding {
     private String documentColor;
     private UUID logoMediaId;
     private UUID logoMonoMediaId;
+    /** Signature et cachet imprimés sur les factures, proformas, lettres et rapports (Administration › Organisation). */
+    private UUID signatureMediaId;
+    private UUID stampMediaId;
+    private String signatureLabel;
+    private String ownerName;
     private String legalMentions;
     private String footerText;
     @Column(nullable = false)

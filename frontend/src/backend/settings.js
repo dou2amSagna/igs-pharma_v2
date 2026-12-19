@@ -1,6 +1,10 @@
 // Paramètres de la pharmacie au format du front (clés de l'ancien backend : BusinessName, CurrencySymbol…),
 // construits à partir de /settings/pharmacy, /settings/branding, /settings/thresholds et /settings/payment-methods.
 import { java } from './http.js';
+import { API_ORIGIN } from '../utils/format.js';
+
+/** Logo, signature et cachet du serveur : image publique par son identifiant (documents, impressions, PDF). */
+const brandImg = (id) => (id ? API_ORIGIN + '/api/v1/public/branding/' + id : '');
 
 const DEFAULTS = {
   BusinessName: 'IGS Pharma', LegalName: '', LogoImageURL: '', LoginImageURL: '',
@@ -16,7 +20,7 @@ const DEFAULTS = {
   StaffCreditEnabled: 'NO', CustomerOrderDepositRequired: 'NO', CustomerOrderDepositMinPercent: '0',
   InventoryAlertThreshold: '5', InventoryPhoneEnabled: 'YES', InventoryMaxPhones: '0', FiscalYearStartMonth: '1',
   AccountingPlan: '', CashGapThreshold: '500', KeepCashInDrawer: 'NO', SignatureLabel: 'Le pharmacien titulaire',
-  CloseNotifyPhone: '', DutyAlertDays: '2', DutyPhotoURL: '', StampImageURL: '', OwnerName: '',
+  CloseNotifyPhone: '', DutyAlertDays: '2', DutyPhotoURL: '', StampImageURL: '', SignatureImageURL: '', OwnerName: '',
   SupportName: 'Assistance IGS Pharma', SupportWhatsApp: '', SupportPhone: '', SupportEmail: '', SupportHours: ''
 };
 
@@ -37,6 +41,9 @@ export const settingsCache = {
       java.get('/settings/payment-methods').catch(() => null),
       java.get('/duties/upcoming').catch(() => null)
     ]);
+    // fiche de la pharmacie illisible (jeton expiré, réseau) : on garde les derniers réglages connus, sans mettre en cache
+    // des valeurs par défaut (sinon « IGS Pharma » restait affiché à la place du nom jusqu'au prochain rechargement)
+    if (!ph && cached) return cached;
     const s = { ...DEFAULTS };
     if (ph) {
       Object.assign(s, {
@@ -75,7 +82,17 @@ export const settingsCache = {
       const local = JSON.parse(localStorage.getItem('igs-local-settings') || '{}');
       Object.entries(local).forEach(([k, v]) => { if (!SERVER.includes(k) && v !== undefined && v !== null) s[k] = v; });
     } catch (e) { /* stockage indisponible */ }
-    cached = s;
+    // identité visuelle gardée sur le serveur (Administration › Organisation) : elle passe avant l'ancienne valeur du poste
+    if (br) {
+      const srv = { LogoImageURL: brandImg(br.logoMediaId), SignatureImageURL: brandImg(br.signatureMediaId), StampImageURL: brandImg(br.stampMediaId),
+        OwnerName: br.ownerName || '', SignatureLabel: br.signatureLabel || '' };
+      Object.entries(srv).forEach(([k, v]) => { if (v) s[k] = v; });
+      // ancien cachet ou logo du poste servi par /api/v1/media (jeton exigé) : jamais affichable dans un document
+      ['LogoImageURL', 'SignatureImageURL', 'StampImageURL'].forEach((k) => { if (!srv[k] && String(s[k] || '').includes('/api/v1/media/')) s[k] = ''; });
+      s.BrandingOnServer = { logo: !!br.logoMediaId, signature: !!br.signatureMediaId, stamp: !!br.stampMediaId,
+        ownerName: br.ownerName || '', signatureLabel: br.signatureLabel || '' };
+    }
+    if (ph) cached = s;
     return s;
   },
   clear() { cached = null; }

@@ -47,7 +47,7 @@ public class ProductMergeService {
             "batches", "stock_movements", "product_barcodes", "price_history", "catalog_contributions",
             "sale_lines", "purchase_order_lines", "delivery_lines", "supplier_return_lines", "demand_items",
             "inventory_counts", "inventory_results", "reserve_transfers", "stock_control_lines", "depot_transfer_lines",
-            "depot_sale_lines");
+            "depot_sale_lines", "stock_adjust_entries");
 
     /**
      * Tables à une ligne par article (product_id = clé primaire) : les lignes des doublons sont cumulées sur l'article
