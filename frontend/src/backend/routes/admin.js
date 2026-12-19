@@ -136,6 +136,15 @@ route('GET', '/modules/audit', async ({ query }) => {
 route('PUT', '/settings', async ({ body }) => {
   const cur = settingsCache.get();
   const tasks = [];
+  // fiche de la pharmacie (serveur : visible sur tous les postes, factures et documents)
+  const ID = { BusinessName: 'name', LegalName: 'legalName', TaxID: 'ninea', RCCM: 'rcNumber', Address: 'address', City: 'city', Phone: 'phone', Email: 'email', Website: 'website' };
+  const txt = (v) => String(v ?? '').trim();
+  if (Object.keys(ID).some((k) => body[k] !== undefined && txt(body[k]) !== txt(cur[k]))) {
+    const idBody = {};
+    Object.entries(ID).forEach(([k, f]) => { idBody[f] = txt(body[k] !== undefined ? body[k] : cur[k]) || null; });
+    if (!idBody.name) throw new Error('Le nom de la pharmacie est obligatoire.');
+    tasks.push(java.put('/settings/pharmacy', idBody));
+  }
   if (['NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'DormantMonths', 'ReturnExpiryMonths'].some((k) => body[k] !== undefined)) {
     const months = (v, max) => Math.max(1, Math.min(max, Math.round(Number(v)) || 6));
     tasks.push(java.put('/settings/thresholds', {
@@ -158,7 +167,7 @@ route('PUT', '/settings', async ({ body }) => {
   // réglages d'affichage propres au poste (non gérés par le serveur v2) : gardés sur ce navigateur
   try { localStorage.setItem('igs-local-settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('igs-local-settings') || '{}'), ...body })); } catch (e) { /* stockage indisponible */ }
   const data = await settingsCache.load(true);
-  return { data };
+  return { data, settings: data };
 });
 
 /* ------------------------------------------------- relevés de conservation */

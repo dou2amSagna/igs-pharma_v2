@@ -29,6 +29,7 @@
       <template #cell-LastPayment="{ value }">{{ value ? fmtDate(value) : '—' }}</template>
       <template #actions="{ row }">
         <button v-if="row.Debt > 0" class="rowBtn" title="Enregistrer un remboursement" @click="repay(row)"><AppIcon name="wallet" :size="14" /></button>
+        <button class="rowBtn" title="Remboursements enregistrés (voir, modifier, supprimer, nouveau)" :aria-label="'Remboursements de ' + row.CustomerName" @click="open(row, 'payments')"><AppIcon name="clock" :size="14" /></button>
         <button class="rowBtn" title="Détail du crédit (ventes à payer, historique)" @click="open(row)"><AppIcon name="list" :size="14" /></button>
         <button v-if="session.canWrite('credits')" class="rowBtn" title="Modifier le crédit accordé (plafond)" @click="grant(row)"><AppIcon name="shield" :size="14" /></button>
         <a v-if="row.Debt > 0 && row.WhatsApp" class="rowBtn" target="_blank" rel="noopener" :href="reminder(row)" title="Rappel par WhatsApp"><AppIcon name="whatsapp" :size="14" /></a>
@@ -45,13 +46,32 @@
       <div v-if="det.insurer" class="sumChip">Tiers payant<b>{{ det.insurer }}</b></div>
     </div>
     <div class="rowFlex" style="gap:6px;flex-wrap:wrap;margin:10px 0">
-      <button v-if="det.debt > 0" class="btn primary sm" @click="repay(det)"><AppIcon name="wallet" :size="13" />Enregistrer un remboursement</button>
+      <button class="btn primary sm" @click="repay(det)"><AppIcon name="wallet" :size="13" />Nouveau remboursement</button>
       <button v-if="session.canWrite('credits')" class="btn secondary sm" @click="grant(det)"><AppIcon name="shield" :size="13" />Modifier le crédit accordé</button>
       <button v-if="canCorrect" class="btn secondary sm" @click="adjust(det)"><AppIcon name="edit" :size="13" />Ajuster le solde</button>
       <button class="btn ghost sm" @click="printCreditStatement(det, session.settings)"><AppIcon name="print" :size="13" />Imprimer le relevé</button>
       <a v-if="det.debt > 0 && (det.customer.WhatsApp || det.customer.Mobile)" class="btn ghost sm" target="_blank" rel="noopener" :href="reminder({ CustomerName: det.customer.CustomerName, WhatsApp: det.customer.WhatsApp || det.customer.Mobile, Debt: det.debt })"><AppIcon name="whatsapp" :size="13" />Rappel WhatsApp</a>
     </div>
-    <template v-if="det.open.length">
+    <div class="rowFlex" style="gap:6px;flex-wrap:wrap;margin:4px 0 10px">
+      <button class="btn sm" :class="detTab === 'payments' ? 'primary' : 'secondary'" @click="detTab = 'payments'">Remboursements <small>({{ detPayments.length }})</small></button>
+      <button class="btn sm" :class="detTab === 'sales' ? 'primary' : 'secondary'" @click="detTab = 'sales'">Ventes à payer <small>({{ det.open.length }})</small></button>
+      <button class="btn sm" :class="detTab === 'history' ? 'primary' : 'secondary'" @click="detTab = 'history'">Historique <small>({{ det.entries.length }})</small></button>
+    </div>
+    <template v-if="detTab === 'payments'">
+      <div class="tScroll"><table class="dt">
+        <thead><tr><th>Date</th><th class="num">Montant</th><th>Mode</th><th>Référence / note</th><th>Saisi par</th><th></th></tr></thead>
+        <tbody><tr v-for="e in detPayments" :key="e.EntryID"><td>{{ fmtDate(e.DateTime) }}</td><td class="num"><b style="color:var(--price)">{{ m(e.Amount) }}</b></td>
+          <td>{{ e.PaymentMode }}</td><td>{{ e.Notes }}</td><td>{{ e.Username }}</td>
+          <td style="white-space:nowrap"><template v-if="canCorrect && e.MovementID">
+            <button class="btn secondary sm" :aria-label="'Modifier le remboursement du ' + fmtDate(e.DateTime)" @click="editPayment(e)"><AppIcon name="edit" :size="13" />Modifier</button>
+            <button class="btn ghost sm" style="color:var(--danger)" :aria-label="'Supprimer le remboursement du ' + fmtDate(e.DateTime)" @click="deletePayment(e)"><AppIcon name="trash" :size="13" />Supprimer</button></template></td></tr>
+          <tr v-if="!detPayments.length"><td colspan="6"><div class="empty">Aucun remboursement enregistré pour ce client.</div></td></tr></tbody>
+        <tfoot v-if="detPayments.length"><tr><td><b>Total</b></td><td class="num"><b>{{ m(detPayments.reduce((s, e) => s + num(e.Amount), 0)) }}</b></td><td colspan="4"></td></tr></tfoot>
+      </table></div>
+      <p class="fHint">{{ canCorrect ? 'Un remboursement saisi par erreur se modifie ou se supprime ici (motif demandé) : la dette du client suit ; en espèces, l\'attendu de la caisse où il est entré aussi (caisse clôturée : écart recalculé). Le titulaire est prévenu.' : 'Modifier ou supprimer un remboursement : réservé au titulaire (droit « Valider les caisses »).' }}</p>
+    </template>
+    <template v-if="detTab === 'sales' && !det.open.length"><div class="empty">Aucune vente à crédit restant à payer.</div></template>
+    <template v-if="detTab === 'sales' && det.open.length">
       <h4 style="margin:6px 0">Ventes à crédit restant à payer</h4>
       <div class="tScroll"><table class="dt">
         <thead><tr><th>Date</th><th>Vente</th><th class="num">Montant</th><th class="num">Reste à payer</th><th v-if="canCorrect"></th></tr></thead>
@@ -60,7 +80,7 @@
       </table></div>
       <p class="fHint">Les remboursements soldent d'abord les ventes à crédit les plus anciennes.</p>
     </template>
-    <h4 style="margin:10px 0 6px">Historique</h4>
+    <template v-if="detTab === 'history'">
     <div class="tScroll"><table class="dt">
       <thead><tr><th>Date</th><th>Opération</th><th class="num">Montant</th><th>Mode</th><th>Détail</th><th>Par</th><th class="num">Solde</th><th></th></tr></thead>
       <tbody><tr v-for="e in det.entries" :key="e.EntryID"><td>{{ fmtDate(e.DateTime) }}</td><td>{{ e.KindLabel }}</td>
@@ -73,6 +93,7 @@
         <tr v-if="!det.entries.length"><td colspan="8"><div class="empty">Aucun mouvement.</div></td></tr></tbody>
     </table></div>
     <p v-if="canCorrect" class="fHint">Un versement saisi par erreur se modifie ou se supprime ici (motif demandé) ; en espèces, l'attendu de la caisse où il est entré suit (caisse clôturée : écart recalculé). Une vente à crédit se corrige ligne par ligne avec « Corriger la vente ». Le titulaire est prévenu.</p>
+    </template>
   </AppModal>
 
   <SaleFixModal v-if="fixSale" :sale="fixSale" :z-index="70" @close="fixSale = null" @done="saleFixed" />
@@ -124,10 +145,17 @@ async function load() {
   const r = await ui.run('Chargement...', () => api.get('/customer-credits'));
   if (r) data.value = r;
 }
-async function open(row) {
+async function open(row, tab) {
+  const same = det.value && idOf(det.value) === row.CustomerID;
   const r = await ui.run('Chargement...', () => api.get('/customers/' + encodeURIComponent(row.CustomerID) + '/credit'));
-  if (r) det.value = r;
+  if (!r) return;
+  // rouvert pour le même client (actualisation) : onglet gardé
+  if (tab || !same) detTab.value = tab || (r.open.length ? 'sales' : 'payments');
+  det.value = r;
 }
+// onglets du détail : remboursements enregistrés, ventes à payer, historique complet
+const detTab = ref('payments');
+const detPayments = computed(() => (det.value ? det.value.entries.filter((e) => e.Kind === 'PAYMENT') : []));
 const idOf = (x) => x.CustomerID || (x.customer && x.customer.CustomerID);
 const nameOf = (x) => x.CustomerName || (x.customer && x.customer.CustomerName);
 const debtOf = (x) => num(x.Debt ?? x.debt);
@@ -151,7 +179,7 @@ async function repay(x) {
   const r = await ui.run('Enregistrement...', () => api.post('/customers/' + encodeURIComponent(idOf(x)) + '/credit-repayment', { amount, mode: f.mode, reference: f.reference, notes: f.notes }));
   if (!r) return;
   ui.toast('Remboursement enregistré : reste dû ' + m(r.debt) + '.');
-  if (det.value) det.value = r;
+  if (det.value) { det.value = r; detTab.value = 'payments'; }
   load();
   pos.invalidate();
   const go = await ui.ask({ title: 'Remboursement enregistré', icon: 'check', message: `${m(amount)} reçu de <b>${esc(nameOf(x))}</b> (${esc(f.mode)}). Reste dû : <b>${m(r.debt)}</b>.`,

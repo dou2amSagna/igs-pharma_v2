@@ -99,6 +99,8 @@ const ALERT_HELP = {
   SALE_CORRECTED: 'Vente corrigée après la clôture de sa caisse (ligne ajoutée, retirée, quantité) : écart recalculé.',
   SHOP_ORDER: 'Nouvelle commande d\'un client sur la boutique en ligne : produits, retrait ou livraison, paiement choisi.',
   RX_NO_PRESCRIBER: "Médicament de la liste I ou II délivré sans prescripteur (la vente n'est pas bloquée).",
+  RX_SELF_CHECKED: "Médicament sur ordonnance : l'ordonnance a été cochée « vérifiée » par un vendeur sans le droit « Valider une ordonnance » (plus de PIN demandé).",
+  OUT_OF_STOCK_SALE: 'Article vendu alors que le stock du logiciel est à 0 (« Vendre quand même ») : le stock passe en négatif, à régulariser.',
   DRAWER_OPENED: 'Tiroir ouvert sans dispensation, avec le motif.',
   DELIVERY_CORRECTED: "Quantité, article ou code d'un BL corrigé après son enregistrement.",
   WATCHED_SALE: 'Produits de la liste « Produits surveillés à la vente » ci-dessous.',

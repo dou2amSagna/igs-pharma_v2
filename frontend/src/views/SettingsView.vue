@@ -169,7 +169,8 @@ onMounted(async () => { const r = await ui.run('Chargement...', () => api.get('/
 
 async function save() {
   const r = await ui.run('Enregistrement...', () => api.put('/settings', s.value));
-  if (r) { session.setSettings(r.settings); s.value = { ...r.settings }; pos.invalidate(); document.title = r.settings.BusinessName + ' | Pharmacie POS'; ui.toast('Paramètres enregistrés.'); }
+  const saved = r && (r.settings || r.data);
+  if (saved) { session.setSettings(saved); s.value = { ...saved }; pos.invalidate(); document.title = (saved.BusinessName || 'IGS Pharma') + ' | IGS Pharma'; ui.toast('Paramètres enregistrés.'); }
 }
 function testPrint() {
   printReceipt(

@@ -161,23 +161,56 @@ public class InventoryPhoneService {
     }
 
     /** Ce membre connecté compte avec son propre appareil (sans QR code) : un compteur à son nom. */
-    @Transactional
     public Map<String, Object> joinSelf(UUID campaignId) {
+        return joinSelf(campaignId, null);
+    }
+
+    /**
+     * Plusieurs postes peuvent compter sous le même compte (poste partagé, même identifiant sur deux ordinateurs) : un
+     * poste qui garde son jeton le réutilise ; un compteur de ce membre resté silencieux plus de 2 minutes est repris ;
+     * sinon un nouveau compteur « (poste N) » est créé. Un poste qui compte n'est jamais déconnecté par un autre (avant,
+     * chaque clic remplaçait le jeton et les comptages de l'autre poste restaient bloqués sur l'appareil).
+     */
+    @Transactional
+    public Map<String, Object> joinSelf(UUID campaignId, String previousToken) {
         requireCounting(campaignId);
-        String token = newToken();
         UUID me = TenantContext.actorId();
         String name = TenantContext.actorName() == null ? "Compteur" : TenantContext.actorName();
-        int updated = me == null ? 0 : jdbc.update("""
-                update inventory_counters set token_hash = ?, disconnected = false, finished = false, last_seen = now()
-                where campaign_id = ? and user_id = ? and via = 'pc'
-                """, hash(token), campaignId, me);
-        if (updated == 0) {
-            jdbc.update("""
-                    insert into inventory_counters (id, tenant_id, campaign_id, via, user_id, name, token_hash, last_seen)
-                    values (?, ?, ?, 'pc', ?, ?, ?, now())
-                    """, UUID.randomUUID(), TenantContext.requireTenantId(), campaignId, me, name, hash(token));
+        if (previousToken != null && !previousToken.isBlank()) {
+            List<Map<String, Object>> kept = jdbc.queryForList("""
+                    select id, name from inventory_counters
+                    where campaign_id = ? and token_hash = ? and via = 'pc' and user_id is not distinct from ?
+                    """, campaignId, hash(previousToken), me);
+            if (!kept.isEmpty()) {
+                jdbc.update("update inventory_counters set disconnected = false, finished = false, last_seen = now() where id = ?",
+                        kept.get(0).get("id"));
+                return Map.of("counterToken", previousToken, "name", String.valueOf(kept.get(0).get("name")));
+            }
         }
-        return Map.of("counterToken", token, "name", name);
+        String token = newToken();
+        List<Map<String, Object>> idle = me == null ? List.of() : jdbc.queryForList("""
+                select id, name from inventory_counters
+                where campaign_id = ? and user_id = ? and via = 'pc'
+                  and (disconnected or last_seen is null or last_seen < now() - interval '2 minutes')
+                order by created_at limit 1
+                """, campaignId, me);
+        if (!idle.isEmpty()) {
+            jdbc.update("""
+                    update inventory_counters set token_hash = ?, disconnected = false, finished = false, last_seen = now()
+                    where id = ?
+                    """, hash(token), idle.get(0).get("id"));
+            return Map.of("counterToken", token, "name", String.valueOf(idle.get(0).get("name")));
+        }
+        Integer others = me == null ? Integer.valueOf(0) : jdbc.queryForObject(
+                "select count(*) from inventory_counters where campaign_id = ? and user_id = ? and via = 'pc'",
+                Integer.class, campaignId, me);
+        String label = others == null || others == 0 ? name : name + " (poste " + (others + 1) + ")";
+        label = label.substring(0, Math.min(120, label.length()));
+        jdbc.update("""
+                insert into inventory_counters (id, tenant_id, campaign_id, via, user_id, name, token_hash, last_seen)
+                values (?, ?, ?, 'pc', ?, ?, ?, now())
+                """, UUID.randomUUID(), TenantContext.requireTenantId(), campaignId, me, label, hash(token));
+        return Map.of("counterToken", token, "name", label);
     }
 
     @Transactional(readOnly = true)

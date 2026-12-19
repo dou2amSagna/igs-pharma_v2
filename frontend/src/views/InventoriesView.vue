@@ -39,7 +39,7 @@
       </template>
       <template v-if="cur.owner">
         <button v-if="st === 'ToValidate'" class="btn secondary" @click="act('reopen', 'Rouvrir le comptage', 'L\'équipe pourra de nouveau compter.')"><AppIcon name="refresh" :size="15" />Rouvrir</button>
-        <button v-if="st === 'ToValidate'" class="btn primary" @click="validateOpen = true"><AppIcon name="check" :size="15" />Valider et corriger le stock</button>
+        <button v-if="st === 'ToValidate' || st === 'Counting'" class="btn primary" @click="validateOpen = true"><AppIcon name="check" :size="15" />Valider et corriger le stock</button>
         <button v-if="['Draft', 'Counting', 'ToValidate'].includes(st)" class="btn danger" @click="act('cancel', 'Annuler l\'inventaire', 'Il est fermé sans toucher au stock ; les téléphones sont déconnectés.', true)"><AppIcon name="x" :size="15" />Annuler</button>
       </template>
     </PageHead>
@@ -233,6 +233,7 @@
 
   <!-- validation -->
   <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
+    <p v-if="stillCounting.length" class="dlgText" style="color:var(--danger)"><b>{{ stillCounting.join(', ') }}</b> n'a pas encore indiqué avoir terminé : vérifiez que ses comptages sont bien arrivés (compteurs en haut de la page) avant de valider.</p>
     <p class="dlgText"><b>Chaque article compté prend exactement la quantité comptée</b> : c'est comme si on le remettait à zéro avant d'ajouter les comptages. Ses lots non comptés (et un stock négatif) passent à zéro ; les articles non comptés ne changent pas. Aucun lot n'est créé pour un article qui en a déjà un. La validation est définitive.</p>
     <p class="dlgText">Péremptions lues sur les boîtes : les boîtes vont sur le lot de leur date, sinon sur un lot sans date (qui la prend), sinon sur le lot de la date la plus proche, qui garde la date la plus proche. Tous les téléphones compteurs sont déconnectés.</p>
     <p v-if="cur.summary.zeroUncounted" class="dlgText" style="color:var(--danger)"><b>Inventaire de démarrage (ou global de l'ancienne version) : chaque lot en stock qui n'a pas été compté passe à zéro.</b></p>
@@ -327,6 +328,8 @@ const resultCols = [
   { key: 'value', label: 'Valeur', num: true, format: (v) => m(v) }
 ];
 const validateOpen = ref(false);
+/** Compteurs reliés (téléphone ou poste) qui n'ont pas indiqué avoir terminé : des comptages peuvent encore être sur l'appareil. */
+const stillCounting = computed(() => (cur.value ? cur.value.counters.filter((c) => c.Disconnected !== 'YES' && c.Finished !== 'YES').map((c) => c.Name) : []));
 const confirmGaps = ref(false);
 const rackSel = ref([]);
 // comptages en double : à retirer, ou à confirmer (boîtes à plusieurs endroits) avant la validation
@@ -419,7 +422,7 @@ async function act(what, title, msg, danger) {
 }
 async function finish() {
   const s = cur.value.summary;
-  const pending = cur.value.counters.filter((c) => c.Via === 'phone' && c.Disconnected !== 'YES' && c.Finished !== 'YES').map((c) => c.Name);
+  const pending = stillCounting.value;
   const msg = `${s.toCount} lot(s) non compté(s) ${s.zeroUncounted ? '<b>passeront à zéro</b> à la validation (inventaire de démarrage)' : 'resteront inchangés, sauf ceux d\'un article compté (il prend la quantité comptée)'}.` + (pending.length ? `<br><b>${pending.join(', ')}</b> n'a pas encore indiqué avoir terminé : des comptages peuvent encore être sur son téléphone.` : '');
   act('finish', 'Terminer le comptage', msg);
 }
@@ -445,7 +448,10 @@ async function disconnectPhones() {
 /** Ce téléphone (membre connecté) compte directement, sans scanner de QR code. */
 async function countHere() {
   const id = cur.value.inventory.InvID;
-  const r = await ui.run('Préparation...', () => api.post(`/inventories/${encodeURIComponent(id)}/join-self`, {}));
+  // jeton déjà gardé par ce poste : réutilisé, pour ne pas déconnecter un autre poste qui compte sous le même compte
+  let previousToken = null;
+  try { previousToken = (JSON.parse(localStorage.getItem('pharmapos-inv-self-' + id) || 'null') || {}).counterToken || null; } catch (e) { /* stockage indisponible */ }
+  const r = await ui.run('Préparation...', () => api.post(`/inventories/${encodeURIComponent(id)}/join-self`, { previousToken }));
   if (!r) return;
   try { localStorage.setItem('pharmapos-inv-self-' + id, JSON.stringify({ counterToken: r.counterToken, name: r.name })); } catch (e) { /* stockage indisponible */ }
   location.href = '/inventaire?self=' + encodeURIComponent(id);

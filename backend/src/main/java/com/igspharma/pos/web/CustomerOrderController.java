@@ -98,6 +98,14 @@ public class CustomerOrderController {
         return service.createAvoir(req, SellerContext.current(null));
     }
 
+    @Operation(summary = "Avoir en argent : client enregistré ou de passage (nom + téléphone) ; argent reçu dans la caisse "
+            + "ou accordé sans encaissement (titulaire)")
+    @PostMapping("/customer-avoirs/money")
+    @PreAuthorize("hasAuthority('PERM_pos:sell')")
+    public CustomerOrderService.MoneyAvoirResponse addMoneyAvoir(@Valid @RequestBody CustomerOrderService.MoneyAvoirRequest req) {
+        return service.addMoneyAvoir(req, SellerContext.current(null));
+    }
+
     @Operation(summary = "Envoi automatique des avoirs disponibles (réglages WhatsApp, type AVOIR_READY)")
     @GetMapping("/customer-avoirs/settings")
     @PreAuthorize("hasAuthority('PERM_pos:sell')")

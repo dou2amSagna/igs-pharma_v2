@@ -60,8 +60,9 @@ public class InventoryPhoneController {
     @Operation(summary = "Ce membre connecté compte avec son appareil, sans QR code")
     @PostMapping("/counters/self")
     @PreAuthorize("hasAuthority('PERM_inventory:count')")
-    public Map<String, Object> self(@PathVariable UUID id) {
-        return service.joinSelf(id);
+    public Map<String, Object> self(@PathVariable UUID id, @RequestBody(required = false) Map<String, String> body) {
+        // jeton déjà gardé par ce poste : il est réutilisé (un autre poste du même compte n'est pas déconnecté)
+        return service.joinSelf(id, body == null ? null : body.get("previousToken"));
     }
 
     @Operation(summary = "Part d'un compteur : rayons et lettres")

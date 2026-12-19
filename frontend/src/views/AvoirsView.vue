@@ -1,6 +1,7 @@
 <template>
   <PageHead title="Avoirs clients" sub="Produit manquant déjà payé (ou avec acompte) : le client repart avec un bon d'avoir. Dès que le produit rentre en stock, prévenez-le sur WhatsApp ou appelez-le, puis remettez-le à la caisse ou faites-le livrer.">
     <button v-if="pos.cart.length && canWrite" class="btn secondary" @click="openNew(true)"><AppIcon name="cart" :size="15" />Depuis le panier</button>
+    <button v-if="canWrite" class="btn secondary" @click="openMoney()"><AppIcon name="wallet" :size="15" />Avoir en argent</button>
     <button v-if="canWrite" class="btn primary" @click="openNew(false)"><AppIcon name="plus" :size="15" />Nouvel avoir</button>
   </PageHead>
 
@@ -14,6 +15,7 @@
 
   <div v-if="!rows" class="skel" style="height:300px"></div>
   <template v-else-if="f === 'money'">
+    <div v-if="canWrite" class="rowFlex" style="justify-content:flex-end;margin-bottom:8px"><button class="btn primary sm" @click="openMoney()"><AppIcon name="plus" :size="13" />Ajouter un avoir en argent</button></div>
     <div class="tableWrap"><div class="tScroll"><table class="dt"><thead><tr><th>Client</th><th class="num">Avoir en argent</th><th>Téléphone</th><th></th></tr></thead>
       <tbody><tr v-if="!money.length"><td colspan="4" class="empty">Aucun client n'a d'avoir en argent.</td></tr>
         <tr v-for="x in money" :key="x.customerId"><td><b>{{ x.name }}</b></td><td class="num"><b>{{ m(x.avoir) }}</b></td><td>{{ x.phone || '—' }}</td>
@@ -50,6 +52,21 @@
       </div>
     </div>
   </template>
+
+  <!-- avoir en argent : client enregistré ou de passage (nom + téléphone), argent reçu ou accordé par le titulaire -->
+  <AppModal v-if="mv" title="Avoir en argent" icon="wallet" @close="mv = null">
+    <div class="fGrid">
+      <div class="field"><label>Client * <small class="sub">(enregistré ou de passage)</small></label><ComboBox v-model="mv.name" :options="custOpts" placeholder="Nom du client de passage, ou choisir un client enregistré" @pick="pickMoneyCustomer" /></div>
+      <div class="field"><label>Téléphone *</label><input v-model="mv.phone" type="tel" placeholder="77 123 45 67"></div>
+      <div class="field"><label>Montant de l'avoir *</label><input v-model.number="mv.amount" type="number" min="1"></div>
+      <div class="field"><label>Origine</label><select v-model="mv.received"><option :value="true">Argent reçu du client (entre dans la caisse)</option><option v-if="canGrant" :value="false">Avoir accordé sans encaissement</option></select></div>
+      <div v-if="mv.received" class="field"><label>Mode</label><select v-model="mv.mode"><option v-for="x in modes" :key="x">{{ x }}</option></select></div>
+      <div v-if="mv.received && mv.mode !== CASH_MODE" class="field"><label>Référence (Wave, OM, chèque...)</label><input v-model="mv.reference" type="text"></div>
+    </div>
+    <div class="field"><label>Motif *</label><input v-model="mv.reason" type="text" list="mvReasons" placeholder="Ex. acompte, produit rendu, monnaie non rendue"><datalist id="mvReasons"><option v-for="x in MONEY_REASONS" :key="x" :value="x" /></datalist></div>
+    <p class="fHint">{{ mv.received ? 'Le montant entre dans votre caisse ouverte (espèces : caisse ouverte obligatoire) et reste au nom du client.' : 'Aucun encaissement : le titulaire accorde l\'avoir (geste, produit repris hors vente) et il est prévenu.' }} Un client de passage est retrouvé par son téléphone, sinon sa fiche est créée. L'avoir se déduit à la caisse avec le mode « Avoir client ». S'il a une dette, elle est soldée d'abord.</p>
+    <template #footer><button class="btn primary" :disabled="busy" @click="saveMoney"><AppIcon name="check" :size="15" />Enregistrer l'avoir</button></template>
+  </AppModal>
 
   <AppModal v-if="nv" title="Nouvel avoir client" icon="wallet" size="lg" @close="nv = null">
     <div class="fGrid">
@@ -107,6 +124,9 @@ const settings = ref({ autoNotify: false, whatsappReady: false });
 const q = ref('');
 const f = ref('open');
 const nv = ref(null);
+const mv = ref(null); // avoir en argent en cours de saisie
+const MONEY_REASONS = ['Acompte du client', 'Produit rendu (vente non retrouvée)', 'Monnaie non rendue', 'Geste commercial'];
+const canGrant = computed(() => session.isAdmin || ((session.permissions || {}).javaPermissions || []).includes('cash:validate'));
 const busy = ref(false);
 const modes = computed(() => session.listOpts('Payment Mode', [CASH_MODE, 'Wave', 'Orange Money']).filter((x) => x !== 'Autre' && !/cr[ée]dit|avoir|tiers/i.test(x)));
 
@@ -165,6 +185,34 @@ async function openNew(fromCart) {
   nv.value = { name: c ? c.CustomerName : '', customerId: c ? c.CustomerID : null, phone: c ? c.Mobile || '' : '', prodLabel: '', lines, paid: 0, mode: modes.value[0] || CASH_MODE,
     delivery: 'PICKUP', address: '', notes: '', send: true, fromCart };
   syncPaid();
+}
+async function openMoney() {
+  await ui.run('Chargement...', () => pos.load());
+  mv.value = { name: '', customerId: null, phone: '', amount: '', received: true, mode: modes.value[0] || CASH_MODE, reference: '', reason: '' };
+}
+function pickMoneyCustomer(o) { mv.value.customerId = o.row.CustomerID; mv.value.name = o.row.CustomerName; if (o.row.Mobile) mv.value.phone = o.row.Mobile; }
+async function saveMoney() {
+  const d = mv.value;
+  const name = String(d.name || '').split(' | ')[0].trim();
+  const picked = d.customerId && pos.customers.some((c) => c.CustomerID === d.customerId && c.CustomerName === name) ? d.customerId : null;
+  if (name.length < 2) { ui.toast('Indiquez le nom du client.', true); return; }
+  if (!picked && String(d.phone).replace(/\D/g, '').length < 9) { ui.toast('Indiquez le téléphone du client (9 chiffres au moins).', true); return; }
+  const amount = Math.round(num(d.amount));
+  if (!(amount > 0)) { ui.toast('Indiquez le montant de l\'avoir.', true); return; }
+  if (!String(d.reason || '').trim()) { ui.toast('Indiquez le motif.', true); return; }
+  busy.value = true;
+  try {
+    const r = await ui.run('Enregistrement...', () => java.post('/customer-avoirs/money', {
+      customerId: picked, customerName: name, phone: d.phone || null, amount, received: d.received !== false,
+      method: d.received !== false ? payMethod(d.mode) : null, reference: d.reference || null, reason: String(d.reason).trim()
+    }));
+    if (!r) return;
+    mv.value = null;
+    ui.toast(r.debtSettled > 0 ? `Dette de ${r.name} soldée de ${m(r.debtSettled)} ; avoir disponible : ${m(r.avoir)}.` : `Avoir de ${m(r.avoir)} disponible pour ${r.name}.`);
+    pos.invalidate();
+    f.value = 'money';
+    await load();
+  } finally { busy.value = false; }
 }
 function pickCustomer(o) { nv.value.customerId = o.row.CustomerID; nv.value.name = o.row.CustomerName; if (o.row.Mobile) nv.value.phone = o.row.Mobile; }
 function addLine(o) {

@@ -8,6 +8,7 @@ export const PERM_LABEL = {
   'pos:discount': 'accorder des remises',
   'credit:manage': 'vendre à crédit au-delà du crédit accordé (Crédit clients)',
   'pos:void': 'annuler des ventes',
+  'rx:validate': 'valider une ordonnance',
   'purchase:delete': 'supprimer un achat (BL)'
 };
 

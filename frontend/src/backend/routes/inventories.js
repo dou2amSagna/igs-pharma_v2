@@ -257,7 +257,7 @@ route('GET', '/inventories/:id/phones', async ({ params }) => {
   return { rows: (r.counters || []).filter((c) => c.Via === 'phone' && c.Disconnected !== 'YES'), qrActive: !!r.qrActive };
 });
 route('POST', '/inventories/:id/phones/disconnect', async ({ params }) => { await java.post('/inventories/' + params.id + '/phones/disconnect', {}); return {}; });
-route('POST', '/inventories/:id/join-self', async ({ params }) => java.post('/inventories/' + params.id + '/counters/self', {}));
+route('POST', '/inventories/:id/join-self', async ({ params, body }) => java.post('/inventories/' + params.id + '/counters/self', { previousToken: (body && body.previousToken) || null }));
 route('POST', '/inventories/:id/counters/:cid/part', async ({ params, body }) => {
   await java.post('/inventories/' + params.id + '/counters/' + params.cid + '/part', { zones: body.zones || [], rangeFrom: body.rangeFrom || null, rangeTo: body.rangeTo || null });
   return {};

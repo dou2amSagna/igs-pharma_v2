@@ -103,7 +103,8 @@ export const usePos = defineStore('pos', {
       const inCart = this.qtyInCart[p.ProductID] || 0;
       if (yes(p.StockTracking) && !yes(s.AllowNegativeStock) && !outOfStock && inCart + step > num(p.CurrentStock) + 0.00001) {
         // plus que le stock du logiciel : souvent une livraison rangée avant sa réception
-        const ch = await ui.ask({ title: 'Plus que le stock', icon: 'alert', message: `Le logiciel indique <b>${fmtNum(p.CurrentStock)}</b> en stock pour <b>${p.ProductName}</b>. Une livraison n'a peut-être pas encore été réceptionnée.<br><br>« Vendre quand même » : la vente est normale, le stock de l'article passe en <b>négatif</b> et se régularise à la saisie du BL. Le propriétaire la retrouve dans Gestion des stocks › Ventes hors stock.`,
+        const zero = num(p.CurrentStock) <= 0;
+        const ch = await ui.ask({ title: zero ? 'Stock soldé à 0' : 'Plus que le stock', icon: 'alert', message: `${zero ? `Stock du logiciel <b>soldé à 0</b> pour <b>${p.ProductName}</b>.` : `Le logiciel indique <b>${fmtNum(p.CurrentStock)}</b> en stock pour <b>${p.ProductName}</b>.`} Une livraison n'a peut-être pas encore été réceptionnée.<br><br>« Vendre quand même » : la vente est enregistrée normalement, sans code PIN, le stock de l'article passe en <b>négatif</b> (régularisé à la saisie du BL) et le titulaire est prévenu. Il la retrouve dans Gestion des stocks › Ventes hors stock.`,
           buttons: [{ label: 'Annuler', value: null, cls: 'secondary' }, { label: 'Vendre quand même', value: 'sell', cls: 'primary' }] });
         if (ch !== 'sell') return;
         outOfStock = true;
