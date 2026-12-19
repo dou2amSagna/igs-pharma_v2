@@ -13,7 +13,7 @@ import java.util.List;
 public final class MailTemplates {
 
     /** Signature portée par tous les documents et e-mails produits par l'application. */
-    public static final String SIGNATURE = "Généré par IGS Pharma · igs-pharma.tech";
+    public static final String SIGNATURE = "IGS Pharma - une solution de DIXIT Groupe";
 
     private MailTemplates() {
     }

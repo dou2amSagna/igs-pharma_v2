@@ -74,6 +74,7 @@ class CreditsAvoirsProductAlertsIT extends IntegrationTest {
     @Autowired CashSessionRepository sessionRepo;
     @Autowired AccountService accounts;
     @Autowired CustomerCreditCorrectionService creditCorrections;
+    @Autowired com.igspharma.pos.CustomerOrderService customerOrders;
     @Autowired ProductAlertService alerts;
     @Autowired PurchaseOrderService orders;
     @Autowired PurchaseEntryService purchases;
@@ -133,6 +134,36 @@ class CreditsAvoirsProductAlertsIT extends IntegrationTest {
 
     private static String phone() {
         return "77" + (1_000_000 + ThreadLocalRandom.current().nextInt(8_999_999));
+    }
+
+    @Test
+    void moneyAvoirForAWalkInCustomer() {
+        SellerContext owner = seller("titulaire");
+        SellerContext cashier = seller("caissier");
+        openSession(owner);
+        String tel = phone();
+
+        // argent laissé par un client de passage : fiche créée par le téléphone, avoir à son nom
+        var a = as(owner, () -> customerOrders.addMoneyAvoir(new com.igspharma.pos.CustomerOrderService.MoneyAvoirRequest(null,
+                "Passage Avoir", tel, 3000, true, PaymentMethod.CASH, null, "Acompte du client"), owner));
+        assertThat(a.avoir()).isEqualTo(3000);
+        assertThat(a.debtSettled()).isZero();
+        assertThat(a.name()).isEqualTo("Passage Avoir");
+
+        // même téléphone : même client ; avoir accordé sans encaissement par le titulaire
+        var b = as(owner, () -> customerOrders.addMoneyAvoir(new com.igspharma.pos.CustomerOrderService.MoneyAvoirRequest(null,
+                "Passage Avoir", tel, 1000, false, null, null, "Geste commercial"), owner));
+        assertThat(b.customerId()).isEqualTo(a.customerId());
+        assertThat(b.avoir()).isEqualTo(4000);
+        assertThat(as(owner, () -> accounts.balance(AccountType.CUSTOMER, a.customerId()))).isEqualTo(-4000);
+
+        // un caissier n'accorde pas d'avoir sans encaissement ; sans nom ni téléphone : refusé
+        assertThatThrownBy(() -> as(cashier, () -> customerOrders.addMoneyAvoir(new com.igspharma.pos.CustomerOrderService.MoneyAvoirRequest(
+                null, "Passage Avoir", tel, 500, false, null, null, "Geste"), cashier))).extracting("code").isEqualTo(ErrorCode.FORBIDDEN);
+        assertThatThrownBy(() -> as(owner, () -> customerOrders.addMoneyAvoir(new com.igspharma.pos.CustomerOrderService.MoneyAvoirRequest(
+                null, "Passage", "12", 500, true, PaymentMethod.WAVE, null, "Acompte"), owner))).extracting("code")
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(as(owner, () -> accounts.balance(AccountType.CUSTOMER, a.customerId()))).isEqualTo(-4000);
     }
 
     private long unread(SellerContext u) {

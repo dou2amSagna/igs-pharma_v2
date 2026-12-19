@@ -68,6 +68,8 @@ public class WhatsAppService {
         m.put("SALE_CORRECTED", "Vente corrigée après la clôture de la caisse");
         m.put("SHOP_ORDER", "Nouvelle commande de la boutique en ligne");
         m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
+        m.put("RX_SELF_CHECKED", "Ordonnance validée par un vendeur sans le droit");
+        m.put("OUT_OF_STOCK_SALE", "Vente hors stock (stock à 0)");
         m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");
         m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");
         m.put("WATCHED_SALE", "Vente d'un produit suivi");

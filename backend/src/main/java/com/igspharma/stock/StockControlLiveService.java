@@ -115,7 +115,7 @@ public class StockControlLiveService {
     private final DocumentNumberService numbers;
     private final AuditService audit;
 
-    private static String newToken() {
+    static String newToken() {
         byte[] b = new byte[24];
         RANDOM.nextBytes(b);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(b);

@@ -135,7 +135,7 @@ function printReport() {
     if (c.count) c.items.slice(0, 30).forEach((x) => rows.push(['', '   ' + x.ref + ' · ' + x.label, '', '', x.amount ? m(x.amount) : '']));
   }
   printList('Audit financier · ' + monthLabel.value, 'Note ' + report.value.score + ' / 100 · ' + counts.value.bad + ' critique(s), ' + counts.value.warn + ' à surveiller',
-    ['Catégorie', 'Contrôle', 'État', 'Nb', 'Montant'], rows, session.settings || {}, { num: [3, 4] });
+    ['Catégorie', 'Contrôle', 'État', 'Nb', 'Montant'], rows, session.settings || {}, { num: [3, 4], stamp: true });
 }
 onMounted(load);
 </script>

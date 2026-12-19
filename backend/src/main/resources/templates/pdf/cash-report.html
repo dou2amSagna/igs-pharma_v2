@@ -26,6 +26,7 @@
         <td class="right">
             <h1 th:text="${'Rapport de caisse ' + r.session().number()}">Rapport de caisse</h1>
             <div th:text="${h.name()}"/>
+            <div class="muted" th:if="${!h.legalIds().isEmpty()}" th:text="${h.legalIds()}"/>
             <div class="muted" th:text="${'Édité le ' + f.dateTime(now)}"/>
         </td>
     </tr>

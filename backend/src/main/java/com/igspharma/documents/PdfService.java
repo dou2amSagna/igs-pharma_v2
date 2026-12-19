@@ -56,8 +56,25 @@ public class PdfService {
         return renderHtml(html(template, model), template);
     }
 
-    /** Signature portée par tous les documents produits par IGS Pharma. */
-    public static final String SIGNATURE = "Généré par IGS Pharma · igs-pharma.tech";
+    /** Signature portée par tous les documents produits par IGS Pharma, suivie de la trame du logo DIXIT. */
+    public static final String SIGNATURE = "IGS Pharma - une solution de DIXIT Groupe";
+
+    /** Trame du logo DIXIT (symbole « La Trame », PNG 48 px) en data URI ; vide si la ressource manque. */
+    static final String TRAME = trame();
+
+    private static String trame() {
+        try (var in = PdfService.class.getResourceAsStream("/branding/dixit-trame-48.png")) {
+            return in == null ? "" : dataUri("image/png", in.readAllBytes());
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static String signatureLine(String style) {
+        return "<div data-igs-signature=\"1\" style=\"" + style + "\"><b>IGS Pharma</b> - une solution de <b>DIXIT Groupe</b>"
+                + (TRAME.isEmpty() ? "" : " <img src=\"" + TRAME + "\" alt=\"\" style=\"width: 7pt; height: 7pt; vertical-align: middle;\" />")
+                + "</div>";
+    }
 
     /**
      * Ajoute la signature IGS Pharma : dans la marge basse de chaque page pour les documents A4 (à droite du numéro de
@@ -69,13 +86,20 @@ public class PdfService {
             return html;
         }
         int head = html.indexOf("</head>");
-        if (html.contains("@bottom-center") && head >= 0) {
-            String style = "<style data-igs-signature=\"1\">@page { @bottom-right { content: \"" + SIGNATURE
-                    + "\"; font-size: 6.5pt; color: #8a94a0; font-family: Helvetica, Arial, sans-serif; } }</style>";
-            return html.substring(0, head) + style + html.substring(head);
+        int open = html.indexOf("<body");
+        int openEnd = open < 0 ? -1 : html.indexOf('>', open);
+        if (html.contains("@bottom-center") && head >= 0 && openEnd > 0) {
+            // élément courant (running) : texte + trame dans la marge basse de chaque page, à droite du numéro de page
+            String style = "<style data-igs-signature=\"1\">@page { @bottom-right { content: element(igsSignature); } }"
+                    + " .igs-signature-run { position: running(igsSignature); text-align: right; }</style>";
+            String run = signatureLine("font-size: 6.5pt; color: #8a94a0; font-family: Helvetica, Arial, sans-serif;")
+                    .replaceFirst("<div ", "<div class=\"igs-signature-run\" ");
+            String withStyle = html.substring(0, head) + style + html.substring(head);
+            int shift = style.length();
+            return withStyle.substring(0, openEnd + shift + 1) + run + withStyle.substring(openEnd + shift + 1);
         }
-        String line = "<div data-igs-signature=\"1\" style=\"margin-top: 2.5mm; text-align: center; font-size: 6.5pt; color: #777;"
-                + " font-family: Helvetica, Arial, sans-serif;\">Généré par <b>IGS Pharma</b> · igs-pharma.tech</div>";
+        String line = signatureLine("margin-top: 2.5mm; text-align: center; font-size: 6.5pt; color: #777;"
+                + " font-family: Helvetica, Arial, sans-serif;");
         return html.substring(0, body) + line + html.substring(body);
     }
 

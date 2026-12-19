@@ -314,12 +314,18 @@ public class SaleService {
         }
         // Ordonnance
         String rxCheckedBy = null;
+        boolean rxSelfChecked = false;
         if (d.rxRequired() && kind == SaleKind.SALE) {
             if (req.prescription() == null || !req.prescription().verified()) {
                 throw new ApiException(ErrorCode.PRESCRIPTION_REQUIRED);
             }
-            String approver = approvals.check(seller, PERM_RX, tokens.get(PERM_RX));
+            // le vendeur coche lui-même « ordonnance vérifiée », sans PIN d'un responsable ; s'il n'a pas le droit
+            // « Valider une ordonnance », le titulaire est prévenu après la vente (un jeton éventuel reste accepté)
+            String token = tokens.get(PERM_RX);
+            String approver = seller.has(PERM_RX) || token == null || token.isBlank() ? null
+                    : approvals.require(token, PERM_RX).approverId();
             rxCheckedBy = approver == null ? seller.name() : approverName(approver);
+            rxSelfChecked = approver == null && !seller.has(PERM_RX);
         }
         if (kind == SaleKind.SALE) {
             rxRegister.check(d.lines(), d.products(), req.prescription(), req.customerName());
@@ -395,6 +401,8 @@ public class SaleService {
 
         // Sortie de stock FEFO (vente normale uniquement)
         long costTotal = 0;
+        // articles vendus au-delà du stock du logiciel (« Vendre quand même ») : le titulaire est prévenu
+        List<String> beyondLabels = new ArrayList<>();
         for (SaleLine l : d.lines()) {
             l.setSaleId(s.getId());
             Product p = l.getProductId() == null ? null : d.products().get(l.getProductId());
@@ -424,6 +432,9 @@ public class SaleService {
                     allocs.add(new SaleLine.Allocation(t.batchId(), t.lotNumber(), t.expiryDate(), t.boxes(), t.units(),
                             t.boxesOpened(), t.outOfStock()));
                     cost += t.boxes() * t.boxCost() + Math.round((double) t.units() * t.boxCost() / p.effectiveUnitsPerBox());
+                }
+                if (taken.stream().anyMatch(StockService.Taken::outOfStock) && !beyondLabels.contains(l.getLabel())) {
+                    beyondLabels.add(l.getLabel());
                 }
                 l.setAllocations(allocs);
                 l.setUnitCost(Math.round((double) cost / l.getQuantity()));
@@ -494,8 +505,34 @@ public class SaleService {
         if (s.getDiscountTotal() > 0) {
             notifyDiscount(s, d, req, seller);
         }
+        if (!beyondLabels.isEmpty()) {
+            notifyOutOfStock(s, beyondLabels, seller);
+        }
+        if (rxSelfChecked) {
+            notifyRxSelfChecked(s, d, seller);
+        }
         notifyCustomerReceipt(s, d, saved);
         return toResponse(s, d.lines(), saved);
+    }
+
+    /** Vente au-delà du stock du logiciel (stock soldé à 0) : enregistrée, stock négatif à régulariser, titulaire prévenu. */
+    private void notifyOutOfStock(Sale s, List<String> labels, SellerContext seller) {
+        String detail = String.join(", ", labels);
+        audit.record("SALE_OUT_OF_STOCK", "Sale", s.getId(), Map.of("number", s.getNumber(), "by", seller.name(), "products", detail));
+        ownerAlerts.alert("OUT_OF_STOCK_SALE", "Vente hors stock (stock à 0) · " + s.getNumber(), seller.name() + " · " + detail,
+                "/inventory?tab=oos", "📦 " + ownerAlerts.pharmacyName() + "\nVente au-delà du stock du logiciel (" + s.getNumber() + ") par "
+                        + seller.name() + "\n" + detail + "\nLe stock passe en négatif : à régulariser (BL ou ajustement).",
+                seller.userId(), "Sale", s.getId().toString());
+    }
+
+    /** Ordonnance cochée « vérifiée » par un vendeur sans le droit « Valider une ordonnance » : titulaire prévenu. */
+    private void notifyRxSelfChecked(Sale s, Draft d, SellerContext seller) {
+        String detail = d.lines().stream().filter(l -> l.getProductId() != null && d.products().get(l.getProductId()) != null
+                        && d.products().get(l.getProductId()).isRxRequired())
+                .map(SaleLine::getLabel).distinct().collect(java.util.stream.Collectors.joining(", "));
+        ownerAlerts.alert("RX_SELF_CHECKED", "Ordonnance validée par le vendeur · " + s.getNumber(), seller.name() + " · " + detail,
+                "/bills", "📝 " + ownerAlerts.pharmacyName() + "\nOrdonnance vérifiée par " + seller.name() + " (" + s.getNumber()
+                        + "), sans validation d'un responsable\n" + detail, seller.userId(), "Sale", s.getId().toString());
     }
 
     /**

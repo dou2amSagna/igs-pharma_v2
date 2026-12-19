@@ -35,7 +35,7 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
   let loose;
   if (Array.isArray(batches)) {
     lots = batches.map((b) => ({ LotID: b.id, LotNo: b.lotNumber || '', ExpiryDate: day(b.expiryDate), Qty: Math.round(((b.sealedBoxes || 0) + (b.looseUnits || 0) / upb) * 10000) / 10000,
-      SealedBoxes: b.sealedBoxes || 0, LooseUnits: upb > 1 ? b.looseUnits || 0 : 0 }))
+      SealedBoxes: b.sealedBoxes || 0, LooseUnits: upb > 1 ? b.looseUnits || 0 : 0, ReceivedAt: day(b.receivedAt) }))
       .filter((l) => l.Qty > 0)
       .sort((a, b) => (a.ExpiryDate || '9999').localeCompare(b.ExpiryDate || '9999'));
     stockBoxes = lots.reduce((a, l) => a + l.Qty, 0);
@@ -91,6 +91,8 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
     Status: p.status === 'INACTIVE' ? 'Inactive' : 'Active',
     ExpiryDate: lots.length ? lots[0].ExpiryDate : '',
     BatchNo: lots.length ? lots[0].LotNo : '',
+    // dernier arrivage encore en stock (étiquettes : « Reçu le »)
+    LastReceived: lots.reduce((a, l) => (l.ReceivedAt && l.ReceivedAt > a ? l.ReceivedAt : a), ''),
     Lots: lots,
     Completeness: p.completeness,
     MissingFields: p.missingFields || [],

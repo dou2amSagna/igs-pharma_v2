@@ -1,6 +1,7 @@
 <template>
   <PageHead title="Gestion des stocks" sub="Quantités par lot (FEFO), stock au rayon et en réserve, transferts, écarts constatés, mouvements, audit d'un produit et ventes hors stock.">
     <button v-if="session.canWrite('inventory')" class="btn primary" @click="openAdjust()"><AppIcon name="updown" :size="15" />Mouvement de stock</button>
+    <button v-if="session.canWrite('inventory')" class="btn secondary" title="Recompter un produit au rayon avec un téléphone : le stock devient ce compte" @click="phoneAdjOpen = true"><AppIcon name="phone" :size="15" />Ajuster le stock</button>
     <button class="btn secondary" @click="zonesOpen = true"><AppIcon name="layers" :size="15" />Rayons</button>
     <button class="btn secondary" @click="load(true)"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
@@ -119,14 +120,14 @@
   <AppModal v-if="adj" title="Mouvement de stock" icon="updown" @close="adj = null">
     <div class="field"><label>Produit *</label><ComboBox v-model="adj.label" :options="tracked" :free="false" placeholder="Rechercher un produit..." @pick="pickAdj" /></div>
     <div class="fGrid">
-      <div class="field"><label>Type *</label><select v-model="adj.type"><option v-for="(l, k) in TYPES" :key="k" :value="k">{{ l }}</option></select></div>
+      <div class="field"><label>Type *</label><select v-model="adj.type" @change="typeChanged"><option v-for="(l, k) in TYPES" :key="k" :value="k">{{ l }}</option></select></div>
       <div class="field"><label>Quantité *</label><input v-model.number="adj.qty" type="number" step="any" :placeholder="adj.type === 'Adjustment' ? '+ ajouter / - retirer' : 'quantité'"></div>
       <div class="field"><label>Lot</label><select v-model="adj.lotId"><option value="">{{ adj.type === 'Entry' ? 'Nouveau lot / le plus récent' : 'Automatique (FEFO)' }}</option><option v-for="l in adj.lots" :key="l.LotID" :value="l.LotID">{{ l.LotNo }} · {{ l.ExpiryDate || 'sans date' }} · {{ fmtNum(l.Qty) }}</option></select></div>
       <template v-if="adj.type === 'Entry' && !adj.lotId">
         <div class="field"><label>N° de lot</label><input v-model="adj.lotNo" type="text"></div>
         <div class="field"><label>Péremption</label><input v-model="adj.expiryDate" type="date"></div>
       </template>
-      <div class="field"><label>Motif *</label><ComboBox v-model="adj.reason" :options="session.listOpts('Stock Adjustment Reason')" /></div>
+      <div class="field"><label>Motif *</label><ComboBox v-model="adj.reason" :options="reasonsFor(adj.type)" placeholder="Choisir un motif ou le saisir..." /></div>
     </div>
     <div class="field"><label>Notes</label><input v-model="adj.notes" type="text"></div>
     <p v-if="adj.product" class="fHint">Stock actuel : <b>{{ qtyTxt(adj.product, adj.product.CurrentStock) }}</b></p>
@@ -163,6 +164,7 @@
   </AppModal>
 
   <ZonesModal v-if="zonesOpen" @close="zonesOpen = false; load(true)" />
+  <StockAdjustPhoneModal v-if="phoneAdjOpen" @close="phoneAdjOpen = false; load(true)" />
   <ReserveModal v-if="reserveFor" :product="reserveFor" @close="reserveFor = null" @changed="onReserveChanged" />
 </template>
 
@@ -174,6 +176,7 @@ import AppModal from '../components/AppModal.vue';
 import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import ZonesModal from '../components/ZonesModal.vue';
+import StockAdjustPhoneModal from '../components/stock/StockAdjustPhoneModal.vue';
 import ReserveModal from '../components/pos/ReserveModal.vue';
 import ShelfReserveTab from '../components/stock/ShelfReserveTab.vue';
 import TransfersTab from '../components/stock/TransfersTab.vue';
@@ -196,6 +199,20 @@ const pos = usePos();
 const ui = useUi();
 const m = (v) => money(v, session.settings);
 const TYPES = { Entry: 'Entrée', Exit: 'Sortie', Breakage: 'Casse', Expiry: 'Péremption', Adjustment: 'Correction (+/-)' };
+// motifs proposés selon le type (le premier est choisi par défaut) ; ceux de la liste « Stock Adjustment Reason » s'ajoutent
+const ADJ_REASONS = {
+  Adjustment: ['Ajustement après inventaire', 'Correction du stock', 'Recomptage en rayon', 'Erreur de saisie (vente ou BL)'],
+  Entry: ['Correction du stock', 'Retour client', 'Don ou échantillon reçu', 'Transfert reçu'],
+  Exit: ['Correction du stock', 'Usage interne', 'Don ou échantillon remis', 'Transfert envoyé'],
+  Breakage: ['Casse en rayon', 'Produit abîmé à la livraison', 'Casse pendant le transport'],
+  Expiry: ['Produit périmé retiré du rayon', 'Péremption proche, retiré de la vente', 'Retour fournisseur (périmé)']
+};
+function reasonsFor(type) { return [...new Set([...(ADJ_REASONS[type] || ADJ_REASONS.Adjustment), ...session.listOpts('Stock Adjustment Reason')])]; }
+/** Type changé : le motif suit s'il était encore un motif proposé (pas un motif saisi à la main). */
+function typeChanged() {
+  const a = adj.value;
+  if (a && (!a.reason || Object.values(ADJ_REASONS).some((l) => l.includes(a.reason)))) a.reason = reasonsFor(a.type)[0];
+}
 const tab = ref('stock');
 // produits suivis (alerte au titulaire à chaque vente)
 const canWatch = computed(() => session.canWrite('inventory') || session.canWrite('products'));
@@ -224,6 +241,7 @@ const lots = ref(null);
 const recallRows = ref(null);
 const recallLot = ref('');
 const zonesOpen = ref(false);
+const phoneAdjOpen = ref(false); // Ajuster le stock : QR code pour un téléphone
 const fStatus = ref('');
 const fZone = ref('');
 const fExp = ref('');
@@ -384,7 +402,7 @@ async function pickAdj(o) {
   try { adj.value.lots = (await api.get('/products/' + encodeURIComponent(o.row.ProductID) + '/lots')).lots.filter((l) => num(l.Qty) > 0 || adj.value.type === 'Entry'); } catch (e) { adj.value.lots = []; }
 }
 function openAdjust(p) {
-  adj.value = { label: p ? p.ProductName : '', product: null, type: 'Adjustment', qty: '', reason: '', notes: '', lotId: '', lotNo: '', expiryDate: '', lots: [] };
+  adj.value = { label: p ? p.ProductName : '', product: null, type: 'Adjustment', qty: '', reason: ADJ_REASONS.Adjustment[0], notes: '', lotId: '', lotNo: '', expiryDate: '', lots: [] };
   if (p) pickAdj({ row: p });
 }
 async function saveAdjust() {
@@ -417,6 +435,7 @@ onMounted(() => {
   const pre = { expired: 'exp', alert: 'alert', exp90: 'exp3', dormant: 'dormant', restock: 'reassort' }[route.query.f];
   if (pre) quick[pre] = true;
   if (route.query.tab) tab.value = String(route.query.tab);
+  if (tab.value === 'oos') loadOos();
 });
 </script>
 

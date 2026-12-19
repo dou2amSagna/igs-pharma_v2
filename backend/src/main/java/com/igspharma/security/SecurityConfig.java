@@ -94,6 +94,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, "/api/v1/public/inventory-phone/**").permitAll()
                         // téléphone compteur du contrôle de stock après caisse : jeton du QR code puis jeton du compteur
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/stock-control-phone/**").permitAll()
+                        // téléphone d'ajustement du stock (Gestion des stocks › Ajuster le stock) : jeton du QR code
+                        .requestMatchers(HttpMethod.POST, "/api/v1/public/stock-adjust-phone/**").permitAll()
                         // boutique en ligne : commande et « J'ai payé » des clients (sans compte, limités par appareil)
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/shop/**").permitAll()
                         .requestMatchers("/error").permitAll()

@@ -232,8 +232,8 @@ async function confirm() {
       const short = ['STOCK_INSUFFICIENT', 'BATCH_EXPIRED'].includes(e.code) && e.details && e.details.productId;
       if (short) {
         const name = e.details.productName || 'cet article';
-        const go = await ui.ask({ title: 'Plus que le stock', icon: 'alert',
-          message: `Le stock du logiciel ne suffit pas pour <b>${esc(name)}</b>${e.code === 'BATCH_EXPIRED' ? ' (seuls des lots périmés restent en stock)' : ''}. Une livraison n'a peut-être pas encore été saisie.<br><br>« Vendre quand même » : la vente est enregistrée, le stock de l'article passe en <b>négatif</b> et se régularise à la saisie du BL. Le propriétaire la retrouve dans Gestion des stocks › Ventes hors stock.`,
+        const go = await ui.ask({ title: 'Stock soldé à 0', icon: 'alert',
+          message: `Le stock du logiciel ne suffit pas pour <b>${esc(name)}</b>${e.code === 'BATCH_EXPIRED' ? ' (seuls des lots périmés restent en stock)' : ''}. Une livraison n'a peut-être pas encore été saisie.<br><br>« Vendre quand même » : la vente est enregistrée, sans code PIN, le stock de l'article passe en <b>négatif</b> (régularisé à la saisie du BL) et le titulaire est prévenu. Il la retrouve dans Gestion des stocks › Ventes hors stock.`,
           buttons: [{ label: 'Annuler', value: null, cls: 'secondary' }, { label: 'Vendre quand même', value: 'sell', cls: 'primary' }] });
         if (go !== 'sell') break;
         pos.markOutOfStock(e.details.productId);

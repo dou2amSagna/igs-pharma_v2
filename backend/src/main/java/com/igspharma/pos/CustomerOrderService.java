@@ -139,6 +139,7 @@ public class CustomerOrderService {
     private final SaleLineRepository saleLines;
     private final TenantRepository tenants;
     private final PromotionService promotions;
+    private final CustomerCreditCorrectionService creditCorrections;
 
     /** Liste ; la disponibilité est relue : quand tout est en stock, la commande passe « disponible ». */
     @Transactional
@@ -413,6 +414,50 @@ public class CustomerOrderService {
         audit.record("CUSTOMER_ORDER_CANCELLED", "CustomerOrder", o.getId(), Map.of("number", o.getNumber(),
                 "refund", req.refund()));
         return refreshAndMap(o);
+    }
+
+    /**
+     * Avoir en argent pour un client enregistré ou de passage (nom + téléphone : fiche retrouvée par le téléphone, sinon
+     * créée). Argent reçu (acompte, argent laissé par le client) : il entre dans la caisse ouverte comme un versement.
+     * Avoir accordé sans encaissement (geste, produit repris hors vente) : titulaire (cash:validate), titulaire prévenu.
+     */
+    public record MoneyAvoirRequest(UUID customerId, @Size(max = 200) String customerName, @Size(max = 40) String phone,
+                                    @Positive long amount,
+                                    @io.swagger.v3.oas.annotations.media.Schema(description = "true : argent reçu du client ; false : accordé sans encaissement")
+                                    boolean received,
+                                    PaymentMethod method, @Size(max = 100) String reference,
+                                    @NotBlank @Size(max = 300) String reason) {
+    }
+
+    public record MoneyAvoirResponse(UUID customerId, String name, String phone, long avoir, long debtSettled) {
+    }
+
+    @Transactional
+    public MoneyAvoirResponse addMoneyAvoir(MoneyAvoirRequest req, SellerContext seller) {
+        Customer c = req.customerId() != null ? accounts.loadCustomer(req.customerId())
+                : accounts.walkInCustomer(req.customerName(), req.phone(), null);
+        String reason = req.reason().trim();
+        long before = accounts.balance(AccountType.CUSTOMER, c.getId());
+        if (req.received()) {
+            PaymentMethod method = req.method() == null ? PaymentMethod.CASH : req.method();
+            accounts.pay(AccountType.CUSTOMER, c.getId(), new AccountService.PaymentRequest(req.amount(), method,
+                    req.reference(), cut("Avoir : " + reason, 300)), seller);
+        } else {
+            if (!seller.has("cash:validate")) {
+                throw new ApiException(ErrorCode.FORBIDDEN, "Un avoir sans encaissement est accordé par le titulaire");
+            }
+            creditCorrections.adjust(c.getId(), new CustomerCreditCorrectionService.AdjustRequest(-req.amount(),
+                    cut("Avoir accordé : " + reason, 300)));
+        }
+        audit.record("CUSTOMER_MONEY_AVOIR_ADDED", "Customer", c.getId(), Map.of("name", c.getName(), "amount", req.amount(),
+                "received", req.received(), "reason", reason));
+        long after = accounts.balance(AccountType.CUSTOMER, c.getId());
+        String phone = c.getWhatsapp() != null && !c.getWhatsapp().isBlank() ? c.getWhatsapp() : c.getPhone();
+        return new MoneyAvoirResponse(c.getId(), c.getName(), phone, Math.max(0, -after), Math.max(0, Math.min(before, req.amount())));
+    }
+
+    private static String cut(String s, int max) {
+        return s.length() > max ? s.substring(0, max) : s;
     }
 
     /** Rendre l'avoir d'un client en espèces : sortie de la caisse ouverte du vendeur, compte du client débité. */

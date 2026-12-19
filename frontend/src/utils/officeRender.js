@@ -390,11 +390,14 @@ export function lhDefaults(S = {}, pos = {}) {
     title: S.OwnerName ? 'Dr ' + S.OwnerName + ' · Docteur en pharmacie' : 'Docteur en pharmacie', tagline: '',
     address: [pos.landmark, pos.address || S.Address].filter(Boolean).join(', '), phone: fmtPhone(pos.phone || S.Phone), wa: pos.wa ? '+221 ' + fmtPhone(pos.wa) : '',
     email: pos.email || S.Email || '', hours: pos.hours || 'Lun. – sam. 8 h – 22 h', ids, logo: true, wm: 'cross', wmText: S.BusinessName || '', wmOp: 6, wmSize: 110,
-    stamp: true, sign: false, stampLabel: S.SignatureLabel || 'Le Pharmacien', body: true };
+    stamp: true, sign: !!S.SignatureImageURL, stampLabel: S.SignatureLabel || 'Le Pharmacien', body: true };
 }
 /** Options de rendu : papier enregistré + logo, cachet (Paramètres) et signature manuscrite (Cachet et signature PDF). */
 export async function lhOptions(lh, S = {}, signSrc = '', over = {}) {
-  const [logoSrc, stampSrc] = await Promise.all([imgDataUrl(S.LogoImageURL), imgDataUrl(S.StampImageURL)]);
+  // signature : celle tracée pour ce document, sinon celle de la pharmacie (Administration › Organisation)
+  const [logoSrc, stampSrc, orgSign] = await Promise.all([imgDataUrl(S.LogoImageURL), imgDataUrl(S.StampImageURL), signSrc ? '' : imgDataUrl(S.SignatureImageURL)]);
   const city = (S.City || String(S.Address || 'Dakar').split(/\s+-\s+|,/)[0] || 'Dakar').trim();
-  return Object.assign({}, lh, { logoSrc, stampSrc, signSrc, city, dateLong: new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) }, over);
+  // NINEA / RCCM : ceux du papier enregistré, sinon ceux de la pharmacie
+  const ids = lh.ids || [S.Ninea && 'NINEA ' + S.Ninea, S.RCCM && 'RCCM ' + S.RCCM].filter(Boolean).join('  ·  ');
+  return Object.assign({}, lh, { logoSrc, stampSrc, signSrc: signSrc || orgSign, ids, city, dateLong: new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) }, over);
 }

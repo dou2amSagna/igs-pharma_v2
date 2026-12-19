@@ -21,6 +21,8 @@ const router = createRouter({
     { path: '/inventaire', name: 'inventaire', component: () => import('./views/InventoryPhoneView.vue'), meta: { public: true } },
     // téléphone d'un compteur du contrôle de stock après caisse (QR code affiché à la caisse, sans compte)
     { path: '/controle', name: 'controle', component: () => import('./views/StockControlPhoneView.vue'), meta: { public: true } },
+    // téléphone qui ajuste le stock (Gestion des stocks › Ajuster le stock, QR code valable 4 h, sans compte)
+    { path: '/ajuster', name: 'ajuster', component: () => import('./views/StockAdjustPhoneView.vue'), meta: { public: true } },
     // boutique en ligne de la pharmacie : page client sans compte (lien partagé par WhatsApp, QR code au comptoir)
     { path: '/boutique/:slug', name: 'boutique', component: () => import('./views/ShopPublicView.vue'), meta: { public: true } },
     {

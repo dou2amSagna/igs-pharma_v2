@@ -30,6 +30,7 @@
             <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
             <div class="muted" th:text="${'Tél. ' + f.text(h.phone()) + (h.email() != null ? ' - ' + h.email() : '')}"/>
             <div class="muted" th:if="${h.dpmNumber() != null}" th:text="${'N° DPM ' + h.dpmNumber()}"/>
+            <div class="muted" th:if="${!h.legalIds().isEmpty()}" th:text="${h.legalIds()}"/>
         </td>
         <td style="vertical-align: top;">
             <div class="doc-title">BON DE COMMANDE</div>
@@ -65,6 +66,15 @@
 </table>
 
 <p th:if="${o.notes() != null}"><strong>Observations : </strong><span th:text="${o.notes()}"/></p>
+
+<div th:if="${h.hasSeal() or h.signer() != null}" style="width: 84mm; margin-left: auto; margin-top: 12px; text-align: center; page-break-inside: avoid;">
+    <div class="muted">Signature et cachet</div>
+    <table th:if="${h.hasSeal()}" style="width: 100%; border-collapse: collapse;"><tr>
+        <td th:if="${h.signature() != null}" style="text-align: center; vertical-align: middle; padding: 2px; border: 0;"><img th:src="${h.signature()}" style="max-width: 40mm; max-height: 20mm;"/></td>
+        <td th:if="${h.stamp() != null}" style="text-align: center; vertical-align: middle; padding: 2px; border: 0;"><img th:src="${h.stamp()}" style="max-width: 36mm; max-height: 28mm;"/></td>
+    </tr></table>
+    <div class="muted" th:if="${h.signer() != null}" th:text="${h.signer()}"/>
+</div>
 
 <div class="footer">
     <div th:text="${'Commande émise par ' + f.text(o.createdBy())}"/>

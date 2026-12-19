@@ -21,7 +21,20 @@ public class DocumentHeader {
 
     public record Header(String name, String legalName, String address, String city, String phone, String email,
                          String dpmNumber, String arreteNumber, String ninea, String logo, String logoMono,
-                         String color, String footer, String legalMentions, String currency) {
+                         String color, String footer, String legalMentions, String currency,
+                         String rccm, String signature, String stamp, String signer) {
+
+        /** « NINEA … · RCCM … » (vide si aucun des deux n'est renseigné). */
+        public String legalIds() {
+            String a = ninea == null || ninea.isBlank() ? "" : "NINEA " + ninea;
+            String b = rccm == null || rccm.isBlank() ? "" : "RCCM " + rccm;
+            return a.isEmpty() ? b : b.isEmpty() ? a : a + " · " + b;
+        }
+
+        /** Signature ou cachet à imprimer dans la case « Signature et cachet ». */
+        public boolean hasSeal() {
+            return signature != null || stamp != null;
+        }
     }
 
     private final TenantRepository tenants;
@@ -36,7 +49,16 @@ public class DocumentHeader {
                 t.getDpmNumber(), t.getArreteNumber(), t.getNinea(), image(b.getLogoMediaId()),
                 image(b.getLogoMonoMediaId() != null ? b.getLogoMonoMediaId() : b.getLogoMediaId()),
                 b.getDocumentColor() != null ? b.getDocumentColor() : "#1B475D",
-                b.getFooterText(), b.getLegalMentions(), "XOF".equals(t.getCurrencyCode()) ? "FCFA" : t.getCurrencyCode());
+                b.getFooterText(), b.getLegalMentions(), "XOF".equals(t.getCurrencyCode()) ? "FCFA" : t.getCurrencyCode(),
+                t.getRcNumber(), image(b.getSignatureMediaId()), image(b.getStampMediaId()), signer(b));
+    }
+
+    /** « Dr X, le pharmacien titulaire » : représentant légal et mention de la signature (Administration › Organisation). */
+    private static String signer(TenantBranding b) {
+        String who = b.getOwnerName() == null ? "" : b.getOwnerName().trim();
+        String label = b.getSignatureLabel() == null ? "" : b.getSignatureLabel().trim();
+        String s = who.isEmpty() ? label : label.isEmpty() ? who : who + ", " + label.toLowerCase(java.util.Locale.ROOT);
+        return s.isEmpty() ? null : s;
     }
 
     private String image(UUID mediaId) {
