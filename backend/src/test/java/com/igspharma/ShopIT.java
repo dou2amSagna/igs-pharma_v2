@@ -105,7 +105,7 @@ class ShopIT extends IntegrationTest {
 
         // réglages : adresse du lien, livraison par quartier, Wave et espèces
         String slug = "pharmacie-test-" + tag;
-        var s = as(demo, owner, () -> shop.save(new ShopService.SettingsRequest("Pharmacie Test " + tag.toUpperCase(), true,
+        var s = as(demo, owner, () -> shop.save(null, new ShopService.SettingsRequest("Pharmacie Test " + tag.toUpperCase(), true,
                 Map.of("delivery", true, "pickup", true, "fee", 1000, "freeFrom", 0, "cash", true, "wave", true, "om", false,
                         "zoneFees", List.of(Map.of("n", "Plateau", "fee", 1500), Map.of("n", "Médina", "fee", 1000)),
                         "theme", "pirate", "color", "rouge"), null)));
@@ -113,16 +113,16 @@ class ShopIT extends IntegrationTest {
         assertThat(s.open()).isTrue();
         assertThat(s.config().get("theme")).isEqualTo("moderne");
         assertThat(s.config().get("color")).isEqualTo("#1B475D");
-        assertThatThrownBy(() -> as(demo, owner, () -> shop.save(new ShopService.SettingsRequest(null, null, null,
+        assertThatThrownBy(() -> as(demo, owner, () -> shop.save(null, new ShopService.SettingsRequest(null, null, null,
                 "data:text/html;base64,PHNjcmlwdD4=")))).isInstanceOf(ApiException.class);
 
         // produits en ligne : prix promo, jamais un médicament sur ordonnance
-        as(demo, owner, () -> shop.updateProduct(p, new ShopService.ProductRequest(true, 4000L, "Boîte de 30")));
-        var bulk = as(demo, owner, () -> shop.publish(new ShopService.BulkRequest(List.of(low, out, rx), true)));
+        as(demo, owner, () -> shop.updateProduct(null, p, new ShopService.ProductRequest(true, 4000L, "Boîte de 30")));
+        var bulk = as(demo, owner, () -> shop.publish(null, new ShopService.BulkRequest(List.of(low, out, rx), true)));
         assertThat(bulk.get("skipped")).isEqualTo(1L);
-        assertThatThrownBy(() -> as(demo, owner, () -> shop.updateProduct(rx, new ShopService.ProductRequest(true, null, null))))
+        assertThatThrownBy(() -> as(demo, owner, () -> shop.updateProduct(null, rx, new ShopService.ProductRequest(true, null, null))))
                 .isInstanceOf(ApiException.class);
-        var page = as(demo, owner, () -> shop.products("BTQ-", "pub", null, 0, 50));
+        var page = as(demo, owner, () -> shop.products(null, new ShopService.ProductQuery("BTQ-", "pub", null, null, false), 0, 50));
         assertThat(page.items()).extracting(ShopService.ShopProduct::id).contains(p, low, out).doesNotContain(rx);
 
         // page client (sans compte)
@@ -218,8 +218,95 @@ class ShopIT extends IntegrationTest {
         assertThat(publicShop.track(slug, number, "776543210", ip).get("paid")).isEqualTo(true);
 
         // boutique fermée : plus de commande
-        as(demo, owner, () -> shop.save(new ShopService.SettingsRequest(null, false, null, null)));
+        as(demo, owner, () -> shop.save(null, new ShopService.SettingsRequest(null, false, null, null)));
         assertThatThrownBy(() -> publicShop.order(slug, new PublicShopService.OrderRequest("Awa Ndiaye", "77 654 32 10",
                 "Retrait", null, null, "Wave", null, want), ip)).isInstanceOf(ApiException.class).hasMessageContaining("pas de commandes");
+    }
+
+    /** Deux boutiques dans la même pharmacie : chacune ses produits, ses prix et ses commandes ; ajout d'une ligne entière. */
+    @Test
+    void severalShopsEachWithItsOwnProducts() {
+        Tenant demo = tenants.findByCodeIgnoreCase(DemoDataLoader.DEMO_CODE).orElseThrow();
+        SellerContext owner = seller(demo, "titulaire");
+        String tag = UUID.randomUUID().toString().substring(0, 6).toLowerCase();
+        UUID a = product(demo, "LIG-A-" + tag, 10);
+        UUID b = product(demo, "LIG-B-" + tag, 0);
+        UUID rx = product(demo, "LIG-R-" + tag, 10);
+        UUID med = product(demo, "LIG-M-" + tag, 10);
+        UUID narcotic = product(demo, "LIG-N-" + tag, 10);
+        as(demo, null, () -> {
+            jdbc.update("update products set rx_required = true where id = ?", rx);
+            // « sans tableau » : vente libre, comme l'essentiel du catalogue ; la parapharmacie s'ajoute sans confirmation
+            jdbc.update("update products set drug_schedule = 'ST', product_family = 'PARAPHARMACIE' where id in (?, ?)", a, b);
+            jdbc.update("update products set drug_schedule = 'ST', product_family = 'MEDICAMENT' where id = ?", med);
+            // reprise Pilltrack : ST y désignait un stupéfiant
+            return jdbc.update("update products set drug_schedule = 'ST', legacy_ref = ? where id = ?", "pilltrack:code:" + tag, narcotic);
+        });
+
+        var baby = as(demo, owner, () -> shop.create(new ShopService.CreateRequest("Univers Bébé " + tag, null, null, true)));
+        var twin = as(demo, owner, () -> shop.create(new ShopService.CreateRequest("Univers Bébé " + tag, "", baby.id(), true)));
+        assertThat(baby.slug()).isEqualTo("univers-bebe-" + tag);
+        assertThat(twin.slug()).isEqualTo("univers-bebe-" + tag + "-2");
+        assertThat(baby.config().get("title")).isEqualTo("Univers Bébé " + tag);
+        assertThatThrownBy(() -> as(demo, owner, () -> shop.create(new ShopService.CreateRequest("Autre", baby.slug(), null, null))))
+                .isInstanceOf(ApiException.class).hasMessageContaining("déjà prise");
+
+        // ligne : comptée d'abord, ajoutée ensuite, jamais les produits sur ordonnance
+        var preview = as(demo, owner, () -> shop.addLine(baby.id(), new ShopService.LineRequest(tag, null, null, false, false, true)));
+        assertThat(preview).containsEntry("matched", 2L).containsEntry("medicines", 1L).containsEntry("rx", 2L)
+                .containsEntry("added", 0);
+        assertThat(as(demo, owner, () -> shop.addLine(baby.id(), new ShopService.LineRequest(tag, null, null, false, true, true))))
+                .containsEntry("matched", 3L);
+        assertThatThrownBy(() -> as(demo, owner, () -> shop.updateProduct(baby.id(), narcotic,
+                new ShopService.ProductRequest(true, null, null)))).isInstanceOf(ApiException.class);
+        assertThat(as(demo, owner, () -> shop.addLine(baby.id(), new ShopService.LineRequest(tag, null, null, true, false, false))))
+                .containsEntry("added", 1);
+        assertThatThrownBy(() -> as(demo, owner, () -> shop.addLine(baby.id(), new ShopService.LineRequest(" ", null, null, true, false, false))))
+                .isInstanceOf(ApiException.class);
+        as(demo, owner, () -> shop.updateProduct(twin.id(), a, new ShopService.ProductRequest(true, 4000L, "Prix de la 2e boutique")));
+        as(demo, owner, () -> shop.updateProduct(twin.id(), b, new ShopService.ProductRequest(true, null, null)));
+
+        assertThat(prices(baby.slug())).containsExactlyInAnyOrderEntriesOf(Map.of(a, 4500L));
+        assertThat(prices(twin.slug())).containsExactlyInAnyOrderEntriesOf(Map.of(a, 4000L, b, 4500L));
+
+        // photo envoyée depuis la boutique : servie sur la page client de cette boutique seulement si le produit y est
+        byte[] png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+        var withPhoto = as(demo, owner, () -> shop.setImage(twin.id(), b,
+                new org.springframework.mock.web.MockMultipartFile("file", "b.png", "image/png", png)));
+        assertThat(withPhoto.imageMediaId()).isNotNull();
+        assertThat(publicShop.photo(twin.slug(), b).media().getId()).isEqualTo(withPhoto.imageMediaId());
+        assertThatThrownBy(() -> publicShop.photo(baby.slug(), b)).isInstanceOf(ApiException.class);
+
+        // numéros de commande suivis sur la pharmacie ; suivi dans la bonne boutique
+        String ip = "it2-" + tag;
+        var want = List.of(new PublicShopService.OrderItem(a.toString(), 1));
+        var req = new PublicShopService.OrderRequest("Awa Ndiaye", "77 654 32 10", "Retrait", null, null, "Espèces", null, want);
+        var o1 = publicShop.order(baby.slug(), req, ip);
+        var o2 = publicShop.order(twin.slug(), req, ip);
+        assertThat(o1.get("total")).isEqualTo(4500L);
+        assertThat(o2.get("total")).isEqualTo(4000L);
+        assertThat(o2.get("id")).isNotEqualTo(o1.get("id"));
+        assertThatThrownBy(() -> publicShop.track(baby.slug(), (String) o2.get("id"), "776543210", ip)).isInstanceOf(ApiException.class);
+        @SuppressWarnings("unchecked") var list = (List<Map<String, Object>>) as(demo, owner, () -> shop.orders("cours")).get("orders");
+        assertThat(list.stream().filter(o -> o2.get("id").equals(o.get("id"))).findFirst().orElseThrow().get("shopId")).isEqualTo(twin.id());
+
+        // suppression : refusée dès qu'il y a une commande
+        assertThatThrownBy(() -> as(demo, owner, () -> {
+            shop.delete(baby.id());
+            return null;
+        })).isInstanceOf(ApiException.class).hasMessageContaining("fermez-la");
+        var empty = as(demo, owner, () -> shop.create(new ShopService.CreateRequest("Vide " + tag, null, null, false)));
+        as(demo, owner, () -> {
+            shop.delete(empty.id());
+            return null;
+        });
+        assertThat(as(demo, owner, () -> shop.shops())).extracting(ShopService.ShopInfo::id).contains(baby.id(), twin.id()).doesNotContain(empty.id());
+        as(demo, owner, () -> shop.save(baby.id(), new ShopService.SettingsRequest(null, false, null, null)));
+        as(demo, owner, () -> shop.save(twin.id(), new ShopService.SettingsRequest(null, false, null, null)));
+    }
+
+    private Map<UUID, Object> prices(String slug) {
+        @SuppressWarnings("unchecked") var items = (List<Map<String, Object>>) publicShop.get(slug).get("items");
+        return items.stream().collect(java.util.stream.Collectors.toMap(i -> (UUID) i.get("id"), i -> i.get("price")));
     }
 }

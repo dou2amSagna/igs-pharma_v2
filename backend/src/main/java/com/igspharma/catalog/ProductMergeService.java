@@ -60,7 +60,7 @@ public class ProductMergeService {
      * ou une ligne par article et par type d'alerte (journal anti-répétition : celui de l'article conservé est gardé).
      */
     public static final List<String> CUMULATED_TABLES = List.of("product_reserves", "product_supplier_codes", "depot_stock",
-            "promotion_items", "stock_control_items", "stock_control_counts", "product_flags", "product_alert_log");
+            "promotion_items", "shop_items", "stock_control_items", "stock_control_counts", "product_flags", "product_alert_log");
 
     /**
      * Tables liées aux articles volontairement non déplacées : registres réglementaires figés (l'ordonnancier garde
@@ -191,6 +191,18 @@ public class ProductMergeService {
         jdbc.update("delete from promotion_items where product_id = any(?::uuid[])", ids);
         if (promoItems > 0) {
             moved.put("promotion_items", promoItems);
+        }
+        // boutiques en ligne : l'article conservé prend la place des doublons (son prix promo et sa description s'il y est déjà)
+        int shopItems = jdbc.update("""
+                insert into shop_items (shop_id, product_id, tenant_id, promo_price, description, added_at, added_by)
+                select distinct on (shop_id) shop_id, ?, tenant_id, promo_price, description, added_at, added_by
+                from shop_items where product_id = any(?::uuid[])
+                order by shop_id, added_at
+                on conflict (shop_id, product_id) do nothing
+                """, targetId, ids);
+        jdbc.update("delete from shop_items where product_id = any(?::uuid[])", ids);
+        if (shopItems > 0) {
+            moved.put("shop_items", shopItems);
         }
         // contrôle de stock à plusieurs en cours : l'article conservé prend la place des doublons dans la liste à compter,
         // et le comptage d'un compteur qui avait compté plusieurs de ces fiches devient leur somme
