@@ -3,7 +3,7 @@
   <AppModal v-else title="Contrôle de stock après vente" icon="box" size="lg" sticky @close="$emit('close')">
     <template v-if="!done">
       <p class="fHint" style="margin-top:0">Cherchez le produit par son libellé, son code ou son code-barres, comptez les boîtes et saisissez la quantité (0 si aucun).
-        Le stock du logiciel n'est pas affiché : vous comptez « à l'aveugle ». Chaque écart est signalé au titulaire, qui le régularise dans <b>Gestion des stocks › Écarts de stock</b>.
+        Le stock du logiciel n'est pas affiché : vous comptez « à l'aveugle ». À la validation, l'écart s'affiche : <b>Régulariser</b> (le compté devient le stock) ou <b>Garder</b> (stock du logiciel inchangé).
         <b>Inventaire rapide</b> : reprenez les produits vendus pendant la caisse en cours ou la dernière caisse fermée (l'équipe du matin vérifie, avant d'ouvrir, ce qu'a vendu l'équipe du soir, et inversement).
         <b>À plusieurs</b> : « Compter à plusieurs » ouvre un contrôle commun ; on ajoute des compteurs par QR code (téléphone) ou depuis un autre poste.</p>
       <div v-for="o in openCtls" :key="o.id" class="joinBar">
@@ -13,8 +13,8 @@
       </div>
       <div class="rowFlex" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
         <div class="seg">
-          <button type="button" :class="{ on: scope === 'SHELF' }" @click="scope = 'SHELF'">Au rayon</button>
           <button type="button" :class="{ on: scope === 'ALL' }" @click="scope = 'ALL'">Stock total (rayon + réserve)</button>
+          <button type="button" :class="{ on: scope === 'SHELF' }" @click="scope = 'SHELF'" title="Compte seulement les boîtes du rayon : celles de la réserve s'y ajoutent">Rayon seulement</button>
         </div>
         <div style="flex:1;min-width:220px;position:relative">
           <input ref="qEl" v-model="q" type="text" placeholder="Ajouter un produit : nom, DCI, code-barres puis Entrée" @keydown.enter.prevent="addFirst">
@@ -52,16 +52,7 @@
       </table>
     </template>
     <template v-else>
-      <div class="ctlRes" :class="done.status === 'OK' ? 'ok' : 'gap'">
-        <AppIcon :name="done.status === 'OK' ? 'check' : 'alert'" :size="22" />
-        <div><b>{{ done.number }} · {{ done.status === 'OK' ? 'Stock conforme' : done.gapsCount + ' écart(s) signalé(s) au titulaire' }}</b>
-          <div class="fHint" style="margin:0">{{ done.linesCount }} produit(s) contrôlé(s) {{ done.scope === 'SHELF' ? 'au rayon' : 'sur le stock total' }}<template v-if="done.referenceSession">, vendus pendant la {{ done.referenceSession }}</template>.</div></div>
-      </div>
-      <table v-if="done.gapsCount" class="dt" style="margin-top:10px">
-        <thead><tr><th>Produit</th><th class="num">Logiciel</th><th class="num">Compté</th><th class="num">Écart</th></tr></thead>
-        <tbody><tr v-for="l in done.lines.filter((x) => Number(x.diff))" :key="l.id"><td>{{ l.productName }}</td><td class="num">{{ qtyOf(l.productId, l.systemQty) }}</td><td class="num">{{ qtyOf(l.productId, l.countedQty) }}</td>
-          <td class="num"><b :style="{ color: Number(l.diff) < 0 ? 'var(--danger)' : 'var(--price)' }">{{ Number(l.diff) > 0 ? '+' : '' }}{{ qtyOf(l.productId, l.diff, true) }}</b></td></tr></tbody>
-      </table>
+      <StockGapResult v-model:control="done" />
     </template>
     <template #footer>
       <template v-if="!done">
@@ -82,17 +73,17 @@ import { ref as vref, computed, nextTick, onMounted } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
 import StockControlLive from './StockControlLive.vue';
+import StockGapResult from './StockGapResult.vue';
 import { java } from '../../api.js';
 import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
 import { fold, searchWords, matchesAll } from '../../utils/search.js';
 import { yes } from '../../utils/format.js';
-import { stockLabel } from '../../utils/packaging.js';
 
 defineEmits(['close']);
 const pos = usePos();
 const ui = useUi();
-const scope = vref('SHELF');
+const scope = vref('ALL');
 const q = vref('');
 const qEl = vref(null);
 const lines = vref([]);
@@ -102,10 +93,6 @@ const unitInputs = vref([]);
 const openCtls = vref([]);
 const liveId = vref(null);
 const time = (v) => (v ? new Date(v).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
-function qtyOf(productId, v, move) {
-  const p = pos.product(productId) || { UnitsPerBox: 1 };
-  return stockLabel(p, Number(v), move ? { move: true } : {});
-}
 /** Unités par boîte d'un produit vendu au détail (1 sinon) et nom de l'unité (plaquettes, sachets…). */
 function retail(p) {
   const upb = p && p.UnitName ? Math.round(Number(p.UnitsPerBox) || 1) : 1;
@@ -182,7 +169,7 @@ async function save() {
     const r = await ui.run('Enregistrement du contrôle...', () => java.post('/stock/controls', { scope: scope.value, sessionId: myShift.value,
       referenceSessionId: refSession.value ? refSession.value.id : null,
       lines: lines.value.map((l) => { const f = filled(l); return { productId: l.id, counted: Math.round((f.b + f.u / l.upb) * 100) / 100 }; }) }));
-    if (r) { done.value = r; ui.toast(r.status === 'OK' ? 'Stock conforme.' : 'Écart signalé au titulaire.', r.status !== 'OK'); }
+    if (r) { done.value = r; ui.toast(r.status === 'OK' ? 'Stock conforme.' : 'Écart constaté : régularisez ou gardez le stock.', r.status !== 'OK'); }
   } finally { busy.value = false; }
 }
 /** Contrôle à plusieurs : la liste en cours (et ce qui est déjà compté ici) devient commune ; on y ajoute des compteurs. */
@@ -222,7 +209,4 @@ onMounted(() => { loadSessions(); loadOpen(); nextTick(() => qEl.value && qEl.va
 .sessBar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
 .sessSel { max-width: 340px; font-size: 12.5px; }
 .refChip { display: inline-flex; gap: 6px; align-items: center; background: var(--softer); border: 1px solid var(--line2); border-radius: 999px; padding: 4px 6px 4px 10px; font-size: 12.5px; margin-bottom: 8px; }
-.ctlRes { display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: 12px; }
-.ctlRes.ok { background: #e9f8ee; color: #136c35; }
-.ctlRes.gap { background: var(--warn-bg); color: var(--warn-ink); }
 </style>

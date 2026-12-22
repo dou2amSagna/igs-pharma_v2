@@ -159,7 +159,7 @@ public class StockControlLiveService {
                 Integer.class, req.referenceSessionId()) == 0) {
             throw ApiException.notFound("Caisse");
         }
-        StockControlService.Scope scope = req.scope() == null ? StockControlService.Scope.SHELF : req.scope();
+        StockControlService.Scope scope = req.scope() == null ? StockControlService.Scope.ALL : req.scope();
         UUID id = UUID.randomUUID();
         String number = numbers.next(DocumentNumberService.DocType.CTL);
         jdbc.update("""
