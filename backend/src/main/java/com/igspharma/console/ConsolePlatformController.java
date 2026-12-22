@@ -15,7 +15,9 @@ import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantAdminService;
 import com.igspharma.platform.tenant.TenantDtos;
 import com.igspharma.platform.tenant.TenantRepository;
+import com.igspharma.platform.user.ConsoleDefaultCodes;
 import com.igspharma.platform.user.PlatformAuthService;
+import com.igspharma.security.CurrentUser;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -221,5 +223,25 @@ public class ConsolePlatformController {
     @PostMapping("/platform-users/{id}/activate")
     public PlatformAuthService.PlatformMe activatePlatformUser(@PathVariable UUID id) {
         return platformUsers.setActive(id, true);
+    }
+
+    /** Téléphone perdu : le membre de l'équipe réenrôle son Authenticator à la prochaine connexion. */
+    @PreAuthorize(ConsoleRoles.SUPER_ADMIN)
+    @PostMapping("/platform-users/{id}/totp/reset")
+    public PlatformAuthService.PlatformMe resetPlatformUserTotp(@PathVariable UUID id) {
+        return platformUsers.resetTotp(id, CurrentUser.id());
+    }
+
+    /** Les 4 codes par défaut, valables pour tous les comptes de la console. */
+    @PreAuthorize(ConsoleRoles.SUPER_ADMIN)
+    @PostMapping("/platform-users/default-codes/view")
+    public ConsoleDefaultCodes.View defaultCodes() {
+        return platformUsers.defaultCodes(CurrentUser.id());
+    }
+
+    @PreAuthorize(ConsoleRoles.SUPER_ADMIN)
+    @PostMapping("/platform-users/default-codes/renew")
+    public ConsoleDefaultCodes.View renewDefaultCodes() {
+        return platformUsers.regenerateDefaultCodes(CurrentUser.id(), CurrentUser.name());
     }
 }

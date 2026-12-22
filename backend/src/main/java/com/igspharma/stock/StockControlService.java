@@ -63,9 +63,15 @@ public class StockControlService {
     public record SoldProduct(UUID productId, String productName, String rack, long sold) {
     }
 
+    /**
+     * @param reserveQty boîtes en réserve aujourd'hui (non recomptées quand le contrôle porte sur le rayon)
+     * @param stockQty   stock total du logiciel à cet instant (rayon + réserve), conservé si l'écart est gardé
+     * @param stockAfter stock total si l'écart est régularisé ({@code null} pour un écart déjà traité)
+     */
     public record LineResponse(UUID id, UUID productId, String productName, BigDecimal systemQty, BigDecimal countedQty,
                                BigDecimal diff, long gapValue, String resolution, String resolutionNote,
-                               String resolvedBy, Instant resolvedAt) {
+                               String resolvedBy, Instant resolvedAt, Integer reserveQty, BigDecimal stockQty,
+                               BigDecimal stockAfter) {
     }
 
     public record ControlResponse(UUID id, String number, Scope scope, String status, String userName, Instant createdAt,
@@ -95,7 +101,7 @@ public class StockControlService {
 
     @Transactional
     public ControlResponse create(ControlRequest req) {
-        Scope scope = req.scope() == null ? Scope.SHELF : req.scope();
+        Scope scope = req.scope() == null ? Scope.ALL : req.scope();
         Map<UUID, BigDecimal> counted = new LinkedHashMap<>();
         for (CountLine l : req.lines()) {
             counted.put(l.productId(), l.counted().setScale(2, RoundingMode.HALF_UP));
@@ -261,11 +267,29 @@ public class StockControlService {
                     from stock_control_lines where control_id = ? order by abs(diff) desc, product_name
                     """, (rs, i) -> new LineResponse(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
                     rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6), rs.getLong(7), rs.getString(8),
-                    rs.getString(9), rs.getString(10), rs.getTimestamp(11) == null ? null : rs.getTimestamp(11).toInstant()), c.id());
+                    rs.getString(9), rs.getString(10), rs.getTimestamp(11) == null ? null : rs.getTimestamp(11).toInstant(),
+                    null, null, null), c.id());
+            lines = withStock(lines);
             full.add(new ControlResponse(c.id(), c.number(), c.scope(), c.status(), c.userName(), c.createdAt(),
                     c.linesCount(), c.gapsCount(), c.openGaps(), c.gapValue(), lines, c.referenceSessionId(), c.referenceSession()));
         }
         return full;
+    }
+
+    /** Stock total actuel et stock obtenu si l'on régularise : ce que montre l'écran « Régulariser / Garder ». */
+    private List<LineResponse> withStock(List<LineResponse> lines) {
+        Map<UUID, ShelfReserveService.Row> rows = shelfReserve.rowsFor(lines.stream().map(LineResponse::productId)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toSet()));
+        return lines.stream().map(l -> {
+            ShelfReserveService.Row r = rows.get(l.productId());
+            if (r == null) {
+                return l;
+            }
+            boolean open = l.diff().signum() != 0 && l.resolution() == null;
+            return new LineResponse(l.id(), l.productId(), l.productName(), l.systemQty(), l.countedQty(), l.diff(), l.gapValue(),
+                    l.resolution(), l.resolutionNote(), l.resolvedBy(), l.resolvedAt(), r.reserve(), r.total(),
+                    open ? r.total().add(l.diff()).max(BigDecimal.ZERO) : null);
+        }).toList();
     }
 
     /** Écarts (ouverts par défaut) : liste à régulariser par le titulaire. */
@@ -400,7 +424,8 @@ public class StockControlService {
 
     /**
      * Régularise un écart : ADJUST met le stock à la quantité comptée (plus les ventes et entrées faites depuis le
-     * contrôle), sans garde-fou ; KEEP le garde sans toucher au stock (erreur de comptage, produit retrouvé...).
+     * contrôle), sans garde-fou ; un article recompté depuis garde le résultat du dernier comptage, pour que le même
+     * écart ne soit jamais ajouté deux fois ; KEEP le garde sans toucher au stock (erreur de comptage, produit retrouvé...).
      */
     @Transactional
     public ControlResponse resolve(UUID lineId, ResolveRequest req) {
@@ -412,7 +437,8 @@ public class StockControlService {
     /** @return résolution appliquée, ou {@code null} si l'écart était déjà traité (en lot seulement) */
     private String resolveLine(UUID lineId, ResolveRequest req, boolean many) {
         List<Map<String, Object>> found = jdbc.queryForList("""
-                select l.id, l.control_id, l.product_id, l.product_name, l.diff, l.resolution, c.number, c.created_at
+                select l.id, l.control_id, l.product_id, l.product_name, l.diff, l.resolution, c.number,
+                       coalesce(c.closed_at, c.created_at) as counted_at
                 from stock_control_lines l join stock_controls c on c.id = l.control_id where l.id = ? for update of l
                 """, lineId);
         if (found.isEmpty()) {
@@ -433,23 +459,20 @@ public class StockControlService {
         String note = req.note() == null || req.note().isBlank() ? null : req.note().trim();
         if ("ADJUST".equals(req.action())) {
             resolution = "ADJUSTED";
-            // un inventaire validé après le contrôle a déjà remis l'article à sa quantité comptée : on n'y retouche pas
-            Timestamp recount = jdbc.queryForObject("""
-                    select max(c.closed_at) from inventory_results r join inventory_campaigns c on c.id = r.campaign_id
-                    where r.product_id = ? and c.closed_at > ?
-                    """, Timestamp.class, productId, l.get("created_at"));
+            // recompté depuis (inventaire, autre contrôle, téléphone) : le dernier comptage fait foi, on n'y retouche pas
+            String recount = recountedSince(productId, controlId, (Timestamp) l.get("counted_at"));
             if (recount != null) {
-                note = "Recompté à l'inventaire du " + java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")
-                        .withZone(ZoneId.of("Africa/Dakar")).format(recount.toInstant()) + " : stock inchangé"
-                        + (note == null ? "" : " · " + note);
+                note = recount + (note == null ? "" : " · " + note);
             } else if (diff.signum() != 0) {
                 Map<String, Object> p = jdbc.queryForMap("select units_per_box, retail_enabled from products where id = ?", productId);
                 int upb = Boolean.TRUE.equals(p.get("retail_enabled")) ? Math.max(1, ((Number) p.get("units_per_box")).intValue()) : 1;
                 int diffUnits = diff.multiply(BigDecimal.valueOf(upb)).setScale(0, RoundingMode.HALF_UP).intValue();
                 String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim()
                         : diff.signum() > 0 ? "FOUND" : "CORRECTION";
-                // stock = compté + mouvements faits depuis le contrôle (ventes, entrées), jamais négatif : aucun refus
-                stock.setTotalUnits(productId, current -> current + diffUnits, reason,
+                // stock = compté + mouvements faits depuis le contrôle (ventes, entrées), jamais négatif : aucun refus ;
+                // la correction d'un autre contrôle passée entre-temps est retirée, sinon l'écart compterait double
+                int corrected = correctedSince(productId, (Timestamp) l.get("counted_at"), upb);
+                stock.setTotalUnits(productId, current -> current + diffUnits - corrected, reason,
                         "Contrôle de stock " + number + (note == null ? "" : " · " + note), "STOCK_CONTROL", controlId.toString());
             }
         }
@@ -465,6 +488,43 @@ public class StockControlService {
         audit.record("STOCK_CONTROL_RESOLVED", "StockControl", controlId, Map.of("line", lineId.toString(),
                 "product", String.valueOf(l.get("product_name")), "diff", diff.toPlainString(), "resolution", resolution));
         return resolution;
+    }
+
+    /** Comptage plus récent du même article, qui remplace celui-ci ; {@code null} si celui-ci est le dernier. */
+    private String recountedSince(UUID productId, UUID controlId, Timestamp countedAt) {
+        java.time.format.DateTimeFormatter day = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")
+                .withZone(ZoneId.of("Africa/Dakar"));
+        Timestamp inventory = jdbc.queryForObject("""
+                select max(c.closed_at) from inventory_results r join inventory_campaigns c on c.id = r.campaign_id
+                where r.product_id = ? and c.closed_at > ?
+                """, Timestamp.class, productId, countedAt);
+        if (inventory != null) {
+            return "Recompté à l'inventaire du " + day.format(inventory.toInstant()) + " : stock inchangé";
+        }
+        // un comptage gardé (« erreur de comptage ») ne remplace pas celui-ci
+        List<String> later = jdbc.queryForList("""
+                select c.number from stock_control_lines l join stock_controls c on c.id = l.control_id
+                where l.product_id = ? and c.id <> ? and coalesce(c.closed_at, c.created_at) > ?
+                  and (l.resolution is null or l.resolution <> 'KEPT')
+                order by coalesce(c.closed_at, c.created_at) desc limit 1
+                """, String.class, productId, controlId, countedAt);
+        if (!later.isEmpty()) {
+            return "Recompté au contrôle " + later.get(0) + " : stock inchangé";
+        }
+        Timestamp phone = jdbc.queryForObject("""
+                select max(created_at) from stock_movements
+                where product_id = ? and reference_type = 'STOCK_ADJUST_PHONE' and created_at > ?
+                """, Timestamp.class, productId, countedAt);
+        return phone == null ? null : "Stock recompté au téléphone le " + day.format(phone.toInstant()) + " : stock inchangé";
+    }
+
+    /** Unités ajoutées ou retirées, depuis ce comptage, par la régularisation d'autres contrôles. */
+    private int correctedSince(UUID productId, Timestamp countedAt, int unitsPerBox) {
+        Integer n = jdbc.queryForObject("""
+                select coalesce(sum(boxes_delta * ? + units_delta), 0) from stock_movements
+                where product_id = ? and reference_type = 'STOCK_CONTROL' and created_at > ?
+                """, Integer.class, unitsPerBox, productId, countedAt);
+        return n == null ? 0 : n;
     }
 
     @Transactional(readOnly = true)

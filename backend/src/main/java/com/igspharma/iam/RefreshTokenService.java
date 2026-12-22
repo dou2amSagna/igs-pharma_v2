@@ -93,10 +93,23 @@ public class RefreshTokenService {
         }
         Issued next = create(current.getRealm(), current.getTenantId(), current.getSubjectId(), current.getFamilyId(),
                 ttl, new Context(current.getChannel(), current.getDeviceId(), ctx.userAgent(), ctx.ip()));
+        next.token().setDefaultCode(current.isDefaultCode());
+        repository.save(next.token());
         current.setReplacedBy(next.token().getId());
         current.setLastActivityAt(now);
         repository.save(current);
         return next;
+    }
+
+    /** La session vient de présenter un code par défaut de la console. */
+    @Transactional
+    public void markDefaultCode(UUID familyId) {
+        repository.markDefaultCode(familyId);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean hasDefaultCode(UUID familyId) {
+        return familyId != null && repository.existsByFamilyIdAndDefaultCodeTrueAndRevokedAtIsNull(familyId);
     }
 
     @Transactional(propagation = Propagation.REQUIRED)

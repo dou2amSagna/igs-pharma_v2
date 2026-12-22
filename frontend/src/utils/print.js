@@ -2,6 +2,8 @@
 import { num, money, fmtDate, statusLabel } from './format.js';
 import { saleDocHtml, invoiceHtml, quoteDoc } from './invoiceDoc.js';
 import { signHtml } from './brand.js';
+import { designOf, designSettings, docHead, applyDesign } from './docDesign.js';
+import { useSession } from '../stores/session.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -17,6 +19,11 @@ export function printHtml(html) {
   const doc = f.contentWindow.document;
   doc.open(); doc.write(signHtml(html)); doc.close();
   setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); }, 350);
+}
+
+/** Rapport, liste ou autre document A4 : présentation choisie dans Administration › Format des documents. */
+export function printDoc(html, s, opts = {}) {
+  printHtml(applyDesign(html, s || useSession().settings, opts.kind || 'report', opts));
 }
 
 export function receiptCss(size) {
@@ -45,6 +52,7 @@ export const legalIds = (s) => [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCC
 
 /** En-tête des rapports, audits et listes : logo, nom, adresse, téléphone, NINEA et RCCM. */
 function identityHtml(s, title, subtitle) {
+  if (designOf(s, 'report').custom) return docHead(s, 'report', title) + (subtitle ? `<p style="margin:-4px 0 12px">${subtitle}</p>` : '');
   const logo = s.LogoImageURL ? absUrl(s.LogoImageURL) : '';
   const line = [s.Address, s.City, s.Phone].filter(Boolean).map(esc).join(' · ');
   const ids = legalIds(s);
@@ -93,7 +101,8 @@ export function printShiftSummary(shiftId, username, rows, s, opts = {}) {
   printHtml(html);
 }
 
-export function printReport(title, r, s, labelFor) {
+/** HTML d'un rapport (aperçu et impression). */
+export function reportHtml(title, r, s, labelFor) {
   const lab = labelFor || ((c) => c);
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>` +
     '@page{size:A4 landscape;margin:12mm}body{font-family:Arial,sans-serif;font-size:11.5px;color:#222}h1{font-size:17px;margin:0 0 2px;color:#1B475D}p{margin:0 0 12px;color:#555}table{width:100%;border-collapse:collapse}th{background:#EAF0EF;text-align:left;padding:6px 8px;font-size:10.5px;text-transform:uppercase}td{padding:5.5px 8px;border-bottom:1px solid #ddd}</style></head><body>' +
@@ -101,31 +110,36 @@ export function printReport(title, r, s, labelFor) {
     `<table><thead><tr>${r.columns.map((c) => `<th>${esc(lab(c))}</th>`).join('')}</tr></thead><tbody>` +
     r.rows.map((row) => `<tr>${r.columns.map((c) => `<td>${esc(c === 'Status' ? statusLabel(row[c]) : row[c])}</td>`).join('')}</tr>`).join('') +
     '</tbody></table>' + stampBlock(s) + '</body></html>';
-  printHtml(html);
+  return applyDesign(html, s, 'report', { orientation: true });
 }
+export function printReport(title, r, s, labelFor) { printHtml(reportHtml(title, r, s, labelFor)); }
 
 /** Bordereau de tiers payant (A4) à remettre à l'IPM / l'assurance avec les bons de prise en charge. */
-export function printClaim(data, s) {
+export function printClaim(data, s0) {
+  const s = designSettings(s0, 'report');
+  const custom = designOf(s0, 'report').custom;
   const { claim, insurer, bills } = data;
   const m = (v) => money(v, s);
   const tot = (k) => bills.reduce((a, b) => a + num(b[k]), 0);
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(claim.ClaimID)}</title><style>` +
     '@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;font-size:11px;color:#222}h1{font-size:18px;margin:0;color:#1B475D}.hd{display:flex;justify-content:space-between;gap:20px;margin-bottom:14px}.box{border:1px solid #ccc;border-radius:6px;padding:8px 10px;min-width:230px}p{margin:2px 0}table{width:100%;border-collapse:collapse;margin-top:8px}th{background:#EAF0EF;text-align:left;padding:6px;font-size:10px;text-transform:uppercase}td{padding:5px 6px;border-bottom:1px solid #ddd}.num{text-align:right}tfoot td{font-weight:bold;border-top:2px solid #1B475D}.sig{display:flex;justify-content:space-between;margin-top:40px}.sig div{width:45%;border-top:1px solid #999;padding-top:6px;text-align:center;color:#555}</style></head><body>' +
-    `<div class="hd"><div><h1>BORDEREAU DE TIERS PAYANT</h1><p><b>N° ${esc(claim.ClaimID)}</b> du ${esc(fmtDate(claim.CreatedAt))}</p><p>Période du ${esc(fmtDate(claim.PeriodFrom))} au ${esc(fmtDate(claim.PeriodTo))}</p>` +
-    `<p style="margin-top:8px"><b>${esc(s.BusinessName)}</b></p><p>${esc(s.Address || '')}</p><p>${esc(s.Phone || '')}</p>${legalIds(s) ? `<p>${esc(legalIds(s))}</p>` : ''}</div>` +
+    (custom ? docHead(s0, 'report', 'BORDEREAU DE TIERS PAYANT') : '') +
+    `<div class="hd"><div>${custom ? '' : '<h1>BORDEREAU DE TIERS PAYANT</h1>'}<p><b>N° ${esc(claim.ClaimID)}</b> du ${esc(fmtDate(claim.CreatedAt))}</p><p>Période du ${esc(fmtDate(claim.PeriodFrom))} au ${esc(fmtDate(claim.PeriodTo))}</p>` +
+    (custom ? '' : `<p style="margin-top:8px"><b>${esc(s.BusinessName)}</b></p><p>${esc(s.Address || '')}</p><p>${esc(s.Phone || '')}</p>${legalIds(s) ? `<p>${esc(legalIds(s))}</p>` : ''}`) + '</div>' +
     `<div class="box"><p><b>${esc(insurer.Name || claim.InsurerName)}</b> (${esc(insurer.Type || '')})</p><p>${esc(insurer.Address || '')}</p><p>${esc(insurer.ContactPerson || '')} ${esc(insurer.Phone || '')}</p><p>${esc(insurer.Email || '')}</p></div></div>` +
     '<table><thead><tr><th>#</th><th>Facture</th><th>Date</th><th>Patient</th><th>Matricule</th><th>N° bon</th><th class="num">Taux</th><th class="num">Total</th><th class="num">Part patient</th><th class="num">Part assureur</th></tr></thead><tbody>' +
     bills.map((b, i) => `<tr><td>${i + 1}</td><td>${esc(b.BillNo)}</td><td>${esc(fmtDate(b.DateTime))}</td><td>${esc(b.CustomerName)}</td><td>${esc(b.MemberNo)}</td><td>${esc(b.CoverageRef)}</td><td class="num">${num(b.CoverageRate)} %</td><td class="num">${m(b.GrandTotal)}</td><td class="num">${m(b.PatientShare)}</td><td class="num">${m(b.InsurerShare)}</td></tr>`).join('') +
     `</tbody><tfoot><tr><td colspan="7">${bills.length} facture(s)</td><td class="num">${m(tot('GrandTotal'))}</td><td class="num">${m(tot('PatientShare'))}</td><td class="num">${m(tot('InsurerShare'))}</td></tr></tfoot></table>` +
     `<p style="margin-top:14px;font-size:13px">Montant à régler par l'assureur : <b>${m(claim.Amount)}</b>${num(claim.PaidAmount) ? ' · déjà réglé ' + m(claim.PaidAmount) : ''}</p>` +
     `<div class="sig"><div>Cachet et signature de la pharmacie${sigImgs(s, 130, 90)}</div><div>Visa de l'assureur</div></div></body></html>`;
-  printHtml(html);
+  printDoc(html, s);
 }
 
 const A4CSS = '@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;font-size:11.5px;color:#222}h1{font-size:19px;margin:0;color:#1B475D}.hd{display:flex;justify-content:space-between;gap:20px;margin-bottom:14px}p{margin:2px 0}table{width:100%;border-collapse:collapse;margin-top:10px}th{background:#EAF0EF;text-align:left;padding:6px;font-size:10px;text-transform:uppercase}td{padding:5px 6px;border-bottom:1px solid #ddd}.num{text-align:right}.tot td{font-weight:bold}.grand td{font-weight:bold;font-size:13px;border-top:2px solid #1B475D}.note{margin-top:16px;color:#555;font-size:10.5px}';
-const head = (s, title, right) => {
+const head = (s, title, right, kind = 'report') => {
+  if (designOf(s, kind).custom) return docHead(s, kind, title, right);
   const logo = s.LogoImageURL ? absUrl(s.LogoImageURL) : '';
-  return `<div class="hd"><div>${logo ? `<img src="${esc(logo)}" alt="" style="max-height:44px;max-width:110px;object-fit:contain;display:block;margin-bottom:4px">` : ''}<b style="font-size:15px">${esc(s.BusinessName)}</b><p>${esc(s.Address || '')}</p><p>${esc(s.Phone || '')}</p>${legalIds(s) ? `<p>${esc(legalIds(s))}</p>` : ''}</div><div style="text-align:right"><h1>${title}</h1>${right}</div></div>`;
+  return `<div class="hd"><div>${logo ? `<img src="${esc(logo)}" alt="" style="max-height:44px;max-width:110px;object-fit:contain;display:block;margin-bottom:4px">` : ''}<b style="font-size:15px">${esc(s.BusinessName)}</b><p>${esc(s.Address || '')}</p><p>${esc(s.Phone || '')}</p>${legalIds(s) ? `<p>${esc(legalIds(s))}</p>` : ''}</div><div style="text-align:right"><h1>${esc(title)}</h1>${right}</div></div>`;
 };
 
 /**
@@ -134,8 +148,8 @@ const head = (s, title, right) => {
  */
 export function printA4(s, title, meta, body, css = '', opts = {}) {
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${A4CSS}${opts.landscape ? '@page{size:A4 landscape}' : ''}${css}</style></head><body>` +
-    (opts.noHead ? '' : head(s, esc(title), meta || '')) + body + '</body></html>';
-  printHtml(html);
+    (opts.noHead ? '' : head(s, title, meta || '', opts.kind)) + body + '</body></html>';
+  printDoc(html, s, { kind: opts.kind });
 }
 
 /** Facture proforma (devis) A4 : aucun stock ne bouge, valable jusqu'à la date indiquée. */
@@ -180,7 +194,7 @@ export function printCreditStatement(d, s) {
     '<h3 style="margin-top:16px">Historique</h3><table><thead><tr><th>Date</th><th>Opération</th><th>Mode</th><th>Détail</th><th class="num">Montant</th><th class="num">Solde</th></tr></thead><tbody>' +
     d.entries.map((e) => `<tr><td>${esc(fmtDate(e.DateTime))}</td><td>${esc(e.KindLabel)}</td><td>${esc(e.PaymentMode)}</td><td>${esc(e.Notes)}</td><td class="num">${sign(e)}${m(e.Amount)}</td><td class="num">${m(e.Balance)}</td></tr>`).join('') +
     '</tbody></table><p class="note">Les remboursements soldent d\'abord les ventes à crédit les plus anciennes.</p></body></html>';
-  printHtml(html);
+  printDoc(html, s);
 }
 
 /** Relevé du mois d'un client (crédit du personnel) : dû au début, achats à crédit, remboursements et retenues, dû à la fin. */
@@ -192,7 +206,7 @@ export function printStatement(st, s) {
     '<table><thead><tr><th>Date</th><th>Opération</th><th>Détail</th><th class="num">Montant</th></tr></thead><tbody>' +
     st.entries.map((e) => `<tr><td>${esc(fmtDate(e.DateTime))}</td><td>${esc(e.KindLabel)}</td><td>${esc(e.Notes)}${(e.items || []).length ? '<br><small>' + e.items.map((i) => esc(i.ProductName) + ' x' + num(i.Qty)).join(', ') + '</small>' : ''}</td><td class="num">${['CreditSale', 'OpeningDebt'].includes(e.Kind) ? '' : '-'}${m(e.Amount)}</td></tr>`).join('') +
     `</tbody></table><table style="width:45%;margin-left:55%"><tr class="grand"><td>Dû à la fin du mois</td><td class="num">${m(st.closing)}</td></tr></table></body></html>`;
-  printHtml(html);
+  printDoc(html, s);
 }
 
 export function numberToWords(x) {
@@ -228,7 +242,8 @@ const MONTHS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juill
 export const periodLabel = (p) => { const [y, m] = String(p || '').split('-'); return m ? MONTHS_FR[Number(m) - 1] + ' ' + y : p; };
 
 /** Bulletin de paie (A4) : gains, cotisations salariales et patronales, impôts, net à payer. */
-export function printPayslip(slip, s, opts = {}) {
+export function printPayslip(slip, s0, opts = {}) {
+  const s = designSettings(s0, 'report');
   const r = slip.result || {};
   const e = r.employee || {};
   const n = (v) => (num(v) ? num(v).toLocaleString('fr-FR', { maximumFractionDigits: 0 }) : '');
@@ -236,8 +251,9 @@ export function printPayslip(slip, s, opts = {}) {
   const rows = (r.lines || []).map((l) => `<tr><td>${esc(l.code)}</td><td>${esc(l.label)}</td><td class="num">${n(l.base)}</td><td class="num">${esc(l.rate || '')}</td><td class="num">${n(l.gain)}</td><td class="num">${n(l.retenue)}</td><td class="num muted">${n(l.employer)}</td></tr>`).join('');
   const css = receiptCss('A4') + 'table.bp td,table.bp th{padding:5px 7px;font-size:11.5px}.muted{color:#666}.grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;font-size:12px;margin:10px 0 4px}.grid b{color:#123544}.box{border:1px solid #cfd8d6;border-radius:8px;padding:10px 12px;margin:10px 0}.net{background:#1B475D;color:#fff;border-radius:8px;padding:12px 16px;display:flex;justify-content:space-between;font-size:18px;font-weight:bold;margin-top:10px}.sig{display:flex;justify-content:space-between;margin-top:34px;font-size:12px}.sig div{width:45%;border-top:1px solid #999;padding-top:6px;text-align:center}';
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Bulletin ${esc(e.Name)} ${esc(slip.Period)}</title><style>${css}</style></head><body><div class="wrap">` +
+    (designOf(s0, 'report').custom ? docHead(s0, 'report', r.contract === 'Contrat de prestation' ? 'ÉTAT DE PAIEMENT DE PRESTATION' : 'BULLETIN DE PAIE', `<div style="font-size:12px">Période : ${esc(periodLabel(slip.Period))}<br>N° ${esc(slip.SlipID)}${opts.draft ? '<br>Projet (paie non validée)' : ''}</div>`) :
     `<div class="head"><div class="biz">${logo ? `<img src="${esc(logo)}"><br>` : ''}<h1>${esc(s.BusinessName)}</h1><p>${esc(s.Address)}<br>${esc(s.Phone)}${legalIds(s) ? ' · ' + esc(legalIds(s)) : ''}</p></div>` +
-    `<div class="meta"><b>${r.contract === 'Contrat de prestation' ? 'ÉTAT DE PAIEMENT DE PRESTATION' : 'BULLETIN DE PAIE'}</b><br>Période : ${esc(periodLabel(slip.Period))}<br>N° ${esc(slip.SlipID)}${opts.draft ? '<br><span style="color:#b45309">Projet (paie non validée)</span>' : ''}</div></div>` +
+    `<div class="meta"><b>${r.contract === 'Contrat de prestation' ? 'ÉTAT DE PAIEMENT DE PRESTATION' : 'BULLETIN DE PAIE'}</b><br>Période : ${esc(periodLabel(slip.Period))}<br>N° ${esc(slip.SlipID)}${opts.draft ? '<br><span style="color:#b45309">Projet (paie non validée)</span>' : ''}</div></div>`) +
     `<div class="box"><div class="grid"><span>Salarié : <b>${esc(e.Name)}</b></span><span>Matricule : <b>${esc(e.Matricule)}</b></span>` +
     `<span>Emploi : ${esc(e.Position)}${e.Category ? ' · catégorie ' + esc(e.Category) : ''}</span><span>Date d'embauche : ${esc(fmtDate(e.HireDate))}</span>` +
     `<span>Contrat : ${esc(e.ContractType)}${e.EmpCategory ? ' · ' + esc(e.EmpCategory) : ''}</span><span>Situation : ${esc(e.MaritalStatus)} · ${num(e.Children)} enfant(s) · ${esc(r.parts)} part(s)</span>` +
@@ -249,11 +265,13 @@ export function printPayslip(slip, s, opts = {}) {
     `<div class="net"><span>NET À PAYER</span><span>${money(r.netToPay, s)}</span></div><p style="font-size:12px;margin:6px 0 0">Arrêté le présent bulletin à la somme de <b>${esc(numberToWords(r.netToPay))} francs CFA</b>.</p>` +
     `<div class="sig"><div>L'employeur${!opts.draft ? sigImgs(s, 130, 90) : ''}</div><div>Le salarié</div></div>` +
     `<p class="foot">Pour vous aider à faire valoir vos droits, conservez ce bulletin sans limitation de durée.</p></div></body></html>`;
-  printHtml(html);
+  printDoc(html, s);
 }
 
 /** Cachet et signature (factures A4, proformas, bulletins) : image transparente téléversée dans Paramètres. */
-export function stampBlock(s) {
+export function stampBlock(s0) {
+  const s = designSettings(s0, 'report');
+  if (designOf(s0, 'report').custom && !designOf(s0, 'report').show.stamp) return '';
   if (!s.StampImageURL && !s.SignatureImageURL && !s.SignatureLabel) return '';
   const who = [s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ');
   return `<div style="display:flex;justify-content:flex-end;margin-top:22px;page-break-inside:avoid"><div style="text-align:center;min-width:200px;font-size:12px;color:#333">${esc(who)}` +
@@ -270,5 +288,5 @@ export function printList(title, subtitle, headers, rows, s = {}, opts = {}) {
     `<table><thead><tr>${headers.map((h, i) => `<th class="${num.includes(i) ? 'n' : ''}">${esc(h)}</th>`).join('')}</tr></thead><tbody>` +
     rows.map((r) => `<tr>${r.map((v, i) => `<td class="${num.includes(i) ? 'n' : ''}">${v === '[ ]' ? '<span class="box"></span>' : esc(v)}</td>`).join('')}</tr>`).join('') +
     '</tbody></table>' + (opts.stamp ? stampBlock(s) : '') + '</body></html>';
-  printHtml(html);
+  printDoc(html, s, { orientation: true });
 }

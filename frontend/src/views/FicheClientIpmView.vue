@@ -196,7 +196,7 @@ function receipt(r) {
     `<div style="text-align:center">${qrSvg([s.BusinessName, no, x.title, m(r.c), fd(r.date)].join(' | '), 74)}<div style="font-size:9px;color:#777">Vérification</div></div>` +
     '<div style="font-size:11px;text-align:center;width:38%"><div style="height:46px"></div><div style="border-top:1px solid #999;padding-top:4px">Cachet et signature de la pharmacie</div></div></div>' +
     `<div style="font-size:10px;color:#777;text-align:center;margin-top:10px">${copy ? 'Copie pharmacie' : 'Exemplaire client'}</div></div>`;
-  printA4(s, title, '', one(false) + '<div style="border-top:1px dashed #aaa;margin:18px 0"></div>' + one(true), '', { noHead: true });
+  printA4(s, title, '', one(false) + '<div style="border-top:1px dashed #aaa;margin:18px 0"></div>' + one(true), '', { noHead: true, kind: 'invoice' });
   if (x.phone) {
     const text = ['*' + (s.BusinessName || '') + '*', '🧾 ' + title + ' n° *' + no + '*', 'Date : ' + fd(r.date), 'Reçu de : ' + x.title, 'Objet : ' + (r.comment || 'Versement'), 'Montant : *' + m(r.c) + '* (' + (r.method || '') + ')', 'Solde restant : ' + m(Math.max(0, r.bal)), '', 'Merci.'].join('\n');
     ui.ask({ title: 'Reçu ' + no, icon: 'whatsapp', message: 'Envoyer aussi le reçu au ' + (x.type === 'ipm' ? 'correspondant' : 'client') + ' sur WhatsApp ?', buttons: [{ label: 'Non', value: null, cls: 'secondary' }, { label: 'Envoyer sur WhatsApp', value: 'wa', cls: 'primary' }] })

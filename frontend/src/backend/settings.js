@@ -34,12 +34,13 @@ export const settingsCache = {
   /** Charge les réglages (chaque partie est facultative : un profil sans droit garde les valeurs par défaut). */
   async load(force = false) {
     if (cached && !force) return cached;
-    const [ph, br, th, pm, du] = await Promise.all([
+    const [ph, br, th, pm, du, dd] = await Promise.all([
       java.get('/settings/pharmacy').catch(() => null),
       java.get('/settings/branding').catch(() => null),
       java.get('/settings/thresholds').catch(() => null),
       java.get('/settings/payment-methods').catch(() => null),
-      java.get('/duties/upcoming').catch(() => null)
+      java.get('/duties/upcoming').catch(() => null),
+      java.get('/office/documents/docdesign').catch(() => null)
     ]);
     // fiche de la pharmacie illisible (jeton expiré, réseau) : on garde les derniers réglages connus, sans mettre en cache
     // des valeurs par défaut (sinon « IGS Pharma » restait affiché à la place du nom jusqu'au prochain rechargement)
@@ -69,6 +70,8 @@ export const settingsCache = {
         DormantMonths: String(th.dormantMonths ?? 6), ReturnExpiryMonths: String(th.returnExpiryMonths ?? 6)
       });
     }
+    // format des factures, proformas et rapports (utils/docDesign.js) ; illisible (réseau) : dernier réglage connu
+    s.DocDesign = dd ? dd.data || {} : (cached && cached.DocDesign) || {};
     if (du) s.DutyAlertDays = String(du.alertDays);
     if (Array.isArray(pm)) {
       const card = pm.find((m) => m.method === 'CARD');
@@ -77,7 +80,7 @@ export const settingsCache = {
     }
     // réglages propres au poste (impression, affichage…) enregistrés par Paramètres : le serveur garde la main sur les siens
     const SERVER = ['BusinessName', 'LegalName', 'Address', 'City', 'Phone', 'Email', 'Website', 'Ninea', 'Rc', 'TaxID', 'RCCM', 'TenantCode', 'CurrencyCode',
-      'DutyAlertDays', 'NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'DormantMonths', 'ReturnExpiryMonths', 'CardPaymentEnabled', 'CardPayments', 'PaymentMethods', 'Modules', 'ReceiptFooterText'];
+      'DutyAlertDays', 'NearExpiryDays', 'ExpiryRiskDays', 'OrderCoverDays', 'OrderHistoryDays', 'DormantMonths', 'ReturnExpiryMonths', 'CardPaymentEnabled', 'CardPayments', 'PaymentMethods', 'Modules', 'ReceiptFooterText', 'DocDesign'];
     try {
       const local = JSON.parse(localStorage.getItem('igs-local-settings') || '{}');
       Object.entries(local).forEach(([k, v]) => { if (!SERVER.includes(k) && v !== undefined && v !== null) s[k] = v; });

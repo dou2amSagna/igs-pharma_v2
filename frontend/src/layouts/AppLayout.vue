@@ -25,7 +25,7 @@
         <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
         <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
         <button class="userChip" :title="'Se déconnecter · version du ' + BUILD" @click="signOut">
-          <span class="avatar"><img v-if="session.user.avatar" :src="assetUrl(session.user.avatar)" alt=""><template v-else>{{ initial }}</template></span>
+          <span class="avatar"><AuthImage v-if="session.user.avatar" :url="session.user.avatar" /><template v-else>{{ initial }}</template></span>
           <span class="uTxt"><span class="un">{{ session.user.name || session.user.username }}</span><br><span class="ur">{{ roleLabel(session.user.role) }}</span></span>
           <span style="display:flex;opacity:.85"><AppIcon name="out" :size="15" /></span>
         </button>
@@ -152,6 +152,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
+import AuthImage from '../components/AuthImage.vue';
 import { NAV, homeFor } from '../nav.js';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';

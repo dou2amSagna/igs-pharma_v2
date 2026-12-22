@@ -3,6 +3,7 @@ package com.igspharma.shop;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.igspharma.audit.AuditService;
+import com.igspharma.catalog.CatalogService;
 import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
 import com.igspharma.common.tenant.TenantContext;
@@ -12,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -25,7 +27,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Boutique en ligne, côté pharmacie : réglages et apparence, produits mis en ligne, commandes des clients (confirmer,
+ * Boutiques en ligne, côté pharmacie (une ou plusieurs) : réglages et apparence, produits de chaque boutique, commandes des clients (confirmer,
  * préparer, livrer ou faire retirer, refuser, paiement reçu, encaissement à la caisse). Même traitement qu'IGS en ligne.
  */
 @Service
@@ -38,16 +40,19 @@ public class ShopService {
     private static final Pattern COVER = Pattern.compile("^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$");
     /** Article de service des frais de livraison (prix saisi à chaque vente). */
     static final String DELIVERY_CODE = "LIVRAISON-BOUTIQUE";
+    static final int MAX_SHOPS = 20;
+    static final int MAX_BULK = 2000;
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final AuditService audit;
     private final TenantRepository tenants;
     private final com.igspharma.catalog.PromotionService promotions;
+    private final CatalogService catalog;
 
     // ================================================================== réglages
 
-    public record Settings(String slug, boolean open, Map<String, Object> config, String cover, boolean configured,
+    public record Settings(UUID id, String slug, boolean open, Map<String, Object> config, String cover, boolean configured,
                            long newOrders, String pharmacy) {
     }
 
@@ -55,31 +60,93 @@ public class ShopService {
     public record SettingsRequest(String slug, Boolean open, Map<String, Object> config, String cover) {
     }
 
+    /** Une boutique dans la liste de la pharmacie. */
+    public record ShopInfo(UUID id, String name, String slug, boolean open, String color, long products, long newOrders, long orders) {
+    }
+
+    /** slug vide : tiré du nom ; copyFrom : boutique dont on reprend l'apparence, la livraison et les paiements. */
+    public record CreateRequest(String name, String slug, UUID copyFrom, Boolean open) {
+    }
+
     @Transactional(readOnly = true)
-    public Settings settings() {
+    public List<ShopInfo> shops() {
+        return jdbc.query("""
+                select s.id, coalesce(nullif(s.config ->> 'title', ''), t.name), s.slug, s.open, s.config::text,
+                       (select count(*) from shop_items i join products p on p.id = i.product_id
+                        where i.shop_id = s.id and p.status = 'ACTIVE'),
+                       (select count(*) from shop_orders o where o.shop_id = s.id and o.status = 'NEW'),
+                       (select count(*) from shop_orders o where o.shop_id = s.id)
+                from shop_settings s join tenants t on t.id = s.tenant_id
+                where s.tenant_id = ? order by s.created_at, s.id
+                """, (rs, i) -> new ShopInfo(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getBoolean(4),
+                (String) ShopConfig.clean(json(rs.getString(5)), ShopConfig.defaults(null, null)).get("color"),
+                rs.getLong(6), rs.getLong(7), rs.getLong(8)), TenantContext.requireTenantId());
+    }
+
+    /** Crée une boutique ; elle est fermée aux commandes sauf demande contraire, le temps d'y mettre des produits. */
+    @Transactional
+    public Settings create(CreateRequest req) {
+        Tenant t = tenant();
+        String name = ShopConfig.text(req.name(), 80, "");
+        if (name.length() < 3) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Donnez un nom à la boutique (3 lettres au moins)");
+        }
+        Long count = jdbc.queryForObject("select count(*) from shop_settings where tenant_id = ?", Long.class, t.getId());
+        if (count != null && count >= MAX_SHOPS) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, MAX_SHOPS + " boutiques au plus par pharmacie");
+        }
+        String slug;
+        if (req.slug() != null && !req.slug().isBlank()) {
+            slug = ShopConfig.slug(req.slug());
+            requireFreeSlug(slug, null);
+        } else {
+            slug = freeSlug(ShopConfig.slug(name));
+        }
+        Map<String, Object> cfg = new LinkedHashMap<>(req.copyFrom() == null ? Map.of() : settings(req.copyFrom()).config());
+        cfg.put("title", name);
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                insert into shop_settings (id, tenant_id, slug, open, config, updated_by) values (?, ?, ?, ?, ?::jsonb, ?)
+                """, id, t.getId(), slug, Boolean.TRUE.equals(req.open()),
+                write(ShopConfig.clean(cfg, ShopConfig.defaults(t.getName(), t.getPhone()))), TenantContext.actorName());
+        audit.record("SHOP_CREATED", "Shop", id, Map.of("name", name, "slug", slug));
+        return settings(id);
+    }
+
+    /** Supprime une boutique qui n'a jamais reçu de commande ; sinon il faut la fermer (les commandes sont conservées). */
+    @Transactional
+    public void delete(UUID shopId) {
+        Settings s = settings(shopId);
+        Long orders = jdbc.queryForObject("select count(*) from shop_orders where shop_id = ?", Long.class, s.id());
+        if (orders != null && orders > 0) {
+            throw new ApiException(ErrorCode.CONFLICT, "Cette boutique a reçu " + orders + " commande(s) : fermez-la au lieu de la supprimer");
+        }
+        jdbc.update("delete from shop_settings where id = ?", s.id());
+        audit.record("SHOP_DELETED", "Shop", s.id(), Map.of("slug", s.slug()));
+    }
+
+    /** Réglages d'une boutique ; sans précision, la première ouverte (sinon la plus ancienne). */
+    @Transactional(readOnly = true)
+    public Settings settings(UUID shopId) {
         Tenant t = tenant();
         Map<String, Object> d = ShopConfig.defaults(t.getName(), t.getPhone());
-        List<Settings> found = jdbc.query("select slug, open, config::text, cover from shop_settings where tenant_id = ?",
-                (rs, i) -> new Settings(rs.getString(1), rs.getBoolean(2), ShopConfig.clean(json(rs.getString(3)), d),
-                        rs.getString(4) == null ? "" : rs.getString(4), true, 0, t.getName()), t.getId());
+        UUID id = shopId == null ? defaultShop() : shopId;
         long fresh = jdbc.queryForObject("select count(*) from shop_orders where status = 'NEW'", Long.class);
-        if (found.isEmpty()) {
-            return new Settings(ShopConfig.slug(t.getName()), false, d, "", false, fresh, t.getName());
+        if (id == null) {
+            return new Settings(null, ShopConfig.slug(t.getName()), false, d, "", false, fresh, t.getName());
         }
-        Settings s = found.get(0);
-        return new Settings(s.slug(), s.open(), s.config(), s.cover(), true, fresh, t.getName());
+        return jdbc.query("select id, slug, open, config::text, cover from shop_settings where id = ? and tenant_id = ?",
+                (rs, i) -> new Settings(rs.getObject(1, UUID.class), rs.getString(2), rs.getBoolean(3),
+                        ShopConfig.clean(json(rs.getString(4)), d), nz(rs.getString(5)), true, fresh, t.getName()), id, t.getId())
+                .stream().findFirst().orElseThrow(() -> ApiException.notFound("Boutique"));
     }
 
     @Transactional
-    public Settings save(SettingsRequest req) {
+    public Settings save(UUID shopId, SettingsRequest req) {
         Tenant t = tenant();
-        Settings cur = settings();
+        Settings cur = settings(shopId);
         String slug = ShopConfig.slug(req.slug() == null ? cur.slug() : req.slug());
-        Long taken = TenantContext.asPlatform(() -> jdbc.queryForObject(
-                "select count(*) from shop_settings where slug = ? and tenant_id <> ?", Long.class, slug, t.getId()));
-        if (taken != null && taken > 0) {
-            throw new ApiException(ErrorCode.CONFLICT, "L'adresse « " + slug + " » est déjà prise par une autre pharmacie : choisissez-en une autre");
-        }
+        requireFreeSlug(slug, cur.id());
         Map<String, Object> merged = new LinkedHashMap<>(cur.config());
         if (req.config() != null) {
             merged.putAll(req.config());
@@ -90,25 +157,71 @@ public class ShopService {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Photo de couverture trop lourde ou illisible (JPEG, PNG ou WebP, moins de 600 Ko)");
         }
         boolean open = req.open() == null ? cur.open() : req.open();
+        UUID id = cur.id() == null ? UUID.randomUUID() : cur.id();
         jdbc.update("""
-                insert into shop_settings (tenant_id, slug, open, config, cover, updated_at, updated_by)
-                values (?, ?, ?, ?::jsonb, ?, now(), ?)
-                on conflict (tenant_id) do update set slug = excluded.slug, open = excluded.open, config = excluded.config,
+                insert into shop_settings (id, tenant_id, slug, open, config, cover, updated_at, updated_by)
+                values (?, ?, ?, ?, ?::jsonb, ?, now(), ?)
+                on conflict (id) do update set slug = excluded.slug, open = excluded.open, config = excluded.config,
                     cover = excluded.cover, updated_at = now(), updated_by = excluded.updated_by
-                """, t.getId(), slug, open, write(cfg), cover.isEmpty() ? null : cover, TenantContext.actorName());
+                """, id, t.getId(), slug, open, write(cfg), cover.isEmpty() ? null : cover, TenantContext.actorName());
         if (open != cur.open() || !slug.equals(cur.slug())) {
-            audit.record("SHOP_SETTINGS", "Shop", t.getId(), Map.of("open", open, "slug", slug));
+            audit.record("SHOP_SETTINGS", "Shop", id, Map.of("open", open, "slug", slug));
         }
-        return settings();
+        return settings(id);
+    }
+
+    private UUID defaultShop() {
+        return jdbc.queryForList("select id from shop_settings where tenant_id = ? order by open desc, created_at, id limit 1",
+                UUID.class, TenantContext.requireTenantId()).stream().findFirst().orElse(null);
+    }
+
+    /** Boutique visée par une modification : elle doit exister et appartenir à la pharmacie. */
+    private UUID requireShop(UUID shopId) {
+        UUID id = settings(shopId).id();
+        if (id == null) {
+            throw new ApiException(ErrorCode.CONFLICT, "Créez d'abord une boutique");
+        }
+        return id;
+    }
+
+    private boolean slugTaken(String slug, UUID except) {
+        Long n = TenantContext.asPlatform(() -> jdbc.queryForObject(
+                "select count(*) from shop_settings where slug = ? and id is distinct from ?::uuid", Long.class, slug,
+                except == null ? null : except.toString()));
+        return n != null && n > 0;
+    }
+
+    private void requireFreeSlug(String slug, UUID except) {
+        if (slugTaken(slug, except)) {
+            throw new ApiException(ErrorCode.CONFLICT, "L'adresse « " + slug + " » est déjà prise par une autre boutique : choisissez-en une autre");
+        }
+    }
+
+    private String freeSlug(String base) {
+        String s = base;
+        for (int i = 2; slugTaken(s, null); i++) {
+            String suffix = "-" + i;
+            s = base.substring(0, Math.min(base.length(), 40 - suffix.length())).replaceAll("-+$", "") + suffix;
+        }
+        return s;
     }
 
     // ================================================================== produits mis en ligne
 
+    /** published : proposé par la boutique consultée ; image : média de la fiche article (null = sans photo). */
     public record ShopProduct(UUID id, String name, String category, UUID categoryId, double stock, long price, Long promoPrice,
-                              String description, boolean published, boolean rx, boolean photo) {
+                              String description, boolean published, boolean rx, boolean medicine, UUID imageMediaId) {
     }
 
-    public record ProductPage(List<ShopProduct> items, long total, long published, List<Map<String, Object>> categories) {
+    public record ProductPage(List<ShopProduct> items, long total, long published, List<Map<String, Object>> categories,
+                              List<Map<String, Object>> shelves) {
+    }
+
+    /**
+     * Recherche de produits. filter : pub = dans la boutique, add = à ajouter (hors ordonnance, pas encore dans la boutique),
+     * sellable = hors ordonnance, vide = tous.
+     */
+    public record ProductQuery(String q, String filter, UUID categoryId, UUID shelfId, boolean inStock) {
     }
 
     public record ProductRequest(Boolean published, Long promoPrice, String description) {
@@ -117,103 +230,194 @@ public class ShopService {
     public record BulkRequest(List<UUID> ids, boolean published) {
     }
 
-    /** Médicament sur ordonnance ou d'une liste : jamais vendu en ligne. */
-    static final String RX = "(p.rx_required or p.drug_schedule <> 'NONE')";
+    /** Ligne de produits : une catégorie, un rayon ou une marque (mot du nom ou laboratoire) ; dryRun = compter seulement ;
+     *  medicines = ajouter aussi les médicaments sans tableau. */
+    public record LineRequest(String q, UUID categoryId, UUID shelfId, boolean inStock, boolean medicines, boolean dryRun) {
+    }
+
+    /**
+     * Médicament sur ordonnance ou d'une liste (A, B, C) : jamais vendu en ligne. ST veut dire « sans tableau » (vente libre),
+     * sauf pour une fiche reprise de Pilltrack, où ce code a servi aux stupéfiants : elle reste interdite tant que le
+     * catalogue de référence ne la donne pas sans tableau.
+     */
+    static final String RX = """
+            (p.rx_required or p.drug_schedule in ('A', 'B', 'C')
+             or (p.drug_schedule = 'ST' and coalesce(p.legacy_ref, '') like 'pilltrack:%'
+                 and not exists (select 1 from global_products g where g.id = p.global_product_id and g.drug_schedule = 'ST')))
+            """;
+    /**
+     * Médicament sans tableau (ou fiche mal rangée), à vérifier par le pharmacien : le catalogue contient des erreurs de
+     * classement (tramadol, amoxicilline... notés « sans tableau »). Ajouté un par un, ou avec sa ligne sur confirmation.
+     */
+    static final String MEDICINE = """
+            (coalesce(p.product_family, 'MEDICAMENT') = 'MEDICAMENT'
+             and coalesce(c.name, '') !~* 'parapharm|parfum|cosm[ée]t|beaut|hygi[èe]n|b[ée]b[ée]|pansement|accessoire|mat[ée]riel|orthop|consommable|trousse|dentaire|c[ée]r[ée]ale|petits pots')
+            """;
     /** Stock vendable en boîtes (lots non bloqués et non périmés). */
     static final String STOCK = """
             coalesce((select sum(b.sealed_boxes + b.loose_units::numeric / greatest(p.units_per_box, 1)) from batches b
                       where b.product_id = p.id and not b.blocked and (b.expiry_date is null or b.expiry_date >= current_date)), 0)
             """;
+    private static final String PRODUCT_COLUMNS = "p.id, p.name, c.name, p.category_id, " + STOCK + " as stock, p.sale_price_box, "
+            + "si.promo_price, si.description, si.shop_id is not null, " + RX + " as rx, " + MEDICINE + " as medicine, p.image_media_id";
+    /** Premier paramètre : la boutique. */
+    private static final String PRODUCT_FROM = " from products p left join categories c on c.id = p.category_id "
+            + "left join shop_items si on si.product_id = p.id and si.shop_id = ?::uuid ";
 
-    @Transactional(readOnly = true)
-    public ProductPage products(String q, String filter, UUID categoryId, int page, int size) {
-        StringBuilder where = new StringBuilder("p.status = 'ACTIVE' and coalesce(p.internal_code, '') <> '" + DELIVERY_CODE + "'");
-        List<Object> args = new ArrayList<>();
-        if (q != null && !q.isBlank()) {
-            where.append(" and (p.name ilike ? or p.dci ilike ? or p.internal_code ilike ?)");
-            String like = "%" + q.trim().replace("%", "") + "%";
-            args.add(like);
-            args.add(like);
-            args.add(like);
+    /** Condition SQL (alias p et si) ; ajoute ses paramètres à args. */
+    private static String where(ProductQuery f, List<Object> args) {
+        StringBuilder w = new StringBuilder("p.status = 'ACTIVE' and coalesce(p.internal_code, '') <> '" + DELIVERY_CODE + "'");
+        if (f.q() != null && !f.q().isBlank()) {
+            w.append(" and (p.name ilike ? or p.dci ilike ? or p.internal_code ilike ? or p.laboratory ilike ?)");
+            String like = "%" + f.q().trim().replaceAll("[%_\\\\]", "") + "%";
+            args.addAll(List.of(like, like, like, like));
         }
-        if ("pub".equals(filter)) {
-            where.append(" and p.shop_published");
-        } else if ("sellable".equals(filter)) {
-            where.append(" and not ").append(RX);
+        if ("pub".equals(f.filter())) {
+            w.append(" and si.shop_id is not null");
+        } else if ("sellable".equals(f.filter())) {
+            w.append(" and not ").append(RX);
+        } else if ("add".equals(f.filter())) {
+            w.append(" and si.shop_id is null and not ").append(RX);
         }
-        if (categoryId != null) {
-            where.append(" and p.category_id = ?");
-            args.add(categoryId);
+        if (f.categoryId() != null) {
+            w.append(" and p.category_id = ?");
+            args.add(f.categoryId());
         }
-        long total = jdbc.queryForObject("select count(*) from products p where " + where, Long.class, args.toArray());
-        long published = jdbc.queryForObject("select count(*) from products p where p.shop_published and p.status = 'ACTIVE'", Long.class);
-        int sz = Math.max(1, Math.min(size, 200));
-        List<Object> pageArgs = new ArrayList<>(args);
-        pageArgs.add(sz);
-        pageArgs.add((long) Math.max(0, page) * sz);
-        List<ShopProduct> items = jdbc.query("""
-                select p.id, p.name, c.name, p.category_id, %s as stock, p.sale_price_box, p.shop_promo_price, p.shop_description,
-                       p.shop_published, %s as rx, p.image_media_id is not null
-                from products p left join categories c on c.id = p.category_id
-                where %s order by p.shop_published desc, p.name limit ? offset ?
-                """.formatted(STOCK, RX, where), (rs, i) -> new ShopProduct(rs.getObject(1, UUID.class), rs.getString(2),
-                rs.getString(3), rs.getObject(4, UUID.class), rs.getDouble(5), rs.getLong(6), (Long) rs.getObject(7),
-                rs.getString(8), rs.getBoolean(9), rs.getBoolean(10), rs.getBoolean(11)), pageArgs.toArray());
-        List<Map<String, Object>> cats = jdbc.query("""
-                select c.id, c.name, count(p.id) from categories c join products p on p.category_id = c.id and p.status = 'ACTIVE'
-                group by c.id, c.name order by c.name
-                """, (rs, i) -> Map.of("id", rs.getObject(1, UUID.class), "name", rs.getString(2), "count", rs.getLong(3)));
-        return new ProductPage(items, total, published, cats);
+        if (f.shelfId() != null) {
+            w.append(" and p.shelf_id = ?");
+            args.add(f.shelfId());
+        }
+        if (f.inStock()) {
+            w.append(" and ").append(STOCK).append(" >= 1");
+        }
+        return w.toString();
     }
 
+    private static ShopProduct product(ResultSet rs) throws SQLException {
+        return new ShopProduct(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getObject(4, UUID.class),
+                rs.getDouble(5), rs.getLong(6), (Long) rs.getObject(7), rs.getString(8), rs.getBoolean(9), rs.getBoolean(10),
+                rs.getBoolean(11), rs.getObject(12, UUID.class));
+    }
+
+    @Transactional(readOnly = true)
+    public ProductPage products(UUID shopId, ProductQuery f, int page, int size) {
+        UUID shop = settings(shopId).id();
+        String shopArg = shop == null ? null : shop.toString();
+        List<Object> args = new ArrayList<>();
+        args.add(shopArg);
+        String where = where(f, args);
+        long total = jdbc.queryForObject("select count(*)" + PRODUCT_FROM + "where " + where, Long.class, args.toArray());
+        long published = jdbc.queryForObject("""
+                select count(*) from shop_items i join products p on p.id = i.product_id where i.shop_id = ?::uuid and p.status = 'ACTIVE'
+                """, Long.class, shopArg);
+        int sz = Math.max(1, Math.min(size, 200));
+        args.add(sz);
+        args.add((long) Math.max(0, page) * sz);
+        List<ShopProduct> items = jdbc.query("select " + PRODUCT_COLUMNS + PRODUCT_FROM + "where " + where
+                + " order by (si.shop_id is not null) desc, p.name, p.id limit ? offset ?", (rs, i) -> product(rs), args.toArray());
+        return new ProductPage(items, total, published, facet("categories", "category_id"), facet("shelves", "shelf_id"));
+    }
+
+    /** Catégories ou rayons ayant au moins un produit vendable en ligne, avec leur nombre. */
+    private List<Map<String, Object>> facet(String table, String column) {
+        return jdbc.query("select c.id, c.name, count(p.id) from " + table + " c join products p on p." + column
+                + " = c.id and p.status = 'ACTIVE' and not " + RX + " group by c.id, c.name order by c.name",
+                (rs, i) -> Map.of("id", rs.getObject(1, UUID.class), "name", rs.getString(2), "count", rs.getLong(3)));
+    }
+
+    /** Ajoute (ou met à jour) un produit dans la boutique, ou l'en retire. */
     @Transactional
-    public ShopProduct updateProduct(UUID id, ProductRequest req) {
-        Map<String, Object> p = productRow(id);
-        boolean rx = (Boolean) p.get("rx");
-        boolean pub = req.published() == null ? (Boolean) p.get("shop_published") : req.published();
-        if (pub && rx) {
+    public ShopProduct updateProduct(UUID shopId, UUID id, ProductRequest req) {
+        UUID shop = requireShop(shopId);
+        ShopProduct p = one(shop, id);
+        boolean pub = req.published() == null ? p.published() : req.published();
+        if (!pub) {
+            jdbc.update("delete from shop_items where shop_id = ? and product_id = ?", shop, id);
+            return one(shop, id);
+        }
+        if (p.rx()) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Médicament sur ordonnance ou d'une liste : il ne peut pas être vendu en ligne");
         }
         Long promo = req.promoPrice() == null || req.promoPrice() <= 0 ? null : req.promoPrice();
-        String desc = req.description() == null ? null : ShopConfig.text(req.description(), 120, "");
-        jdbc.update("update products set shop_published = ?, shop_promo_price = ?, shop_description = ? where id = ?",
-                pub, promo, desc == null || desc.isEmpty() ? null : desc, id);
-        return one(id);
+        String desc = ShopConfig.text(req.description(), 120, "");
+        jdbc.update("""
+                insert into shop_items (shop_id, product_id, tenant_id, promo_price, description, added_by) values (?, ?, ?, ?, ?, ?)
+                on conflict (shop_id, product_id) do update set promo_price = excluded.promo_price, description = excluded.description
+                """, shop, id, TenantContext.requireTenantId(), promo, desc.isEmpty() ? null : desc, TenantContext.actorName());
+        return one(shop, id);
     }
 
     @Transactional
-    public Map<String, Object> publish(BulkRequest req) {
+    public Map<String, Object> publish(UUID shopId, BulkRequest req) {
         if (req.ids() == null || req.ids().isEmpty()) {
-            return Map.of("updated", 0, "skipped", 0);
+            return Map.of("updated", 0, "skipped", 0L);
         }
-        if (req.ids().size() > 2000) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "2 000 produits au plus à la fois");
+        if (req.ids().size() > MAX_BULK) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, MAX_BULK + " produits au plus à la fois");
         }
+        UUID shop = requireShop(shopId);
         UUID[] ids = req.ids().toArray(UUID[]::new);
-        int n = jdbc.update("update products p set shop_published = ? where p.id = any(?) and p.shop_published <> ?"
-                + (req.published() ? " and not " + RX : ""), req.published(), ids, req.published());
-        long skipped = req.published() ? jdbc.queryForObject("select count(*) from products p where p.id = any(?) and " + RX,
-                Long.class, (Object) ids) : 0;
+        if (!req.published()) {
+            return Map.of("updated", jdbc.update("delete from shop_items where shop_id = ? and product_id = any(?)", shop, ids), "skipped", 0L);
+        }
+        int n = jdbc.update("""
+                insert into shop_items (shop_id, product_id, tenant_id, added_by)
+                select ?, p.id, p.tenant_id, ? from products p where p.id = any(?) and p.status = 'ACTIVE' and not %s
+                on conflict (shop_id, product_id) do nothing
+                """.formatted(RX), shop, TenantContext.actorName(), ids);
+        long skipped = jdbc.queryForObject("select count(*) from products p where p.id = any(?) and " + RX, Long.class, (Object) ids);
         return Map.of("updated", n, "skipped", skipped);
     }
 
-    private ShopProduct one(UUID id) {
-        return jdbc.query("""
-                select p.id, p.name, c.name, p.category_id, %s as stock, p.sale_price_box, p.shop_promo_price, p.shop_description,
-                       p.shop_published, %s as rx, p.image_media_id is not null
-                from products p left join categories c on c.id = p.category_id where p.id = ?
-                """.formatted(STOCK, RX), (rs, i) -> new ShopProduct(rs.getObject(1, UUID.class), rs.getString(2),
-                rs.getString(3), rs.getObject(4, UUID.class), rs.getDouble(5), rs.getLong(6), (Long) rs.getObject(7),
-                rs.getString(8), rs.getBoolean(9), rs.getBoolean(10), rs.getBoolean(11)), id).stream().findFirst()
-                .orElseThrow(() -> new ApiException(ErrorCode.PRODUCT_NOT_FOUND));
+    /**
+     * Ajoute toute une ligne de produits. matched : ceux qui seront ajoutés ; medicines : médicaments sans tableau de la
+     * ligne (compris dans matched seulement s'ils sont demandés) ; rx : écartés (ordonnance ou liste) ;
+     * noPrice : écartés faute de prix de vente (la page client ne les montrerait pas).
+     */
+    @Transactional
+    public Map<String, Object> addLine(UUID shopId, LineRequest req) {
+        if ((req.q() == null || req.q().trim().length() < 2) && req.categoryId() == null && req.shelfId() == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Choisissez une catégorie, un rayon ou une marque");
+        }
+        UUID shop = requireShop(shopId);
+        List<Object> args = new ArrayList<>();
+        args.add(shop.toString());
+        String where = where(new ProductQuery(req.q(), null, req.categoryId(), req.shelfId(), req.inStock()), args)
+                + " and si.shop_id is null";
+        String sellable = "not " + RX + " and p.sale_price_box > 0";
+        String wanted = sellable + (req.medicines() ? "" : " and not " + MEDICINE);
+        Map<String, Object> out = new LinkedHashMap<>(jdbc.queryForMap("select count(*) filter (where " + wanted
+                + ") as matched, count(*) filter (where " + sellable + " and " + MEDICINE + ") as medicines, count(*) filter (where " + RX
+                + ") as rx, count(*) filter (where not " + RX + " and p.sale_price_box <= 0) as \"noPrice\""
+                + PRODUCT_FROM + "where " + where, args.toArray()));
+        long matched = ((Number) out.get("matched")).longValue();
+        out.put("added", 0);
+        if (req.dryRun() || matched == 0) {
+            return out;
+        }
+        if (matched > MAX_BULK) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, matched + " produits : c'est trop à la fois (" + MAX_BULK + " au plus). Précisez la ligne.");
+        }
+        List<Object> insertArgs = new ArrayList<>(List.of(shop, TenantContext.actorName()));
+        insertArgs.addAll(args);
+        int added = jdbc.update("insert into shop_items (shop_id, product_id, tenant_id, added_by) select ?, p.id, p.tenant_id, ?"
+                + PRODUCT_FROM + "where " + where + " and " + wanted
+                + " on conflict (shop_id, product_id) do nothing", insertArgs.toArray());
+        out.put("added", added);
+        audit.record("SHOP_LINE_ADDED", "Shop", shop, Map.of("added", added, "search", nz(req.q()), "medicines", req.medicines()));
+        return out;
     }
 
-    private Map<String, Object> productRow(UUID id) {
-        List<Map<String, Object>> r = jdbc.queryForList("select p.shop_published, " + RX + " as rx from products p where p.id = ?", id);
-        if (r.isEmpty()) {
-            throw new ApiException(ErrorCode.PRODUCT_NOT_FOUND);
-        }
-        return r.get(0);
+    /** Photo de la fiche article, envoyée depuis la boutique : la même partout (caisse, produits, toutes les boutiques). */
+    public ShopProduct setImage(UUID shopId, UUID id, MultipartFile file) {
+        catalog.setImage(id, file);
+        return one(settings(shopId).id(), id);
+    }
+
+    private ShopProduct one(UUID shop, UUID id) {
+        return jdbc.query("select " + PRODUCT_COLUMNS + PRODUCT_FROM + "where p.id = ?", (rs, i) -> product(rs),
+                shop == null ? null : shop.toString(), id).stream().findFirst()
+                .orElseThrow(() -> new ApiException(ErrorCode.PRODUCT_NOT_FOUND));
     }
 
     // ================================================================== commandes
@@ -232,7 +436,12 @@ public class ShopService {
         jdbc.query("select status, count(*) from shop_orders group by status", rs -> {
             counts.put(STATUS.get(rs.getString(1)), rs.getLong(2));
         });
-        return Map.of("orders", list, "counts", counts);
+        // nom, lien et paiements de chaque boutique : l'écran en a besoin pour écrire au client de la bonne boutique
+        Map<String, Object> shops = new LinkedHashMap<>();
+        for (ShopInfo s : shops()) {
+            shops.put(s.id().toString(), Map.of("name", s.name(), "slug", s.slug(), "config", settings(s.id()).config()));
+        }
+        return Map.of("orders", list, "counts", counts, "shops", shops);
     }
 
     public record StatusRequest(String status, String reason) {
@@ -404,6 +613,7 @@ public class ShopService {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("uuid", rs.getObject("id", UUID.class));
         o.put("id", rs.getString("number"));
+        o.put("shopId", rs.getObject("shop_id", UUID.class));
         o.put("at", rs.getTimestamp("created_at").toInstant().toEpochMilli());
         o.put("name", rs.getString("customer_name"));
         o.put("phone", rs.getString("phone"));

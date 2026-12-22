@@ -45,6 +45,7 @@ import { java } from '../../api.js';
 import { money as fmtMoney, num, todayStr } from '../../utils/format.js';
 import { payMethod, PAY_FROM_JAVA } from '../../backend/mappers.js';
 import { printA4, numberToWords } from '../../utils/print.js';
+import { designOf, docHead } from '../../utils/docDesign.js';
 import { qrSvg } from '../../utils/invoiceDoc.js';
 
 const session = useSession();
@@ -145,7 +146,7 @@ function receipt(r) {
     row('Montant attendu', m(r.settleExpected)) + row('Mode de paiement', esc(PAY_FROM_JAVA[r.settleMethod] || r.settleMethod || '')) + row('Référence', esc(r.settleReference || '')) + row('Validé par', esc(r.settledBy || '')) + '</table>' +
     `<div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:22px"><div style="text-align:center">${qrSvg([s.BusinessName, r.number, r.payerName, m(amount)].join(' | '), 74)}</div><div style="font-size:11px;text-align:center;width:45%"><div style="height:46px"></div><div style="border-top:1px solid #999;padding-top:4px">Cachet et signature de la pharmacie</div></div></div>` +
     `<div style="font-size:10px;color:#777;text-align:center;margin-top:10px">${copy ? 'Copie pharmacie' : 'Exemplaire organisme'}</div></div>`;
-  printA4(s, 'Reçu ' + r.number, '', one(false) + '<div style="border-top:1px dashed #aaa;margin:18px 0"></div>' + one(true), '', { noHead: true });
+  printA4(s, 'Reçu ' + r.number, '', one(false) + '<div style="border-top:1px dashed #aaa;margin:18px 0"></div>' + one(true), '', { noHead: true, kind: 'invoice' });
 }
 
 /* ---------------------------------------------------------------- facture imprimée */
@@ -159,8 +160,9 @@ function printInvoice() {
   const html = G.map((g, gi) => {
     const no = invNo(g);
     const wave = waveFor(g.due || g.total);
-    const head = `<div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1B475D;padding-bottom:8px;margin-bottom:12px"><div><b style="font-size:16px;color:#1B475D">${esc(s.BusinessName || '')}</b><br><span style="font-size:11px">${esc(s.Address || '')}${s.Phone ? ' · ' + esc(s.Phone) : ''}</span></div>` +
-      `<div style="text-align:right"><div style="font-size:20px;font-weight:800;color:#1B475D">FACTURE TIERS PAYANT</div><div>N° <b>${no}</b> · ${fd(todayStr())}</div><div style="font-size:12px">Période du ${fd(f.from)} au ${fd(f.to)}</div><div style="margin-top:6px"><b>${esc(g.name)}</b></div></div></div>`;
+    const right = `<div>N° <b>${no}</b> · ${fd(todayStr())}</div><div style="font-size:12px">Période du ${fd(f.from)} au ${fd(f.to)}</div><div style="margin-top:6px"><b>${esc(g.name)}</b></div>`;
+    const head = designOf(s, 'invoice').custom ? docHead(s, 'invoice', 'FACTURE TIERS PAYANT', right) : `<div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1B475D;padding-bottom:8px;margin-bottom:12px"><div><b style="font-size:16px;color:#1B475D">${esc(s.BusinessName || '')}</b><br><span style="font-size:11px">${esc(s.Address || '')}${s.Phone ? ' · ' + esc(s.Phone) : ''}</span></div>` +
+      `<div style="text-align:right"><div style="font-size:20px;font-weight:800;color:#1B475D">FACTURE TIERS PAYANT</div>${right}</div></div>`;
     return (gi ? '<div style="page-break-before:always"></div>' : '') + head + '<h3 style="margin-top:0">Récapitulatif par vente</h3><table style="width:100%;border-collapse:collapse">' +
       `<tr><th ${th} align="left">Date</th><th ${th} align="left">N° vente</th><th ${th} align="left">Patient</th><th ${th} align="left">Matricule</th><th ${th} align="right">Montant</th><th ${th} align="right">Part patient</th><th ${th} align="right">Part organisme</th></tr>` +
       g.bills.map((b) => `<tr><td ${td}>${fd(b.date)}</td><td ${td}>${esc(b.saleNumber)}</td><td ${td}>${esc(b.customerName || b.memberName || '')}</td><td ${td}>${esc(b.memberNumber || '')}</td><td ${td} align="right">${m(b.total)}</td><td ${td} align="right">${m(b.patientAmount)}</td><td ${td} align="right"><b>${m(b.payerAmount)}</b>${b.state === 'PAID' ? '<br><small style="color:#17784A">réglée</small>' : ''}</td></tr>`).join('') +
@@ -169,7 +171,7 @@ function printInvoice() {
       `<div style="font-size:11px;margin-top:6px">Arrêtée la présente facture à la somme de : <i>${esc(numberToWords(g.due))} francs CFA</i>.</div><div style="margin-top:28px;font-size:11px">Cachet et signature de la pharmacie</div></div>` +
       (wave ? `<div style="text-align:center;border:2px solid #1DC3FF;border-radius:10px;padding:8px;width:150px">${qrSvg(wave, 120)}<div style="font-weight:800;color:#0a8bc0">Payer par Wave</div><div style="font-size:9.5px">Scannez avec l'application Wave</div></div>` : '') + '</div>';
   }).join('');
-  printA4(s, 'Facture tiers payant', '', html, '', { noHead: true });
+  printA4(s, 'Facture tiers payant', '', html, '', { noHead: true, kind: 'invoice' });
 }
 
 /* ---------------------------------------------------------------- demande Wave */

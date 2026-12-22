@@ -19,6 +19,7 @@
         .grand td { font-weight: bold; font-size: 12pt; border-top: 2px solid [[${h.color()}]]; }
         .box { border: 1px solid #e5e7eb; padding: 8px; margin-top: 12px; }
         .footer { margin-top: 24px; font-size: 8.5pt; color: #6b7280; text-align: center; }
+        [[${h.css()}]]
     </style>
 </head>
 <body>
@@ -27,6 +28,7 @@
         <td style="width: 60%;">
             <img th:if="${h.logo() != null}" class="logo" th:src="${h.logo()}"/>
             <div class="name" th:text="${h.name()}">Pharmacie</div>
+            <div class="muted" th:each="l : ${h.lines()}" th:text="${l}"/>
             <div class="muted" th:if="${h.legalName() != null}" th:text="${h.legalName()}"/>
             <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
             <div class="muted" th:text="${'Tél. ' + f.text(h.phone()) + (h.email() != null ? ' - ' + h.email() : '')}"/>
@@ -42,7 +44,7 @@
     </tr>
 </table>
 
-<div class="box" th:if="${s.customerName() != null or title != 'FACTURE PROFORMA'}">
+<div class="box" th:if="${s.customerName() != null or !quote}">
     <strong>Client :</strong> <span th:text="${s.customerName() != null ? s.customerName() : 'Client fidèle'}"/>
     <span th:if="${s.customerPhone() != null}" th:text="${' - ' + s.customerPhone()}"/>
 </div>
@@ -82,6 +84,8 @@
     </tr></table>
     <div class="muted" th:if="${h.signer() != null}" th:text="${h.signer()}"/>
 </div>
+
+<div class="box muted" th:if="${h.terms() != null}"><strong>Conditions :</strong> <span th:text="${h.terms()}"/></div>
 
 <div class="footer">
     <img th:if="${qr != null}" th:src="${qr}" style="width: 24mm; height: 24mm;"/>

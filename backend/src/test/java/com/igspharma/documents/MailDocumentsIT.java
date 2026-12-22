@@ -231,6 +231,51 @@ class MailDocumentsIT extends IntegrationTest {
         }
     }
 
+    /** Administration › Format des documents : le réglage du titulaire s'applique aux PDF du serveur, sans toucher aux autres types. */
+    @Test
+    void documentDesignAppliesToServerPdfs() throws Exception {
+        String owner = "Bearer " + token("titulaire");
+        String cashier = "Bearer " + token("assistant");
+        String url = "/api/v1/office/documents/docdesign";
+        UUID sale = as(null, () -> jdbc.queryForList("select id from sales where status = 'COMPLETED' limit 1", UUID.class)).get(0);
+        String payerId = payerId(owner, "IPM Sahel");
+        String year = String.valueOf(Year.now().getValue());
+
+        // lu par tous les postes, réglé par le titulaire seulement
+        mvc.perform(get(url).header("Authorization", cashier)).andExpect(status().isOk());
+        mvc.perform(put(url).header("Authorization", cashier).contentType(MediaType.APPLICATION_JSON).content("{\"data\":{}}"))
+                .andExpect(status().isForbidden());
+        try {
+            for (String model : List.of("igs", "classique", "moderne", "epure")) {
+                Map<String, Object> invoice = Map.of("model", model, "c1", "#C9A227", "c2", "red;}</style>", "title", "FACTURE DE VENTE",
+                        "tagline", "Au service de votre sante", "lines", "Ouvert 7 jours sur 7\nPlace du marche",
+                        "terms", "Ni repris ni echange", "footer", "Merci et a bientot", "show", Map.of("qr", false));
+                mvc.perform(put(url).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                                .content(mapper.writeValueAsString(Map.of("data", Map.of("invoice", invoice,
+                                        "report", Map.of("model", model, "tagline", "Rapport interne"))))))
+                        .andExpect(status().isOk());
+                byte[] pdf = mvc.perform(get("/api/v1/sales/" + sale + "/invoice.pdf").header("Authorization", owner))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+                assertThat(text(pdf)).contains("FACTURE DE VENTE").contains("Au service de votre sante").contains("Place du marche")
+                        .contains("Ni repris ni echange").contains("Merci et a bientot").doesNotContain("Rapport interne");
+                byte[] report = mvc.perform(get("/api/v1/third-party-payers/" + payerId + "/statement.pdf").param("period", year)
+                        .header("Authorization", owner)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+                assertThat(text(report)).contains("Rapport interne").contains("RÉCAPITULATIF ANNUEL").doesNotContain("Au service de votre sante");
+            }
+        } finally {
+            mvc.perform(put(url).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON).content("{\"data\":{}}"))
+                    .andExpect(status().isOk());
+        }
+        byte[] plain = mvc.perform(get("/api/v1/sales/" + sale + "/invoice.pdf").header("Authorization", owner))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        assertThat(text(plain)).doesNotContain("FACTURE DE VENTE").doesNotContain("Au service de votre sante");
+        // valeur libre jamais recopiée dans la feuille de style
+        DocumentDesign d = DocumentDesign.of(mapper.readTree("{\"invoice\":{\"model\":\"x\",\"c1\":\"red;}\"}}"), DocumentDesign.Kind.INVOICE);
+        assertThat(d.model()).isEqualTo("igs");
+        assertThat(d.c1()).isEqualTo("#14B8A6");
+        assertThat(DocumentDesign.ink("#FFF3C4")).isEqualTo("#1d2733");
+    }
+
     @Test
     void everyServerPdfIsSignedIgsPharma() {
         String a4 = "<html><head><style>@page { size: A4; @bottom-center { content: counter(page); } }</style></head><body>x</body></html>";

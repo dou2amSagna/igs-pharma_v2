@@ -62,6 +62,7 @@ import { useUi } from '../stores/ui.js';
 import { java } from '../api.js';
 import { fmtNum } from '../utils/format.js';
 import { printA4 } from '../utils/print.js';
+import { docHead } from '../utils/docDesign.js';
 
 const RG_KINDS = { RAYON: 'Rayon', VITRINE: 'Vitrine', COMPTOIR: 'Derrière le comptoir', FRIGO: 'Réfrigérateur', RESERVE: 'Réserve', COFFRE: 'Armoire fermée (stupéfiants)' };
 const RG_COLORS = ['#0F8B7A', '#2563EB', '#7C3AED', '#DB2777', '#EA580C', '#CA8A04', '#16A34A', '#0891B2', '#475569', '#B91C1C'];
@@ -238,7 +239,7 @@ function printLabels() {
 function printList() {
   const s = session.settings;
   const groups = [...racks.value.map((r) => ({ t: r.code + (r.name && r.name !== r.code ? ' · ' + r.name : ''), L: inRack(r.id), c: r.color })), { t: 'Sans rayon', L: loose.value, c: '#b91c1c' }];
-  let h = `<h2 style="margin:0">${esc(s.BusinessName || '')} · produits par rayon</h2><div style="font-size:12px;color:#666;margin-bottom:10px">Imprimé le ${esc(new Date().toLocaleString('fr-FR'))}</div>`;
+  let h = docHead(s, 'report', 'Produits par rayon', `<div style="font-size:12px">Imprimé le ${esc(new Date().toLocaleString('fr-FR'))}</div>`);
   groups.forEach((g) => {
     if (!g.L.length) return;
     h += `<h3 style="margin:16px 0 6px;border-left:6px solid ${g.c || '#334155'};padding-left:8px;break-after:avoid">${esc(g.t)} <small style="color:#666;font-weight:400">(${g.L.length})</small></h3>` +

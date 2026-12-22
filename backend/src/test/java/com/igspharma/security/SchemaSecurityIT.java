@@ -23,7 +23,7 @@ class SchemaSecurityIT extends IntegrationTest {
     static final Set<String> GLOBAL_TABLES = Set.of(
             "currencies", "currency_denominations", "flyway_schema_history", "global_categories",
             "global_product_codes", "global_products", "global_suppliers", "message_types", "permissions",
-            "platform_users", "platform_whatsapp", "reference_values", "role_template_permissions", "role_templates",
+            "platform_security", "platform_users", "platform_whatsapp", "reference_values", "role_template_permissions", "role_templates",
             "supplier_exchange_profiles", "tenants");
 
     /**

@@ -34,6 +34,7 @@
   </template>
 
   <SettingsView v-else-if="tab === 'docs'" section="docs" />
+  <DocDesignTab v-else-if="tab === 'design'" />
 
   <template v-else-if="tab === 'security'">
     <SettingsView section="security" />
@@ -66,6 +67,7 @@ import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import SettingsView from './SettingsView.vue';
+import DocDesignTab from '../components/DocDesignTab.vue';
 import UsersView from './UsersView.vue';
 import AuditView from './AuditView.vue';
 import { NAV } from '../nav.js';
@@ -84,6 +86,7 @@ const tabs = computed(() => [
   { k: 'org', label: 'Organisation', icon: 'box' },
   session.has('users') && { k: 'team', label: 'Équipe et droits', icon: 'users' },
   settings.value && { k: 'docs', label: 'Factures, cachet et signature', icon: 'print' },
+  settings.value && { k: 'design', label: 'Format des documents', icon: 'edit' },
   settings.value && { k: 'security', label: 'Sécurité et accès', icon: 'shield' },
   settings.value && { k: 'cash', label: 'Caisse et stock', icon: 'wallet' },
   settings.value && { k: 'readings', label: 'Relevés et commandes', icon: 'list' },

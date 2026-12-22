@@ -278,6 +278,41 @@ class ParityModulesIT extends IntegrationTest {
     }
 
     /**
+     * Le contrôle seul ne change jamais le stock ; régulariser donne la quantité comptée (jamais logiciel + comptage),
+     * même quand l'article a été compté deux fois avant que les écarts ne soient traités.
+     */
+    @Test
+    void stockControlNeverAddsTheCountToTheStock() throws Exception {
+        String tag = UUID.randomUUID().toString().substring(0, 6);
+        UUID pid = product("Compté deux fois " + tag, 10);
+        String first = gapLine(pid, 7);
+        assertThat(as(() -> stock.productStock(pid)).boxes()).as("compter ne change pas le stock").isEqualTo(10);
+        String second = gapLine(pid, 6);
+        as(() -> stock.adjust(new StockDtos.AdjustmentRequest(pid, null, -1, 0, "CORRECTION", "sortie après comptage")));
+
+        assertThat(call("POST", "/api/v1/stock/controls/lines/resolve", "titulaire", Map.of("action", "ADJUST",
+                "lineIds", List.of(second, first))).ok()).isTrue();
+        assertThat(as(() -> stock.productStock(pid)).boxes()).as("dernier comptage (6) moins la sortie faite depuis").isEqualTo(5);
+
+        // sans portée précisée, le comptage porte sur le stock total ; l'écran annonce le stock obtenu
+        String third = gapLine(pid, 8);
+        Res kept = call("POST", "/api/v1/stock/controls/lines/" + third + "/resolve", "titulaire", Map.of("action", "KEEP"));
+        assertThat(kept.ok()).isTrue();
+        assertThat(as(() -> stock.productStock(pid)).boxes()).as("garder ne change rien").isEqualTo(5);
+        Res ctl = call("POST", "/api/v1/stock/controls", "caissier", Map.of("lines", List.of(Map.of("productId", pid, "counted", 9))));
+        assertThat(ctl.body().path("scope").asText()).isEqualTo("ALL");
+        assertThat(ctl.body().at("/lines/0/stockQty").asDouble()).isEqualTo(5);
+        assertThat(ctl.body().at("/lines/0/stockAfter").asDouble()).isEqualTo(9);
+        assertThat(call("POST", "/api/v1/stock/controls/lines/" + ctl.body().at("/lines/0/id").asText() + "/resolve", "titulaire",
+                Map.of("action", "ADJUST")).ok()).isTrue();
+        assertThat(as(() -> stock.productStock(pid)).boxes()).isEqualTo(9);
+    }
+
+    private String gapLine(UUID pid, int counted) throws Exception {
+        return call("POST", "/api/v1/stock/controls", "caissier", Map.of("lines", List.of(Map.of("productId", pid, "counted", counted)))).body().at("/lines/0/id").asText();
+    }
+
+    /**
      * Contrôle après vente : avant d'ouvrir, l'équipe du matin recompte les produits vendus pendant la dernière caisse
      * fermée (équipe du soir) ; ventes VISA et lignes retournées exclues ; contrôle rattaché à la caisse vérifiée.
      */

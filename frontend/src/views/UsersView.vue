@@ -6,7 +6,7 @@
   <DataTable v-else :rows="rows" :columns="cols" export-name="Equipe" empty-icon="shield">
     <template #cell-Name="{ row }">
       <div style="display:flex;align-items:center;gap:8px"><span class="avatar" style="background:var(--soft);color:var(--price)">
-        <img v-if="row.AvatarURL" :src="assetUrl(row.AvatarURL)" alt=""><template v-else>{{ String(row.Name || 'U').charAt(0).toUpperCase() }}</template></span>
+        <AuthImage v-if="row.AvatarURL" :url="row.AvatarURL" /><template v-else>{{ String(row.Name || 'U').charAt(0).toUpperCase() }}</template></span>
         <span><b>{{ row.Name }}</b><small class="uSub">{{ row.Username }}{{ row.UserUUID === session.user.id ? ' · vous' : '' }}</small></span></div>
     </template>
     <template #cell-Role="{ row }">
@@ -91,13 +91,14 @@
 import { ref, computed, onMounted } from 'vue';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
+import AuthImage from '../components/AuthImage.vue';
 import AppModal from '../components/AppModal.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { assetUrl, fmtDate } from '../utils/format.js';
+import { fmtDate } from '../utils/format.js';
 
 const session = useSession();
 // embedded : affiché dans l'onglet « Équipe et droits » d'Administration (en-tête réduit aux boutons)

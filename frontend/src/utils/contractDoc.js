@@ -1,6 +1,6 @@
 // Documents du contrat de travail (Sénégal, loi n° 2026-18 portant Code du travail) : contrat, avenant de renouvellement
 // ou de prolongation, certificat de travail (art. 140). Modèles à relire et adapter ; ils ne remplacent pas un conseil juridique.
-import { printHtml, numberToWords } from './print.js';
+import { printDoc, numberToWords } from './print.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const d = (x) => (x ? x.slice(0, 10).split('-').reverse().join('/') : '…………');
@@ -79,7 +79,7 @@ export function printContract(doc, opts = {}) {
     ${parties(er, e)}<p><b>IL A ÉTÉ CONVENU ET ARRÊTÉ CE QUI SUIT :</b></p>${body}${signBlock(er, e, minor)}
     ${opts.withChecks && doc.checks && (doc.checks.warnings.length || doc.checks.steps.length) ? `<div class="check"><b>Aide-mémoire (à retirer avant signature)</b><ul>${[...doc.checks.warnings, ...doc.checks.steps].map((x) => '<li>' + esc(x) + '</li>').join('')}</ul></div>` : ''}
     </body></html>`;
-  printHtml(html);
+  printDoc(html);
 }
 
 function printAmendment(doc) {
@@ -96,7 +96,7 @@ function printAmendment(doc) {
     <h2>Article 3 — Rémunération et autres conditions</h2><p>Salaire mensuel de base : <b>${money(c.BaseSalary)}</b>${words(c.BaseSalary)}. Les autres clauses du contrat initial demeurent inchangées.</p>
     <h2>Article 4 — Formalités</h2><p>Le présent acte est établi par écrit et déposé à l'inspection du travail avant son exécution.</p>
     ${signBlock(er, e, false)}</body></html>`;
-  printHtml(html);
+  printDoc(html);
 }
 
 function printService(doc) {
@@ -111,7 +111,7 @@ function printService(doc) {
     <h2>Article 5 — Responsabilité et confidentialité</h2><p>Le Prestataire est responsable de la bonne exécution de sa prestation et garde confidentielles les informations dont il a connaissance chez le Client.</p>
     <h2>Article 6 — Litiges</h2><p>À défaut d'accord amiable, tout litige relève des juridictions compétentes de ${esc(er.city || 'Dakar')}.</p>
     ${signBlock(er, e, false).replace("L'Employeur", 'Le Client').replace('Le Travailleur', 'Le Prestataire').replace(/<p class="small" style="margin-top:18px">[\s\S]*<\/p>/, '')}</body></html>`;
-  printHtml(html);
+  printDoc(html);
 }
 
 /** Certificat de travail (art. 140) : dates d'entrée et de sortie, emplois occupés, catégorie ; rien d'autre. */
@@ -126,5 +126,5 @@ export function printCertificate(data) {
     <p style="margin-top:20px">Fait à ${esc(er.city || 'Dakar')}, le ${d(new Date().toISOString())}.</p>
     <div class="sign"><div></div><div>Pour l'Employeur<br><span class="small">(nom, qualité, cachet et signature)</span><div class="box"></div></div></div>
     <p class="small" style="margin-top:26px">Certificat exempt de droits de timbre et d'enregistrement (art. 140).</p></body></html>`;
-  printHtml(html);
+  printDoc(html);
 }
