@@ -266,11 +266,11 @@ public class PurchasingController {
         return deliveries.cancel(id);
     }
 
-    @Operation(summary = "Compléter les lignes en attente d'un BL enregistré (lot, péremption) : elles entrent en stock")
+    @Operation(summary = "Compléter les lignes en attente d'un BL enregistré (lot, péremption, quantités, prix, détail) : elles entrent en stock")
     @PostMapping("/deliveries/{id}/complete")
     public PurchasingDtos.DeliveryResponse completeDelivery(@PathVariable UUID id,
                                                             @Valid @RequestBody PurchasingDtos.CompleteRequest req) {
-        return deliveries.complete(id, req);
+        return purchases.complete(id, req);
     }
 
     // ------------------------------------------------------------- achats (écran Achats)

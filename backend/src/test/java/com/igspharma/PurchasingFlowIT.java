@@ -598,6 +598,71 @@ class PurchasingFlowIT extends IntegrationTest {
         assertThat(last.lastUnitPrice()).isEqualTo(1100);
     }
 
+    /** Détail (CH) réglé depuis la ligne d'un BL, tout de suite ou à la complétion, avec quantités et prix corrigés. */
+    @Test
+    void retailAndPricesAreSetFromDeliveryLines() {
+        var sup = laborex();
+        String tag = Long.toString(System.nanoTime() % 1_000_000);
+        UUID now = product("ZQX CH IMMEDIAT " + tag, null, 0, 0);
+        UUID later = product("ZQX CH ATTENTE " + tag, null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+        var d = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-CH-" + tag, null, List.of(
+                new PurchasingDtos.DeliveryLineRequest(now, null, null, 5, 0, "C1", exp, 1000L, null, true, 450L, false, 1200L, false,
+                        3, "plaquette"),
+                entryLine(later, null)), null)));
+        var p = asDemo(() -> catalog.get(now));
+        assertThat(p.retailEnabled()).isTrue();
+        assertThat(p.unitsPerBox()).isEqualTo(3);
+        assertThat(p.retailUnitLabel()).isEqualTo("plaquette");
+        assertThat(p.retailPrice()).isEqualTo(450);
+        assertThat(asDemo(() -> catalog.get(later)).retailEnabled()).isFalse();
+        var last = asDemo(() -> deliveries.lastEntry(now, sup.id()));
+        assertThat(last.retailEnabled()).isTrue();
+        assertThat(last.retailPrice()).isEqualTo(450);
+
+        UUID line = d.lines().stream().filter(PurchasingDtos.DeliveryLineResponse::awaitingCompletion).findFirst().orElseThrow().id();
+        // péremption refusée : rien n'est changé, ni la facture
+        assertThatThrownBy(() -> asDemo(() -> purchases.complete(d.id(), new PurchasingDtos.CompleteRequest(List.of(
+                new PurchasingDtos.CompleteLineRequest(line, "C2", LocalDate.now().minusDays(1), 6, 1, 1100L,
+                        new java.math.BigDecimal("18"), 1500L, true, null, 2, "sachet"))))))
+                .extracting("code").isEqualTo(ErrorCode.BATCH_EXPIRED);
+        assertThat(asDemo(() -> deliveries.get(d.id())).totalTtc()).isEqualTo(d.totalTtc());
+        var done = asDemo(() -> purchases.complete(d.id(), new PurchasingDtos.CompleteRequest(List.of(
+                new PurchasingDtos.CompleteLineRequest(line, "C2", exp, 6, 1, 1100L, new java.math.BigDecimal("18"), 1500L,
+                        true, null, 2, "sachet")))));
+        assertThat(done.pendingLines()).isZero();
+        assertThat(done.totalHt()).isEqualTo(5 * 1000L + 6 * 1100L);
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id()))).hasValueSatisfying(i ->
+                assertThat(i.getTotalTtc()).isEqualTo(done.totalTtc()));
+        assertThat(asDemo(() -> stock.productStock(later)).boxes()).isEqualTo(7);
+        var q = asDemo(() -> catalog.get(later));
+        assertThat(q.salePriceBox()).isEqualTo(1500);
+        assertThat(q.retailEnabled()).isTrue();
+        assertThat(q.unitsPerBox()).isEqualTo(2);
+        // prix du détail non saisi : proposé d'après le nouveau prix public
+        assertThat(q.retailPrice()).isEqualTo(750);
+    }
+
+    /** Colonnes « Prix public », « UG » et « TVA » d'un tableur : lues à part, sans être prises pour le prix de cession. */
+    @Test
+    void importReadsPublicPriceFreeUnitsAndVat() {
+        var row = new java.util.LinkedHashMap<String, String>();
+        row.put("Désignation", "ZQX COLONNES 10ML");
+        row.put("Unités gratuites", "2");
+        row.put("Qté", "10");
+        row.put("Prix public", "1 700");
+        row.put("Prix de cession", "1 100");
+        row.put("Taux TVA", "18 %");
+        var r = asDemo(() -> deliveryImport.preview(new DeliveryImportService.PreviewRequest("csv", List.of(row), Map.of(), null, null)));
+        assertThat(r.lines()).singleElement().satisfies(l -> {
+            assertThat(l.qty()).isEqualTo(10);
+            assertThat(l.free()).isEqualTo(2);
+            assertThat(l.price()).isEqualTo(1100);
+            assertThat(l.publicPrice()).isEqualTo(1700);
+            assertThat(l.vat()).isEqualTo(18);
+        });
+    }
+
     private PurchasingDtos.SupplierResponse supplier(String code) {
         return asDemo(() -> suppliers.list()).stream().filter(s -> s.code().equals(code)).findFirst().orElseThrow();
     }

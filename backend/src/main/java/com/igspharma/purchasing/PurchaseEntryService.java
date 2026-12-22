@@ -98,6 +98,27 @@ public class PurchaseEntryService {
         return new PurchasingDtos.CorrectedLine(d, note);
     }
 
+    /**
+     * Complète les lignes en attente d'un BL enregistré. Quantités, prix cession ou TVA changés : la ligne est d'abord
+     * corrigée (totaux, facture non réglée, titulaire prévenu), puis elle entre en stock ; tout ou rien.
+     */
+    @Transactional
+    public DeliveryResponse complete(UUID deliveryId, PurchasingDtos.CompleteRequest req) {
+        java.util.Map<UUID, PurchasingDtos.DeliveryLineResponse> byId = new java.util.HashMap<>();
+        deliveries.get(deliveryId).lines().forEach(l -> byId.put(l.id(), l));
+        for (PurchasingDtos.CompleteLineRequest r : req.lines()) {
+            PurchasingDtos.DeliveryLineResponse l = byId.get(r.lineId());
+            if (l != null && l.awaitingCompletion() && (r.quantity() != null && r.quantity() != l.quantity()
+                    || r.freeQuantity() != null && r.freeQuantity() != l.freeQuantity()
+                    || r.unitPrice() != null && r.unitPrice() != l.unitPrice()
+                    || r.vatRate() != null && r.vatRate().compareTo(l.vatRate()) != 0)) {
+                correctLine(deliveryId, r.lineId(), new PurchasingDtos.CorrectLineRequest(r.quantity(), r.freeQuantity(), null,
+                        null, null, "Complétion de la ligne en attente", r.unitPrice(), r.vatRate(), null, null, null));
+            }
+        }
+        return deliveries.complete(deliveryId, req);
+    }
+
     // ------------------------------------------------------------------ corbeille
 
     @Transactional(readOnly = true)
