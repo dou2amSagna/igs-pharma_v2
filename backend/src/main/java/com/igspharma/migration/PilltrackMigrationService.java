@@ -599,7 +599,8 @@ public class PilltrackMigrationService {
         return switch (k) {
             case "LISTE I", "LISTE 1", "A" -> DrugSchedule.A;
             case "LISTE II", "LISTE 2", "B" -> DrugSchedule.B;
-            case "STUPEFIANT", "STUPEFIANTS" -> DrugSchedule.ST;
+            // B = stupéfiants dans toute l'application (registre compris) ; ST veut dire « sans tableau »
+            case "STUPEFIANT", "STUPEFIANTS" -> DrugSchedule.B;
             default -> DrugSchedule.NONE;
         };
     }
