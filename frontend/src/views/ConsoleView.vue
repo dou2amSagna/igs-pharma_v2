@@ -10,7 +10,8 @@
           <div class="field"><label>Adresse e-mail</label><input v-model="lf.email" type="email" autocomplete="username" required></div>
           <div class="field"><label>Mot de passe</label><input v-model="lf.password" type="password" autocomplete="current-password" required></div>
         </template>
-        <div v-else class="field"><label>Code à 6 chiffres de l'application d'authentification</label><input v-model="lf.code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required autofocus></div>
+        <div v-else class="field"><label for="cxCode">Code à 6 chiffres de votre application Authenticator</label><input id="cxCode" v-model="lf.code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required autofocus>
+          <p class="cxMuted" style="margin-top:6px">Pas d'application ou téléphone changé ? Tapez un des <b>4 codes par défaut</b> (un administrateur les trouve dans la console, onglet Équipe IGS) : le QR code vous sera ensuite proposé pour enrôler votre téléphone.</p></div>
         <button class="cxBtn primary full" :disabled="busy">{{ busy ? 'Connexion…' : needCode ? 'Valider' : 'Se connecter' }}</button>
         <button v-if="needCode" type="button" class="cxLink" @click="needCode = false; lf.code = ''">Retour</button>
       </form>
@@ -29,22 +30,25 @@
       </form>
     </div>
 
-    <!-- double authentification exigée par le serveur et pas encore activée sur ce compte -->
-    <div v-else-if="dev.totpSetupRequired" class="cxLogin">
-      <form class="cxLoginCard" @submit.prevent="enableTotp">
-        <h1><AppIcon name="shield" :size="20" />Double authentification</h1>
-        <p class="cxMuted">Elle est obligatoire sur cette console. Installez une application d'authentification sur votre téléphone (Google Authenticator, Microsoft Authenticator, Authy…), puis :</p>
+    <!-- première connexion (ou connexion avec un code par défaut) : QR code pour enrôler l'application Authenticator -->
+    <div v-else-if="dev.totpSetupRequired || propose" class="cxLogin">
+      <div class="cxLoginCard">
+        <h1><AppIcon name="shield" :size="20" />{{ dev.totp ? 'Enrôler votre téléphone' : 'Votre application Authenticator' }}</h1>
+        <p class="cxMuted">{{ dev.totp ? 'Vous êtes entré avec un code par défaut. Enrôlez votre téléphone actuel : il remplacera l\'ancien appareil.'
+          : dev.totpSetupRequired ? 'Première connexion : enrôlez votre téléphone. Le code de l\'application vous sera demandé aux prochaines connexions.'
+            : 'Protégez votre compte : le code de l\'application vous sera demandé aux prochaines connexions.' }}</p>
         <div v-if="err" class="cxAlert bad" role="alert">{{ err }}</div>
-        <button v-if="!totp" type="button" class="cxBtn primary full" :disabled="busy" @click="startTotp">Afficher le QR code</button>
-        <template v-else>
-          <p>1. Scannez ce QR code avec l'application.</p>
-          <canvas ref="qrEl" aria-label="QR code de la double authentification" style="display:block;margin:0 auto 8px"></canvas>
-          <p class="cxMuted">Sans appareil photo, saisissez cette clé dans l'application : <span class="cxMono" style="word-break:break-all">{{ totp.secret }}</span></p>
-          <div class="field"><label for="cxTotpCode">2. Code à 6 chiffres affiché par l'application</label><input id="cxTotpCode" v-model="totpCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required></div>
-          <button class="cxBtn primary full" :disabled="busy">{{ busy ? 'Activation…' : 'Activer et continuer' }}</button>
+        <CTotpEnroll :need-password="dev.totp" :password="enrollPw" @done="enrolled" />
+        <template v-if="dev.totpSetupRequired">
+          <button v-if="!byCode" type="button" class="cxLink" @click="byCode = true">Continuer avec un code par défaut</button>
+          <form v-else class="cxByCode" @submit.prevent="useDefault">
+            <div class="field"><label for="cxDefCode">Code par défaut (donné par un administrateur)</label><input id="cxDefCode" v-model="defCode" inputmode="numeric" maxlength="6" required></div>
+            <button class="cxBtn full" :disabled="busy">Continuer sans enrôler</button>
+          </form>
         </template>
+        <button v-else type="button" class="cxLink" @click="endEnroll(); refreshBadges()">Plus tard</button>
         <button type="button" class="cxLink" @click="logout">Se déconnecter</button>
-      </form>
+      </div>
     </div>
 
     <template v-else>
@@ -76,7 +80,7 @@
 </template>
 
 <script setup>
-import { ref, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { ref, onMounted, onBeforeUnmount } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import { capi, consoleToken, onConsoleExpired } from '../utils/consoleApi.js';
 import CPharmacies from './console/CPharmacies.vue';
@@ -90,6 +94,7 @@ import CSupervision from './console/CSupervision.vue';
 import CAnnonces from './console/CAnnonces.vue';
 import CConditions from './console/CConditions.vue';
 import CCatalogue from './console/CCatalogue.vue';
+import CTotpEnroll from './console/CTotpEnroll.vue';
 import CDevs from './console/CDevs.vue';
 import CJournal from './console/CJournal.vue';
 import CSettings from './console/CSettings.vue';
@@ -109,7 +114,10 @@ async function login() {
   try {
     const r = await capi.post('/login', lf.value);
     if (r.needCode) { needCode.value = true; return; }
-    consoleToken.set(r.token); dev.value = r.dev; lf.value = { email: lf.value.email, password: '', code: '' }; needCode.value = false;
+    consoleToken.set(r.token); dev.value = r.dev;
+    // pas encore enrôlé, ou connecté avec un code par défaut : on propose tout de suite le QR code
+    enrollPw.value = r.dev.totp ? lf.value.password : ''; propose.value = !r.dev.totpSetupRequired && (!r.dev.totp || r.dev.defaultCode);
+    lf.value = { email: lf.value.email, password: '', code: '' }; needCode.value = false;
     refreshBadges();
   } catch (e) { err.value = e.message; } finally { busy.value = false; }
 }
@@ -118,29 +126,28 @@ async function changePw() {
   if (pw.value.n1 !== pw.value.n2) { err.value = 'Les deux mots de passe ne correspondent pas.'; return; }
   try { await capi.post('/password', { oldPassword: pw.value.old, newPassword: pw.value.n1 }); dev.value = { ...dev.value, mustChange: false }; pw.value = { old: '', n1: '', n2: '' }; refreshBadges(); } catch (e) { err.value = e.message; }
 }
-const totp = ref(null), totpCode = ref(''), qrEl = ref(null);
-async function startTotp() {
+/** Enrôlement proposé (facultatif), mot de passe tapé à la connexion (changement d'appareil), code par défaut. */
+const propose = ref(false), enrollPw = ref(''), byCode = ref(false), defCode = ref('');
+function endEnroll() { propose.value = false; enrollPw.value = ''; byCode.value = false; defCode.value = ''; err.value = ''; }
+async function enrolled(r) {
+  if (!r.renewed) { await logout(); err.value = 'Téléphone enrôlé : reconnectez-vous avec le code de l\'application.'; return; }
+  endEnroll();
+  dev.value = { ...dev.value, totp: true, totpSetupRequired: false };
+  refreshBadges();
+}
+async function useDefault() {
   busy.value = true; err.value = '';
   try {
-    totp.value = await capi.post('/totp/setup'); await nextTick();
-    try { const QR = await import('qrcode'); await QR.toCanvas(qrEl.value, totp.value.url, { width: 200, margin: 1 }); } catch (e) { /* la clé reste affichée */ }
+    const r = await capi.post('/totp/default-code', { code: defCode.value.trim() });
+    if (!r.renewed) { await logout(); err.value = 'Session expirée : reconnectez-vous.'; return; }
+    endEnroll(); dev.value = { ...dev.value, totpSetupRequired: false }; refreshBadges();
   } catch (e) { err.value = e.message; } finally { busy.value = false; }
 }
-async function enableTotp() {
-  busy.value = true; err.value = '';
-  try {
-    const r = await capi.post('/totp/enable', { code: totpCode.value });
-    totp.value = null; totpCode.value = '';
-    if (!r.renewed) { await logout(); err.value = 'Double authentification activée : reconnectez-vous avec le code de l\'application.'; return; }
-    dev.value = { ...dev.value, totp: true, totpSetupRequired: false };
-    refreshBadges();
-  } catch (e) { err.value = e.message; } finally { busy.value = false; }
-}
-async function logout() { try { await capi.post('/logout'); } catch (e) { /* déjà expirée */ } consoleToken.set(''); dev.value = null; totp.value = null; }
+async function logout() { try { await capi.post('/logout'); } catch (e) { /* déjà expirée */ } consoleToken.set(''); dev.value = null; endEnroll(); }
 function go(k) { tab.value = k; openCode.value = ''; nonce.value++; sessionStorage.setItem('igs-console-tab', k); refreshBadges(); }
 function openPharmacy(code) { tab.value = 'pharmacies'; openCode.value = code; nonce.value++; }
 async function refreshBadges() { try { const r = await capi.get('/me'); badges.value = r.badges || {}; brand.value = r.brand || brand.value; dev.value = { ...dev.value, ...r.dev }; } catch (e) { /* expirée : gérée par onConsoleExpired */ } }
-onConsoleExpired(() => { dev.value = null; err.value = 'Session expirée (inactivité). Reconnectez-vous.'; });
+onConsoleExpired(() => { dev.value = null; endEnroll(); err.value = 'Session expirée (inactivité). Reconnectez-vous.'; });
 let timer = null;
 onMounted(async () => {
   document.title = 'Console développeurs';
@@ -157,6 +164,7 @@ onBeforeUnmount(() => clearInterval(timer));
 .cxLogin { min-height: 100vh; display: grid; place-items: center; background: var(--cx-dark); padding: 20px; }
 .cxLoginCard { width: min(380px, 100%); background: #fff; border-radius: 12px; padding: 22px; display: grid; gap: 12px; box-shadow: 0 20px 50px rgba(0,0,0,.35); }
 .cxLoginCard h1 { font-size: 19px; margin: 0; display: flex; gap: 8px; align-items: center; }
+.cxByCode { display: grid; gap: 8px; }
 .cxMuted { color: #6b7c82; font-size: 12.5px; margin: 0; }
 .cxHead { background: var(--cx-dark); color: #dfe9eb; padding: 10px 22px 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; position: sticky; top: 0; z-index: 30; }
 .cxBrand { color: #45d39b; font-weight: 800; display: flex; gap: 7px; align-items: center; width: 100%; }

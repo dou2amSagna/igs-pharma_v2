@@ -47,6 +47,9 @@ public class RefreshToken {
     private Instant revokedAt;
     private String revokedReason;
     private UUID replacedBy;
+    /** Console : session ouverte avec un code par défaut (vaut double authentification). */
+    @Column(nullable = false)
+    private boolean defaultCode;
 
     public boolean isUsable(Instant now) {
         return revokedAt == null && replacedBy == null && expiresAt.isAfter(now);

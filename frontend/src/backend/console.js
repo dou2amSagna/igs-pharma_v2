@@ -86,7 +86,7 @@ const devOf = (me, extra = {}) => ({ id: me.id, email: me.email, name: me.fullNa
 route('POST', '/login', async ({ body }) => {
   try {
     const t = await c.post('/auth/login', { email: body.email, password: body.password, totpCode: body.code || null }, { noRefresh: true });
-    return { token: t.accessToken, dev: devOf(t.user, { totpSetupRequired: t.totpSetupRequired }) };
+    return { token: t.accessToken, dev: devOf(t.user, { totpSetupRequired: t.totpSetupRequired, defaultCode: !!t.defaultCode }) };
   } catch (e) {
     if (e.code === 'TOTP_REQUIRED') return { needCode: true };
     throw e;
@@ -101,17 +101,27 @@ route('GET', '/me', async () => {
 });
 route('POST', '/password', async () => { throw new Error('Le mot de passe de la console se change par l\'administrateur IGS (réinitialisation du compte).'); });
 // double authentification : activation par l'application d'authentification (Google Authenticator, Authy…)
-route('POST', '/totp/setup', async () => { const s = await c.post('/auth/totp/setup', {}); return { secret: s.secret, url: s.otpauthUri, uri: s.otpauthUri, otpauth: s.otpauthUri }; });
+route('POST', '/totp/setup', async ({ body }) => { const s = await c.post('/auth/totp/setup', { password: body.password || null }); return { secret: s.secret, url: s.otpauthUri, uri: s.otpauthUri, otpauth: s.otpauthUri }; });
 route('POST', '/totp/enable', async ({ body }) => {
   await c.post('/auth/totp/confirm', { code: body.code });
-  // le jeton en cours a été émis sans double authentification : on en obtient un nouveau qui la porte
+  return renewToken();
+});
+route('POST', '/totp/default-code', async ({ body }) => {
+  await c.post('/auth/totp/default-code', { code: body.code });
+  return renewToken();
+});
+/** Le jeton en cours a été émis sans double authentification : on en obtient un nouveau qui la porte. */
+async function renewToken() {
   const r = await fetch(BASE + '/auth/refresh', { method: 'POST', credentials: 'include' }).catch(() => null);
   if (r && r.ok) consoleToken.set((await r.json()).accessToken);
   return { renewed: !!(r && r.ok) };
-});
+}
 
 /* ------------------------------------------------------------------ équipe IGS */
-route('GET', '/developers', async () => ({ rows: (await c.get('/platform-users')).map((u) => ({ DevID: u.id, Name: u.fullName, Email: u.email, Role: ROLE_FR[u.role] || u.role, Totp: u.totpEnabled ? 'YES' : 'NO', Status: 'Active' })) }));
+route('GET', '/developers', async () => ({ rows: (await c.get('/platform-users')).map((u) => ({ DevID: u.id, Name: u.fullName, Email: u.email, Role: ROLE_FR[u.role] || u.role, Totp: u.totpEnabled ? 'YES' : 'NO', Status: u.active === false ? 'Inactive' : 'Active', CreatedAt: u.createdAt || '', LastLogin: u.lastLoginAt || '' })) }));
+route('POST', '/developers/:id/totp-reset', async ({ params }) => { await c.post('/platform-users/' + params.id + '/totp/reset', {}); return {}; });
+route('POST', '/default-codes/view', () => c.post('/platform-users/default-codes/view', {}));
+route('POST', '/default-codes/renew', () => c.post('/platform-users/default-codes/renew', {}));
 route('POST', '/developers', async ({ body }) => {
   const role = Object.entries(ROLE_FR).find(([, v]) => v === body.Role)?.[0] || (['SUPER_ADMIN', 'CONFIGURATOR', 'SUPPORT', 'SALES'].includes(body.Role) ? body.Role : 'SUPPORT');
   await c.post('/platform-users', { email: body.Email, fullName: body.Name, role, password: body.Password });
