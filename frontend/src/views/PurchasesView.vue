@@ -214,7 +214,7 @@
     </div>
     <div class="tScroll blWrap"><div class="blGrid blHead">
       <span>Médicament</span><span :title="'Code de l\'article chez ' + supLabel">Code {{ supLabel }}</span><span class="r">Qté</span><span class="r" title="Unités gratuites">UG</span><span class="r" title="Prix cession HT">P. cession</span><span>TVA</span>
-      <span class="r" title="Prix public">P. public</span><span>Lot</span><span title="Péremption">Péremp.</span><span>Livré</span><span class="r">Total HT</span><span></span>
+      <span class="r" title="Prix public">P. public</span><span title="Ch : vendu au détail">Ch</span><span>Lot</span><span title="Péremption">Péremp.</span><span>Livré</span><span class="r">Total HT</span><span></span>
     </div>
     <template v-for="(ln, i) in form.lines" :key="i">
       <div class="blGrid" :class="{ off: ln.delivered === false }">
@@ -227,6 +227,7 @@
         <select v-model.number="ln.taxRate" title="TVA de la ligne"><option v-for="t in vatOptions(ln)" :key="t" :value="t">{{ t }} %</option></select>
         <input v-model.number="ln.salePrice" class="r" type="number" step="any" min="0" :readonly="!canPrice"
           :title="canPrice ? 'Prix public (prix de vente) : la fiche article est mise à jour à l\'entrée en stock' : 'Prix de vente de la fiche ; le changer demande le droit « Modifier les prix »'">
+        <button type="button" class="chBtn" :class="{ on: ln.ch.on }" :disabled="ln.ch.locked || !ln.productId" :title="ln.ch.locked ? 'Déjà vendu au détail (réglé sur la fiche)' : 'Vendu au détail ? Cliquez pour changer'" @click="ln.ch.on = !ln.ch.on">{{ ln.ch.on ? 'Oui' : 'Non' }}</button>
         <input v-model="ln.batchNo" type="text" maxlength="60" :placeholder="ln.lastLot ? 'dernier : ' + ln.lastLot : 'n° de lot'">
         <input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" :class="ln.delivered === false ? '' : 'exp-' + (expiryState(ln.expiryDate) || 'none')"
           :title="expiryHint(ln.expiryDate)" @input="maskExpiry(ln)">
@@ -234,6 +235,7 @@
         <span class="r tot">{{ m(lineHt(ln)) }}<small v-if="ln.delivered === false">avoir attendu</small></span>
         <button class="rowBtn del" :disabled="form.lines.length === 1" title="Retirer la ligne" @click="form.lines.splice(i, 1)"><AppIcon name="trash" :size="14" /></button>
       </div>
+      <LineRetail v-if="ln.ch.on" :ch="ln.ch" :sale="ln.salePrice" :can-price="canPrice" />
       <div v-if="ln.productId && ln.delivered !== false && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint blHint">{{ expiryHint(ln.expiryDate) }} — la ligne sera enregistrée en attente de complétion, hors stock.</div>
       <div v-if="ln.factor > 1" class="hint blHint">→ {{ fmtNum((num(ln.qty) + num(ln.freeQty)) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
       <div v-if="ln.productId && canPrice && num(ln.salePrice) > 0 && ln.catalogSale && num(ln.salePrice) !== ln.catalogSale" class="hint blHint" style="color:var(--price)">Prix public : {{ m(ln.catalogSale) }} → {{ m(ln.salePrice) }} sur la fiche à l'entrée en stock.</div>
@@ -265,7 +267,7 @@
   <!-- fiche d'un produit absent du catalogue, créée par-dessus le BL en cours de saisie -->
   <ProductModal v-if="newProd" :prefill="newProd.prefill" @close="newProd = null" @saved="productCreated" />
 
-  <AppModal v-if="editing" :title="'Modifier l\'achat ' + editing.purchase.PurchaseID" icon="edit" size="lg" @close="editing = null">
+  <AppModal v-if="editing" :title="'Modifier l\'achat ' + editing.purchase.PurchaseID" icon="edit" size="xl" @close="editing = null">
     <div class="sumChips">
       <div class="sumChip">Fournisseur<b>{{ editing.purchase.SupplierName }}</b></div><div class="sumChip">Date<b>{{ fmtDate(editing.purchase.Date) }}</b></div>
       <div class="sumChip">Total<b>{{ m(editing.purchase.Total) }}</b></div>
@@ -276,13 +278,22 @@
     </div>
     <template v-if="editing.lines.length">
       <h4 style="margin:14px 0 4px">Lignes en attente de complétion</h4>
-      <p class="fHint" style="margin:0 0 8px">Renseignez une péremption valide : la ligne est alors validée et son stock mis à jour. Une ligne laissée vide reste en attente.</p>
-      <div v-for="ln in editing.lines" :key="ln.lineId" class="fGrid" style="grid-template-columns:2.2fr .6fr .9fr 1fr;align-items:end;margin-bottom:8px">
-        <div class="field" style="margin:0"><label>Produit</label><input :value="ln.name" readonly></div>
-        <div class="field" style="margin:0"><label>Qté</label><input :value="ln.qty" readonly></div>
-        <div class="field" style="margin:0"><label>Lot</label><input v-model="ln.batchNo" type="text"></div>
-        <div class="field" style="margin:0"><label>Péremption</label><input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" :class="'exp-' + (expiryState(ln.expiryDate) || 'none')" :title="expiryHint(ln.expiryDate)"></div>
-        <div v-if="ln.expiryDate && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint" style="grid-column:1/-1;margin-top:-4px">{{ expiryHint(ln.expiryDate) }}</div>
+      <p class="fHint" style="margin:0 0 8px">Renseignez une péremption valide : la ligne est alors validée et son stock mis à jour, avec les quantités, prix et détail indiqués. Une ligne laissée vide reste en attente. Quantité, prix cession ou TVA changés : la facture non réglée suit et le titulaire est prévenu.</p>
+      <div v-for="ln in editing.lines" :key="ln.lineId" class="pend">
+        <b>{{ ln.name }}</b>
+        <div class="pendGrid">
+          <div class="field"><label>Qté</label><input v-model.number="ln.qty" type="number" min="0" step="1"></div>
+          <div class="field"><label title="Unités gratuites">UG</label><input v-model.number="ln.freeQty" type="number" min="0" step="1"></div>
+          <div class="field"><label>P. cession HT</label><input v-model.number="ln.rate" type="number" min="0" step="any"></div>
+          <div class="field"><label>TVA</label><select v-model.number="ln.taxRate"><option v-for="t in vatOptions(ln)" :key="t" :value="t">{{ t }} %</option></select></div>
+          <div class="field"><label>P. public</label><input v-model.number="ln.salePrice" type="number" min="0" step="any" :readonly="!canPrice" :title="canPrice ? 'Prix de vente : la fiche article est mise à jour' : 'Droit « Modifier les prix » nécessaire'"></div>
+          <div class="field"><label>Ch (détail)</label><button type="button" class="chBtn" :class="{ on: ln.ch.on }" :disabled="ln.ch.locked" :title="ln.ch.locked ? 'Déjà vendu au détail (réglé sur la fiche)' : 'Vendu au détail ? Cliquez pour changer'" @click="ln.ch.on = !ln.ch.on">{{ ln.ch.on ? 'Oui' : 'Non' }}</button></div>
+          <div class="field"><label>Lot</label><input v-model="ln.batchNo" type="text" maxlength="60"></div>
+          <div class="field"><label>Péremption</label><input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" :class="'exp-' + (expiryState(ln.expiryDate) || 'none')" :title="expiryHint(ln.expiryDate)" @input="maskExpiry(ln)"></div>
+          <div class="field"><label>Total HT</label><input :value="m(lineHt(ln))" readonly></div>
+        </div>
+        <LineRetail v-if="ln.ch.on" :ch="ln.ch" :sale="ln.salePrice" :can-price="canPrice" />
+        <div v-if="ln.expiryDate && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint">{{ expiryHint(ln.expiryDate) }}</div>
       </div>
     </template>
     <template #footer><button class="btn primary" @click="saveEdit"><AppIcon name="check" :size="15" />Enregistrer</button></template>
@@ -291,6 +302,8 @@
 
 <script setup>
 import StoreModeSelect from '../components/StoreModeSelect.vue';
+import LineRetail from '../components/purchasing/LineRetail.vue';
+import { chOf, chBody, chError } from '../utils/blLine.js';
 import { lastStoreMode } from '../utils/storeMode.js';
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick, toRaw } from 'vue';
 import PageHead from '../components/PageHead.vue';
@@ -410,7 +423,7 @@ function expiryHint(v) {
 const supplierOpts = computed(() => suppliers.value.filter((s) => s.Status === 'Active').map((s) => ({ label: s.SupplierName, row: s })));
 const productOpts = computed(() => pos.products.map((p) => ({ label: p.ProductName, row: p })));
 // Ligne du BL saisi à la main, terminologie d'IGS en ligne : prix cession (achat HT), gratuites (UG), TVA, prix public (vente)
-const blankLine = () => ({ productId: '', name: '', supplierCode: '', qty: '', freeQty: '', rate: '', taxRate: 0, salePrice: '', catalogSale: 0, factor: 1, batchNo: '', lastLot: '', expiryDate: '', delivered: true });
+const blankLine = () => ({ productId: '', name: '', supplierCode: '', qty: '', freeQty: '', rate: '', taxRate: 0, salePrice: '', catalogSale: 0, factor: 1, batchNo: '', lastLot: '', expiryDate: '', delivered: true, ch: chOf(null) });
 /** Total HT d'une ligne : quantité facturée × prix cession (les gratuites ne sont pas facturées). */
 const lineHt = (ln) => r2(num(ln.qty) * num(ln.rate));
 const totals = computed(() => {
@@ -584,7 +597,7 @@ async function resumeDraft(d) {
     return x;
   });
   if (!r) return;
-  const f = { ...r.form, lines: (r.form.lines || []).map((l) => ({ ...blankLine(), ...l })) };
+  const f = { ...r.form, lines: (r.form.lines || []).map((l) => ({ ...blankLine(), ...l, ch: l.ch || chOf(pos.product(l.productId)) })) };
   if (!f.lines.length) f.lines.push(blankLine());
   f.draftId = r.draft.id; f.draftVersion = r.draft.version; f.draftSavedAt = '';
   lastSaved = JSON.stringify(draftPayload(f));
@@ -750,6 +763,7 @@ function pickProduct(ln, p) {
   ln.taxRate = num(p.TaxRate);
   ln.catalogSale = num(p.SellingPrice);
   ln.salePrice = ln.catalogSale || '';
+  ln.ch = chOf(p);
   prefill(ln, p.ProductID);
 }
 /** Dernières valeurs de la fiche : prix public, TVA, dernière péremption, dernier lot, code chez ce fournisseur. */
@@ -785,8 +799,10 @@ async function save() {
   const items = kept.map((l) => ({
     productId: l.productId, productName: l.name, supplierCode: (l.supplierCode || '').trim(), qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate),
     salePrice: canPrice.value ? num(l.salePrice) : 0, delivered: l.delivered !== false, conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(),
-    expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null
+    expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null, ...chBody(l.ch, canPrice.value)
   }));
+  const badCh = kept.find((l) => chError(l.ch));
+  if (badCh) { ui.toast(badCh.name + ' : ' + chError(badCh.ch) + '.', true); return; }
   const waiting = kept.filter((l) => l.delivered !== false && expiryState(l.expiryDate) !== 'ok');
   if (waiting.length) {
     const go = await ui.confirm('Lignes sans péremption valide', waiting.length + ' ligne(s) sans date de péremption valide (' + waiting.map((l) => l.name).join(', ') + ') : elles seront enregistrées en attente de complétion et n\'entreront en stock qu\'une fois complétées (bouton Modifier du tableau). Les autres lignes entrent en stock tout de suite.', 'Enregistrer quand même');
@@ -806,17 +822,35 @@ async function save() {
 async function edit(row) {
   const r = await ui.run('Chargement...', () => api.get('/purchases/' + encodeURIComponent(row.PurchaseID)));
   if (!r) return;
+  const pending = r.items.filter((it) => it.Pending);
+  // valeurs de la fiche pour ce que la ligne ne donne pas (prix public, détail)
+  const cards = await Promise.all(pending.map((it) => api.get('/purchases/last-entry/' + encodeURIComponent(it.ProductID)).catch(() => null)));
   editing.value = {
     id: row.PurchaseID, purchase: r.purchase, invoiceNo: r.purchase.InvoiceNo || '', notes: r.purchase.Notes || '',
-    lines: r.items.filter((it) => it.Pending).map((it) => ({ lineId: it.PurchaseItemID, name: it.ProductName, qty: it.Qty, batchNo: it.BatchNo || '', expiryDate: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '', orig: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '' }))
+    lines: pending.map((it, i) => withOrig({ lineId: it.PurchaseItemID, name: it.ProductName, qty: it.Qty, freeQty: it.FreeQty || 0, rate: num(it.Rate), taxRate: num(it.TaxRate),
+      salePrice: it.SalePrice || (cards[i] && cards[i].salePrice) || '', ch: pendingCh(it, cards[i]), batchNo: it.BatchNo || '', expiryDate: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '', orig: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '' }))
   };
 }
+/** Détail d'une ligne en attente : celui de la fiche, sinon celui saisi sur le BL. */
+function pendingCh(it, card) {
+  const ch = chOf(card);
+  if (!ch.locked && it.ForRetail) Object.assign(ch, { on: true, per: it.UnitsPerBox || ch.per, label: it.RetailUnitLabel || ch.label, price: it.RetailPrice || '' });
+  else if (ch.locked && it.RetailPrice) ch.price = it.RetailPrice;
+  return ch;
+}
+const lineState = (l) => JSON.stringify([num(l.qty), num(l.freeQty), num(l.rate), num(l.taxRate), num(l.salePrice), l.ch]);
+const withOrig = (l) => ({ ...l, state: lineState(l) });
 async function saveEdit() {
   const e = editing.value;
+  const touched = e.lines.find((l) => lineState(l) !== l.state && expiryState(l.expiryDate) !== 'ok');
+  if (touched) { ui.toast(touched.name + ' : renseignez aussi une péremption valide, la ligne n\'est enregistrée qu\'à son entrée en stock.', true); return; }
+  const wrong = e.lines.find((l) => expiryState(l.expiryDate) === 'ok' && (chError(l.ch) || num(l.qty) + num(l.freeQty) <= 0));
+  if (wrong) { ui.toast(wrong.name + ' : ' + (chError(wrong.ch) || 'quantité à renseigner') + '.', true); return; }
   // une ligne dont la péremption n'a pas été retouchée reste simplement en attente
   const bad = e.lines.filter((l) => String(l.expiryDate || '').trim() && l.expiryDate !== l.orig && expiryState(l.expiryDate) !== 'ok');
   if (bad.length) { ui.toast(bad[0].name + ' : ' + expiryHint(bad[0].expiryDate) + '. Corrigez-la ou videz le champ pour laisser la ligne en attente.', true); return; }
-  const lines = e.lines.filter((l) => expiryState(l.expiryDate) === 'ok').map((l) => ({ lineId: l.lineId, batchNo: (l.batchNo || '').trim(), expiryDate: parseExpiry(l.expiryDate) }));
+  const lines = e.lines.filter((l) => expiryState(l.expiryDate) === 'ok').map((l) => ({ lineId: l.lineId, batchNo: (l.batchNo || '').trim(), expiryDate: parseExpiry(l.expiryDate),
+    qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate), salePrice: canPrice.value ? num(l.salePrice) : 0, ...chBody(l.ch, canPrice.value) }));
   const r = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(e.id) + '/update', { invoiceNo: (e.invoiceNo || '').trim(), notes: e.notes, lines }));
   if (!r) return;
   ui.toast(r.completed ? r.completed + ' ligne(s) validée(s), stock mis à jour.' + (r.pendingLines ? ' ' + r.pendingLines + ' ligne(s) encore en attente.' : '') : 'Achat modifié.');
@@ -954,7 +988,7 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .ordHint.ok { color: #136c35; }
 .scanBar input { flex: 1; border: 0; background: transparent; outline: none; min-width: 0; padding: 4px 0; }
 .blWrap { padding-bottom: 4px; }
-.blGrid { display: grid; grid-template-columns: minmax(170px, 2.4fr) minmax(64px, .8fr) 54px 48px minmax(70px, .9fr) 62px minmax(70px, .9fr) minmax(70px, .9fr) 84px 42px minmax(78px, .9fr) 28px; gap: 4px; align-items: center; min-width: 880px; margin-bottom: 5px; font-size: 13px; }
+.blGrid { display: grid; grid-template-columns: minmax(150px, 2.4fr) minmax(62px, .8fr) 54px 46px minmax(68px, .9fr) 62px minmax(68px, .9fr) 44px minmax(70px, .9fr) 84px 42px minmax(78px, .9fr) 28px; gap: 4px; align-items: center; min-width: 880px; margin-bottom: 5px; font-size: 13px; }
 .blHead > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .blGrid > input, .blGrid > select { width: 100%; min-width: 0; padding: 6px 6px; font-size: 13px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); color: var(--ink); font: inherit; }
 .blGrid > input.r, .blGrid .r { text-align: right; }
@@ -963,6 +997,13 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .blGrid.off > *:not(.livre):not(.del) { opacity: .55; }
 .blGrid .tot { font-weight: 800; display: flex; flex-direction: column; line-height: 1.15; }
 .blGrid .tot small { font-weight: 600; font-size: 10.5px; color: var(--warn-ink, #b26a00); }
+.chBtn { border: 1px solid var(--line2); border-radius: 8px; padding: 6px 0; font-weight: 800; cursor: pointer; background: var(--card); color: var(--muted); }
+.chBtn.on { background: var(--ok-bg, #e8f5e9); color: var(--ok-ink, #1a7f37); border-color: currentColor; }
+.chBtn:disabled { cursor: default; opacity: .8; }
+.pend { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.pendGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; margin: 8px 0; align-items: end; }
+.pendGrid .field { margin: 0; }
+.pendGrid .chBtn { width: 100%; padding: 9px 0; }
 .livre { border: 1px solid; border-radius: 8px; padding: 6px 0; font-weight: 800; cursor: pointer; }
 .livre.yes { background: var(--ok-bg, #e8f5e9); color: var(--ok-ink, #1a7f37); }
 .livre.no { background: var(--bad-bg, #fdecea); color: var(--bad-ink, #c62828); }

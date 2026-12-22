@@ -398,14 +398,31 @@ public class DeliveryService {
     /** Entrée en stock d'une ligne : détail CH, prix d'achat de l'article, lot. */
     private void receive(Delivery d, Supplier s, DeliveryLine l, Product p, List<Map<String, Object>> priceChanges) {
         boolean productChanged = false;
+        boolean retailJustEnabled = false;
         if (l.isForRetail() && !p.isRetailEnabled()) {
+            if (l.getUnitsPerBox() != null) {
+                p.setUnitsPerBox(l.getUnitsPerBox());
+            }
+            if (l.getRetailUnitLabel() != null) {
+                p.setRetailUnitLabel(l.getRetailUnitLabel());
+            }
             if (p.getUnitsPerBox() <= 1) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "Vente au détail impossible pour " + p.getName()
                         + " : nombre d'unités par boîte non renseigné");
             }
             p.setRetailEnabled(true);
-            p.setRetailPrice(l.getRetailPrice() != null ? l.getRetailPrice() : suggestedRetail(p));
+            retailJustEnabled = true;
             productChanged = true;
+        } else if (l.isForRetail() && l.getRetailPrice() != null && l.getRetailPrice() > 0
+                && !l.getRetailPrice().equals(p.getRetailPrice())) {
+            // déjà vendu au détail : seul le prix du détail change, avec le droit « Modifier les prix »
+            boolean allowed = mayChangeSalePrice();
+            priceChanges.add(Map.of("product", p.getName(), "field", allowed ? "retailPrice" : "retailPriceRefused",
+                    "before", p.getRetailPrice() == null ? 0 : p.getRetailPrice(), "after", l.getRetailPrice()));
+            if (allowed) {
+                p.setRetailPrice(l.getRetailPrice());
+                productChanged = true;
+            }
         }
         if (l.getUnitPrice() > 0 && l.getUnitPrice() != p.getPurchasePriceBox()) {
             priceChanges.add(Map.of("product", p.getName(), "before", p.getPurchasePriceBox(), "after", l.getUnitPrice()));
@@ -421,6 +438,10 @@ public class DeliveryService {
                 p.setSalePriceBox(l.getSalePrice());
                 productChanged = true;
             }
+        }
+        if (retailJustEnabled) {
+            // après le prix public de la ligne : le prix de détail proposé en découle
+            p.setRetailPrice(l.getRetailPrice() != null && l.getRetailPrice() > 0 ? l.getRetailPrice() : suggestedRetail(p));
         }
         if (productChanged) {
             products.save(p);
@@ -465,6 +486,15 @@ public class DeliveryService {
                 l.setLotNumber(r.lotNumber().isBlank() ? null : r.lotNumber().trim());
             }
             l.setExpiryDate(r.expiryDate());
+            if (r.salePrice() != null) {
+                l.setSalePrice(r.salePrice() <= 0 ? null : r.salePrice());
+            }
+            if (r.forRetail() != null) {
+                l.setForRetail(r.forRetail());
+                l.setRetailPrice(r.retailPrice());
+                l.setUnitsPerBox(r.unitsPerBox());
+                l.setRetailUnitLabel(unitLabel(r.retailUnitLabel()));
+            }
             Product p = products.findById(l.getProductId()).orElseThrow(() -> ApiException.notFound("Article"));
             String problem = expiryProblem(l, p, today);
             if (problem != null) {
@@ -939,7 +969,12 @@ public class DeliveryService {
         return new PurchasingDtos.LastEntry(p.getId(), p.getPurchasePriceBox(), p.getSalePriceBox(),
                 p.getVatRate() == null ? BigDecimal.ZERO : p.getVatRate(), expiry, lot, code,
                 last == null ? null : ((Number) last[0]).longValue(),
-                last == null || last[3] == null ? null : ((java.sql.Date) last[3]).toLocalDate());
+                last == null || last[3] == null ? null : ((java.sql.Date) last[3]).toLocalDate(),
+                p.isRetailEnabled(), p.getUnitsPerBox(), p.getRetailUnitLabel(), p.getRetailPrice());
+    }
+
+    private static String unitLabel(String v) {
+        return v == null || v.isBlank() ? null : v.trim();
     }
 
     @Transactional(readOnly = true)
@@ -1076,6 +1111,8 @@ public class DeliveryService {
         l.setVatRate(r.vatRate() != null ? r.vatRate() : p != null && p.getVatRate() != null ? p.getVatRate() : BigDecimal.ZERO);
         l.setForRetail(Boolean.TRUE.equals(r.forRetail()));
         l.setRetailPrice(r.retailPrice());
+        l.setUnitsPerBox(r.unitsPerBox());
+        l.setRetailUnitLabel(unitLabel(r.retailUnitLabel()));
         l.setSalePrice(r.salePrice() == null || r.salePrice() <= 0 ? null : r.salePrice());
         l.setNotDelivered(Boolean.TRUE.equals(r.notDelivered()));
         l.setIgnored(Boolean.TRUE.equals(r.ignored()));
@@ -1148,7 +1185,7 @@ public class DeliveryService {
                 l.getLotNumber(), l.getExpiryDate(), l.getUnitPrice(), l.getVatRate(), l.getOrderedQty(), l.isForRetail(),
                 l.getRetailPrice(), p == null ? null : suggestedRetail(p), p == null ? null : p.getPurchasePriceBox(),
                 p != null && l.getUnitPrice() != p.getPurchasePriceBox(), l.isIgnored(), l.getBatchId(),
-                l.isAwaitingCompletion(), warnings, l.getSalePrice(), l.isNotDelivered());
+                l.isAwaitingCompletion(), warnings, l.getSalePrice(), l.isNotDelivered(), l.getUnitsPerBox(), l.getRetailUnitLabel());
     }
 
     /** Prix du détail proposé : prix de la boîte divisé par le nombre d'unités, arrondi aux 5 F supérieurs. */

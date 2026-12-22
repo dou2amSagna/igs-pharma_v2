@@ -118,7 +118,18 @@ public final class PurchasingDtos {
                                       @Schema(description = "Prix public : prix de vente de la fiche, mis à jour à l'entrée en stock")
                                       @Min(0) Long salePrice,
                                       @Schema(description = "Ligne facturée mais non livrée : hors stock, avoir à réclamer")
-                                      Boolean notDelivered) {
+                                      Boolean notDelivered,
+                                      @Schema(description = "Détail (CH) : unités dans la boîte, pour une fiche pas encore vendue au détail")
+                                      @Min(2) Integer unitsPerBox,
+                                      @Schema(description = "Détail (CH) : nom de l'unité vendue (plaquette, sachet…)")
+                                      @Size(max = 40) String retailUnitLabel) {
+        public DeliveryLineRequest(UUID productId, String rawCode, String rawLabel, int quantity, Integer freeQuantity,
+                                   String lotNumber, LocalDate expiryDate, Long unitPrice, BigDecimal vatRate, Boolean forRetail,
+                                   Long retailPrice, Boolean ignored, Long salePrice, Boolean notDelivered) {
+            this(productId, rawCode, rawLabel, quantity, freeQuantity, lotNumber, expiryDate, unitPrice, vatRate, forRetail,
+                    retailPrice, ignored, salePrice, notDelivered, null, null);
+        }
+
         public DeliveryLineRequest(UUID productId, String rawCode, String rawLabel, int quantity, Integer freeQuantity,
                                    String lotNumber, LocalDate expiryDate, Long unitPrice, BigDecimal vatRate, Boolean forRetail,
                                    Long retailPrice, Boolean ignored) {
@@ -129,7 +140,8 @@ public final class PurchasingDtos {
 
     /** Dernières valeurs d'un article pour préremplir une ligne de BL (saisie manuelle). */
     public record LastEntry(UUID productId, long purchasePrice, long salePrice, BigDecimal vatRate, LocalDate lastExpiry,
-                            String lastLot, String supplierCode, Long lastUnitPrice, LocalDate lastDeliveredOn) {
+                            String lastLot, String supplierCode, Long lastUnitPrice, LocalDate lastDeliveredOn,
+                            boolean retailEnabled, int unitsPerBox, String retailUnitLabel, Long retailPrice) {
     }
 
     public record DeliveryRequest(@NotNull UUID supplierId, UUID orderId, @Size(max = 60) String supplierReference,
@@ -193,8 +205,19 @@ public final class PurchasingDtos {
         }
     }
 
-    @Schema(description = "Complétion d'une ligne en attente : lot et péremption ; la ligne entre alors en stock")
-    public record CompleteLineRequest(@NotNull UUID lineId, @Size(max = 60) String lotNumber, LocalDate expiryDate) {
+    @Schema(description = "Complétion d'une ligne en attente : lot, péremption et, au besoin, quantités, prix, TVA et détail "
+            + "(champ absent : inchangé) ; la ligne entre alors en stock")
+    public record CompleteLineRequest(@NotNull UUID lineId, @Size(max = 60) String lotNumber, LocalDate expiryDate,
+                                      @Min(0) Integer quantity, @Min(0) Integer freeQuantity,
+                                      @Schema(description = "Prix cession HT d'une boîte") @Min(0) Long unitPrice,
+                                      @DecimalMin("0") @DecimalMax("100") BigDecimal vatRate,
+                                      @Schema(description = "Prix public (droit « Modifier les prix »)") @Min(0) Long salePrice,
+                                      @Schema(description = "Vendu au détail (CH)") Boolean forRetail,
+                                      @Min(0) Long retailPrice, @Min(2) Integer unitsPerBox,
+                                      @Size(max = 40) String retailUnitLabel) {
+        public CompleteLineRequest(UUID lineId, String lotNumber, LocalDate expiryDate) {
+            this(lineId, lotNumber, expiryDate, null, null, null, null, null, null, null, null, null);
+        }
     }
 
     public record CompleteRequest(@NotEmpty List<@Valid CompleteLineRequest> lines) {
@@ -250,7 +273,8 @@ public final class PurchasingDtos {
                                        Integer orderedQty, boolean forRetail, Long retailPrice,
                                        Long suggestedRetailPrice, Long currentPurchasePrice, boolean priceChanged,
                                        boolean ignored, UUID batchId, boolean awaitingCompletion,
-                                       List<String> warnings, Long salePrice, boolean notDelivered) {
+                                       List<String> warnings, Long salePrice, boolean notDelivered,
+                                       Integer unitsPerBox, String retailUnitLabel) {
     }
 
     public record DeliveryResponse(UUID id, String number, UUID supplierId, String supplierName, UUID orderId,

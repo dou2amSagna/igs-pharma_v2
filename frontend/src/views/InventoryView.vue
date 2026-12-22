@@ -119,6 +119,10 @@
   <!-- Mouvement : entrée, sortie, casse, péremption, correction, avec un motif -->
   <AppModal v-if="adj" title="Mouvement de stock" icon="updown" @close="adj = null">
     <div class="field"><label>Produit *</label><ComboBox v-model="adj.label" :options="tracked" :free="false" placeholder="Rechercher un produit..." @pick="pickAdj" /></div>
+    <div v-if="adj.product" class="sumChips" style="margin-bottom:10px">
+      <div class="sumChip">Stock actuel<b>{{ qtyTxt(adj.product, adj.product.CurrentStock) }}</b></div>
+      <div class="sumChip">Vendu au détail (ch)<b :style="{ color: retailTxt(adj.product) ? 'var(--ok-ink)' : '' }">{{ retailTxt(adj.product) ? 'Oui' : 'Non, boîte entière' }}</b><small v-if="retailTxt(adj.product)">{{ retailTxt(adj.product) }}</small></div>
+    </div>
     <div class="fGrid">
       <div class="field"><label>Type *</label><select v-model="adj.type" @change="typeChanged"><option v-for="(l, k) in TYPES" :key="k" :value="k">{{ l }}</option></select></div>
       <div class="field"><label>Quantité *</label><input v-model.number="adj.qty" type="number" step="any" :placeholder="adj.type === 'Adjustment' ? '+ ajouter / - retirer' : 'quantité'"></div>
@@ -130,7 +134,6 @@
       <div class="field"><label>Motif *</label><ComboBox v-model="adj.reason" :options="reasonsFor(adj.type)" placeholder="Choisir un motif ou le saisir..." /></div>
     </div>
     <div class="field"><label>Notes</label><input v-model="adj.notes" type="text"></div>
-    <p v-if="adj.product" class="fHint">Stock actuel : <b>{{ qtyTxt(adj.product, adj.product.CurrentStock) }}</b></p>
     <template #footer><button class="btn primary" @click="saveAdjust"><AppIcon name="check" :size="15" />Appliquer</button></template>
   </AppModal>
 
@@ -140,7 +143,7 @@
       <div class="sumChip">Stock<b>{{ qtyTxt(lots.product, lots.product.CurrentStock) }}</b></div>
       <div class="sumChip">Rayon<b>{{ lots.product.RackLocation || '-' }}</b></div>
       <div class="sumChip">Seuils<b>{{ fmtNum(lots.product.ReorderLevel) }} / {{ lots.product.MaxStock ? fmtNum(lots.product.MaxStock) : '-' }}</b></div>
-      <div v-if="packLevels(lots.product).length" class="sumChip">Conditionnement<b>boîte de {{ packLevels(lots.product).map((l) => l.per + ' ' + plural(l.name, l.per)).join(' de ') }}</b></div>
+      <div class="sumChip">Vendu au détail (ch)<b>{{ retailTxt(lots.product) ? 'Oui' : 'Non, boîte entière' }}</b><small v-if="retailTxt(lots.product)">{{ retailTxt(lots.product) }}</small></div>
     </div>
     <div class="tScroll"><table class="dt">
       <thead><tr><th>Lot</th><th>Péremption</th><th class="num">Quantité</th><th class="num">Coût</th><th>Reçu</th><th>État</th><th></th></tr></thead>
@@ -193,6 +196,12 @@ import { STOCK_EXPORT_COLUMNS } from '../utils/productExport.js';
 /** Quantité en boîtes, ou « 5 boîtes + 2 plaquettes » pour un produit vendu au détail. */
 // stock sans virgule : boîtes entières + boîte entamée (déconditionnée pour le détail)
 const qtyTxt = (p, v) => stockLabel(p, v);
+/** Vente au détail (ch) : « boîte de 3 plaquettes · 450 F la plaquette » ; '' si le produit se vend à la boîte entière. */
+function retailTxt(p) {
+  const lv = packLevels(p);
+  if (!lv.length) return '';
+  return 'boîte de ' + lv.map((l) => l.per + ' ' + plural(l.name, l.per)).join(' de ') + lv.filter((l) => l.price > 0).map((l) => ' · ' + m(l.price) + ' / ' + l.name).join('');
+}
 
 const session = useSession();
 const pos = usePos();

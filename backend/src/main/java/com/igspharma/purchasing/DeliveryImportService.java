@@ -83,7 +83,8 @@ public class DeliveryImportService {
                        UUID refId, String refName, long refPrice,
                        @Schema(description = "Code-barres lu dans une colonne à part (EAN, GTIN, gencod)") String barcode,
                        @Schema(description = "Unités gratuites (UG) lues dans le fichier du fournisseur") double free,
-                       @Schema(description = "Taux de TVA lu dans le fichier du fournisseur (absent : null)") Double vat) {
+                       @Schema(description = "Taux de TVA lu dans le fichier du fournisseur (absent : null)") Double vat,
+                       @Schema(description = "Prix public lu dans le fichier (0 : absent)") double publicPrice) {
     }
 
     /** Produit du BL absent du catalogue : désignation (du BL ou du référentiel), code lu, prix d'achat et de vente. */
@@ -114,9 +115,9 @@ public class DeliveryImportService {
 
     /** Ligne lue ; alt : autres codes du produit donnés par le fichier du fournisseur (ancien CIP, EAN, CIP 7 / 13). */
     record Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw, String barcode,
-                  List<String> alt, double free, Double vat) {
+                  List<String> alt, double free, Double vat, double publicPrice) {
         Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw, String barcode) {
-            this(code, name, qty, price, lot, expiry, raw, barcode, List.of(), 0, null);
+            this(code, name, qty, price, lot, expiry, raw, barcode, List.of(), 0, null, 0);
         }
 
         Parsed(String code, String name, double qty, double price, String lot, LocalDate expiry, String raw) {
@@ -124,7 +125,7 @@ public class DeliveryImportService {
         }
 
         Parsed withRaw(String r) {
-            return new Parsed(code, name, qty, price, lot, expiry, r, barcode, alt, free, vat);
+            return new Parsed(code, name, qty, price, lot, expiry, r, barcode, alt, free, vat, publicPrice);
         }
     }
 
@@ -140,10 +141,13 @@ public class DeliveryImportService {
         HEADERS.put("name", Pattern.compile("(designation|libelle|produit|article|description|nom|denomination|product)"));
         HEADERS.put("lot", Pattern.compile("^(lot|n ?lot|numero de lot|batch)"));
         HEADERS.put("expiry", Pattern.compile("(per|peremption|exp|expiration|dluo|ddp|date limite)"));
+        // gratuites avant la quantité (« Unités gratuites »), prix public avant le prix de cession (« Prix public », « Prix de vente »)
+        HEADERS.put("free", Pattern.compile("^(ug|gratuit\\w*|(qte|unites?|quantite) (ug|gratuit\\w*)|bonus)\\b"));
+        HEADERS.put("sale", Pattern.compile("^((prix|p|px|pu) ?(de )?(public|vente)|ppub|ppv|ppc|pv|public)\\b"));
         HEADERS.put("qty", Pattern.compile("^(qte|qt|quantite|qty|quantity|nb|nombre|colis|unites?|livre|stock)"));
         HEADERS.put("price", Pattern.compile("(p ?u|prix|pu ht|prix unitaire|unit|tarif|pght|cession|cost|cout)"));
         HEADERS.put("amount", Pattern.compile("(montant|total|valeur|amount)"));
-        HEADERS.put("vat", Pattern.compile("^(tva|vat|taxe)"));
+        HEADERS.put("vat", Pattern.compile("^(taux )?(de )?(tva|vat|taxe)"));
     }
 
     private static final Map<String, String> SYN = Map.ofEntries(Map.entry("cpr", "cp"), Map.entry("cps", "cp"),
@@ -201,7 +205,8 @@ public class DeliveryImportService {
                             l.unitPrice() == null ? 0 : l.unitPrice(), nz(l.lot()), l.expiry(), d.format(),
                             nz(l.barcode()), l.codes().stream().filter(c -> !c.equals(l.code()) && !c.equals(l.barcode()))
                             .toList(), l.freeQuantity(),
-                            l.vatRate() == null ? null : l.vatRate().doubleValue())).toList();
+                            l.vatRate() == null ? null : l.vatRate().doubleValue(),
+                            l.publicPrice() == null ? 0 : l.publicPrice())).toList();
             if (parsed.isEmpty()) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, d.lines().stream().anyMatch(l -> l.quantity() < 0)
                         ? "Document d'avoir (quantités négatives) : il se saisit en retour fournisseur, pas en réception"
@@ -621,7 +626,17 @@ public class DeliveryImportService {
         }
         name = name.replaceAll("\\s+", " ");
         return new Parsed(code, name.length() > 160 ? name.substring(0, 160) : name, qty, Double.isNaN(price) ? 0 : price,
-                lot.length() > 40 ? lot.substring(0, 40) : lot, expiry, "", barcode.matches("\\d{8,14}") ? barcode : "");
+                lot.length() > 40 ? lot.substring(0, 40) : lot, expiry, "", barcode.matches("\\d{8,14}") ? barcode : "", List.of(),
+                positive(parseNum(get.apply("free"))), rate(parseNum(get.apply("vat"))), positive(parseNum(get.apply("sale"))));
+    }
+
+    private static double positive(double v) {
+        return v > 0 ? v : 0;
+    }
+
+    /** Taux de TVA en % (« 18 », « 18 % », « 0,18 ») ; un montant de TVA dans la colonne n'est pas un taux. */
+    private static Double rate(double v) {
+        return Double.isNaN(v) || v < 0 || v > 30 ? null : v > 0 && v < 1 ? (Double) (Math.round(v * 10000) / 100.0) : (Double) v;
     }
 
     /** « 1 450 », « 1.450,50 », « 1450.5 », « 12 600 F » → nombre */
@@ -722,7 +737,7 @@ public class DeliveryImportService {
         return new Line(l.code(), l.name(), l.qty(), l.price(), l.lot(), l.expiry(), l.raw(), best == null ? null : best.getId(),
                 best == null ? "" : best.getName(), score, best == null ? 0 : best.getPurchasePriceBox(), sugg,
                 ref == null ? null : ref.getId(), ref == null ? "" : refName(ref),
-                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox(), l.barcode(), l.free(), l.vat());
+                ref == null || ref.getPublicPriceBox() == null ? 0 : ref.getPublicPriceBox(), l.barcode(), l.free(), l.vat(), l.publicPrice());
     }
 
     private static List<String> concat(List<String> a, List<String> b) {
