@@ -96,7 +96,9 @@ route('POST', '/purchases', async ({ body }) => {
       quantity: Math.round(Number(it.qty) * f), freeQuantity: Math.max(0, Math.round((Number(it.freeQty) || 0) * f)),
       lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0,
       // prix public : nouveau prix de vente de la fiche (droit « Modifier les prix ») ; ligne non livrée : hors stock, avoir à réclamer
-      salePrice: Number(it.salePrice) > 0 ? Math.round(Number(it.salePrice)) : null, notDelivered: it.delivered === false
+      salePrice: Number(it.salePrice) > 0 ? Math.round(Number(it.salePrice)) : null, notDelivered: it.delivered === false,
+      // détail (CH) : reporté sur la fiche à l'entrée en stock
+      forRetail: it.forRetail || false, retailPrice: it.retailPrice || null, unitsPerBox: it.unitsPerBox || null, retailUnitLabel: it.retailUnitLabel || null
     };
   });
   const paid = Math.round(Number(body.paidAmount) || 0);
@@ -123,7 +125,8 @@ route('GET', '/purchases/:id', async ({ params }) => {
     items: (d.lines || []).filter((l) => !l.ignored).map((l) => ({
       PurchaseItemID: l.id, ProductID: l.productId, ProductName: l.productName || l.rawLabel, Qty: l.quantity, PurchaseUnit: '', ConversionFactor: 1,
       StockQty: l.quantity + (l.freeQuantity || 0), Rate: l.unitPrice, TaxRate: Number(l.vatRate) || 0, LineTotal: l.quantity * l.unitPrice, BatchNo: l.lotNumber || '', ExpiryDate: day(l.expiryDate),
-      Pending: !!l.awaitingCompletion, FreeQty: l.freeQuantity || 0, RawCode: l.rawCode || '', SalePrice: l.salePrice || null, NotDelivered: !!l.notDelivered
+      Pending: !!l.awaitingCompletion, FreeQty: l.freeQuantity || 0, RawCode: l.rawCode || '', SalePrice: l.salePrice || null, NotDelivered: !!l.notDelivered,
+      ForRetail: !!l.forRetail, RetailPrice: l.retailPrice || null, UnitsPerBox: l.unitsPerBox || null, RetailUnitLabel: l.retailUnitLabel || ''
     }))
   };
 });
@@ -173,7 +176,9 @@ route('DELETE', '/purchase-drafts/:id', async ({ params }) => { await java.del('
 /** Modifier un achat enregistré : n° de facture, notes, et complétion des lignes en attente (elles entrent alors en stock). */
 route('POST', '/purchases/:id/update', async ({ params, body }) => {
   await java.put('/purchasing/purchases/' + params.id, { invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null });
-  const lines = (body.lines || []).filter((l) => l.lineId && l.expiryDate).map((l) => ({ lineId: l.lineId, lotNumber: l.batchNo || null, expiryDate: l.expiryDate }));
+  const lines = (body.lines || []).filter((l) => l.lineId && l.expiryDate).map((l) => ({ lineId: l.lineId, lotNumber: l.batchNo || null, expiryDate: l.expiryDate,
+    quantity: Math.round(Number(l.qty)), freeQuantity: Math.max(0, Math.round(Number(l.freeQty) || 0)), unitPrice: Math.round(Number(l.rate) || 0), vatRate: Number(l.taxRate) || 0,
+    salePrice: Number(l.salePrice) > 0 ? Math.round(Number(l.salePrice)) : null, forRetail: l.forRetail || false, retailPrice: l.retailPrice || null, unitsPerBox: l.unitsPerBox || null, retailUnitLabel: l.retailUnitLabel || null }));
   let d = null;
   if (lines.length) d = await java.post('/purchasing/deliveries/' + params.id + '/complete', { lines });
   else d = await java.get('/purchasing/deliveries/' + params.id);
@@ -286,7 +291,7 @@ const importLine = (l) => ({ code: l.code || '', barcode: l.barcode || '', name:
   suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })),
   refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0,
   // unités gratuites et TVA lues dans le fichier du grossiste
-  free: l.free || 0, vat: l.vat === null || l.vat === undefined ? null : l.vat });
+  free: l.free || 0, vat: l.vat === null || l.vat === undefined ? null : l.vat, filePublic: l.publicPrice || 0 });
 route('POST', '/supply/import/preview', async ({ body }) => {
   // fournisseur déjà choisi : ses codes article reconnaissent les lignes
   const r = await java.post('/purchasing/deliveries/import/preview', body.kind === 'pdf'
@@ -334,7 +339,9 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
     notes: ('Import ' + (body.fileName || '')).trim(),
     lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: Math.max(0, Math.round(Number(l.free) || 0)),
       lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0),
-      vatRate: l.vat !== null && l.vat !== undefined && l.vat !== '' ? Number(l.vat) : Number(l.taxRate) || 0 }))
+      vatRate: l.vat !== null && l.vat !== undefined && l.vat !== '' ? Number(l.vat) : Number(l.taxRate) || 0,
+      salePrice: Number(l.salePrice) > 0 ? Math.round(Number(l.salePrice)) : null, notDelivered: l.delivered === false,
+      forRetail: l.forRetail || false, retailPrice: l.retailPrice || null, unitsPerBox: l.unitsPerBox || null, retailUnitLabel: l.retailUnitLabel || null }))
   });
   d = await validateOrDiscard(d, { allowMissingExpiry: true, storeMode: body.storeMode || null });
   return { mode: 'reception', purchaseId: d.number, created: 0 };

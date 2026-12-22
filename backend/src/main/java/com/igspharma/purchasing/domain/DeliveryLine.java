@@ -47,6 +47,9 @@ public class DeliveryLine extends TenantScoped {
     @Column(nullable = false)
     private boolean forRetail;
     private Long retailPrice;
+    /** Détail (CH) réglé depuis la ligne : unités dans la boîte et nom de l'unité, reportés sur une fiche sans détail. */
+    private Integer unitsPerBox;
+    private String retailUnitLabel;
     /** Prix public saisi sur la ligne : prix de vente de la fiche, mis à jour à l'entrée en stock. */
     private Long salePrice;
     /** Ligne facturée mais non livrée : hors stock, comptée dans la facture (avoir à réclamer). */

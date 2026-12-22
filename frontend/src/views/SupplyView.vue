@@ -76,7 +76,7 @@
       <div class="drop" :class="{ over: dragOver }" @click="fileEl.click()" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
         <AppIcon name="upload" :size="28" />
         <b>Déposez une facture, un bon de livraison ou un état de stock</b>
-        <small>PDF du fournisseur, CSV, texte ou Excel. Les fichiers des grossistes (BL, factures, BL valorisés) sont reconnus d'office ; sinon les colonnes sont reconnues par leur nom : code / CIP, désignation, quantité, prix, lot, péremption.</small>
+        <small>PDF du fournisseur, CSV, texte ou Excel. Les fichiers des grossistes (BL, factures, BL valorisés) sont reconnus d'office ; sinon les colonnes sont reconnues par leur nom : code / CIP, désignation, quantité, gratuites (UG), prix de cession, TVA, prix public, lot, péremption.</small>
       </div>
       <input ref="fileEl" type="file" accept=".pdf,.csv,.txt,.xlsx,.xls" style="display:none" @change="(e) => readFile(e.target.files[0])">
       <div class="fGrid" style="margin-top:12px">
@@ -93,10 +93,12 @@
           <div v-if="pv.stats.credit" class="sumChip" title="Quantités négatives : avoir du grossiste, à saisir en retour fournisseur">Lignes d'avoir<b>{{ pv.stats.credit }}</b></div>
           <div class="sumChip">Produits reconnus<b :style="{ color: unmatched ? 'var(--warn-ink)' : 'var(--price)' }">{{ pv.lines.filter((l) => l.productId).length }} / {{ pv.lines.length }}</b>
             <button v-if="unmatched" class="linkBtn" @click="toUnknown">{{ unmatched }} non reconnu(s) : voir</button></div>
-          <div class="sumChip">Montant<b>{{ m(pv.lines.filter((l) => !l.skip).reduce((a, l) => a + num(l.qty) * num(l.price), 0)) }}</b></div>
+          <div class="sumChip">{{ rec ? 'Total HT' : 'Montant' }}<b>{{ m(impTot.ht) }}</b></div>
+          <template v-if="rec"><div class="sumChip">TVA<b>{{ m(impTot.vat) }}</b></div><div class="sumChip">Total TTC<b>{{ m(impTot.ht + impTot.vat) }}</b></div>
+            <div v-if="impTot.missing" class="sumChip">Non livré (avoir à réclamer)<b>{{ m(impTot.missing) }}</b></div></template>
           <div v-if="pv.aiUsed" class="sumChip">Lecture<b>IA</b></div></div>
         <div v-if="pv.columns.length" class="fGrid" style="margin-top:10px">
-          <div v-for="k in ['code', 'barcode', 'name', 'qty', 'price', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
+          <div v-for="k in ['code', 'barcode', 'name', 'qty', 'free', 'price', 'vat', 'sale', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
           <div class="field" style="align-self:end"><button class="btn secondary sm" @click="preview">Relire avec ces colonnes</button></div>
         </div>
         <div v-if="imp.mode === 'reception'" class="fGrid" style="margin-top:10px">
@@ -107,12 +109,13 @@
           <div class="field"><label>Bon de commande reçu</label><select v-model="imp.orderId"><option value="">(aucun)</option><option v-for="o in (orders || []).filter((x) => ['Envoyée', 'Reçue partiellement'].includes(x.Status))" :key="o.OrderID" :value="o.OrderID">{{ o.OrderID }} · {{ o.SupplierName }}</option></select></div>
         </div>
       </div></div>
-      <div class="card"><div class="tScroll"><table class="dt">
-        <thead><tr><th></th><th>Lu dans le fichier</th><th>Produit du catalogue</th><th class="num">Qté</th><th class="num">Prix unitaire</th><th>Lot</th><th>Péremption</th></tr></thead>
-        <tbody><tr v-for="(l, i) in pv.lines" :key="i" :style="{ opacity: l.skip ? .4 : 1 }">
-          <td><input type="checkbox" :checked="!l.skip" style="width:auto" @change="l.skip = !$event.target.checked"></td>
-          <td><b>{{ l.name }}</b><small style="display:block;color:var(--muted)">{{ [l.code, l.barcode && 'EAN ' + l.barcode].filter(Boolean).join(' · ') }}</small></td>
-          <td style="min-width:220px"><select v-model="l.productId" :class="{ warnSel: !l.productId }" @change="onPick(l)">
+      <div class="card"><div class="tScroll"><table class="dt impTbl" :class="{ full: rec, noStack: rec }">
+        <thead><tr><th></th><th>Lu dans le fichier</th><th>Produit du catalogue</th><th class="num">Qté</th><th v-if="rec" class="num" title="Unités gratuites">UG</th><th class="num">{{ rec ? 'P. cession HT' : 'Prix unitaire' }}</th>
+          <template v-if="rec"><th>TVA</th><th class="num">P. public</th><th title="Vendu au détail">Ch (détail)</th></template><th>Lot</th><th>Péremption</th><th v-if="rec">Livré</th><th v-if="rec" class="num">Total HT</th></tr></thead>
+        <tbody><template v-for="(l, i) in pv.lines" :key="i"><tr class="lnRow" :style="{ opacity: l.skip ? .4 : 1 }">
+          <td class="ck"><input type="checkbox" :checked="!l.skip" style="width:auto" @change="l.skip = !$event.target.checked"></td>
+          <td class="nm"><b>{{ l.name }}</b><small style="display:block;color:var(--muted)">{{ [l.code, l.barcode && 'EAN ' + l.barcode].filter(Boolean).join(' · ') }}</small></td>
+          <td class="pr" style="min-width:220px"><select v-model="l.productId" :class="{ warnSel: !l.productId }" @change="onPick(l)">
             <option value="">— non reconnu —</option>
             <option v-for="s in l.suggestions" :key="s.productId" :value="s.productId">{{ s.name }} ({{ Math.round(s.score * 100) }} %)</option>
             <option v-if="l.productId && !l.suggestions.some((s) => s.productId === l.productId)" :value="l.productId">{{ l.productName }}</option>
@@ -122,11 +125,22 @@
               <small v-else-if="l.productId && l.score === 1" style="color:var(--price)">code reconnu</small>
               <small v-else-if="l.productId && l.score > 0" style="color:var(--muted)">reconnu par le nom</small></div>
             <small v-if="l.productId && l.lastCost && l.price && Math.abs(l.price - l.lastCost) / l.lastCost > .1" style="display:block;color:var(--warn-ink)">dernier prix {{ m(l.lastCost) }}</small></td>
-          <td class="num"><input v-model.number="l.qty" type="number" min="0" style="width:70px;text-align:right"></td>
-          <td class="num"><input v-model.number="l.price" type="number" min="0" style="width:90px;text-align:right"></td>
-          <td><input v-model="l.lot" type="text" style="width:90px"></td>
-          <td><input v-model="l.expiry" type="date" style="width:140px"></td>
-        </tr></tbody></table></div></div>
+          <td data-label="Qté" class="num"><input v-model.number="l.qty" type="number" min="0" style="width:64px;text-align:right"></td>
+          <td data-label="UG" v-if="rec" class="num"><input v-model.number="l.free" type="number" min="0" step="1" style="width:54px;text-align:right" title="Boîtes gratuites : elles entrent en stock sans être facturées"></td>
+          <td data-label="P. cession HT" class="num"><input v-model.number="l.price" type="number" min="0" style="width:90px;text-align:right"></td>
+          <template v-if="rec">
+            <td data-label="TVA"><select v-model.number="l.vat" style="width:76px"><option v-for="t in vatOpts(l)" :key="t" :value="t">{{ t }} %</option></select></td>
+            <td data-label="P. public" class="num"><input v-model.number="l.salePrice" type="number" min="0" step="any" style="width:90px;text-align:right" :disabled="!l.productId" :readonly="!canPrice" :title="canPrice ? 'Prix public (prix de vente) : la fiche article est mise à jour à l\'entrée en stock' : 'Prix de vente de la fiche ; le changer demande le droit « Modifier les prix »'">
+              <button v-if="l.productId && canPrice && l.filePublic && num(l.salePrice) !== l.filePublic" class="linkBtn" style="display:block;margin-left:auto" title="Reprendre le prix public lu dans le fichier" @click="l.salePrice = l.filePublic">BL : {{ m(l.filePublic) }}</button>
+              <small v-else-if="l.productId && canPrice && l.catalogSale && num(l.salePrice) > 0 && num(l.salePrice) !== l.catalogSale" style="display:block;color:var(--price)">avant {{ m(l.catalogSale) }}</small></td>
+            <td data-label="Ch (détail)"><button type="button" class="chBtn" :class="{ on: l.ch.on }" :disabled="l.ch.locked || !l.productId" :title="l.ch.locked ? 'Déjà vendu au détail (réglé sur la fiche)' : 'Vendu au détail ? Cliquez pour changer'" @click="l.ch.on = !l.ch.on">{{ l.ch.on ? 'Oui' : 'Non' }}</button></td>
+          </template>
+          <td data-label="Lot"><input v-model="l.lot" type="text" style="width:90px"></td>
+          <td data-label="Péremption"><input v-model="l.expiry" type="date" style="width:140px"></td>
+          <td data-label="Livré" v-if="rec"><button type="button" class="chBtn" :class="l.delivered ? 'on' : 'no'" :title="l.delivered ? 'Livré : entre en stock' : 'Facturé mais non livré : hors stock, avoir à réclamer'" @click="l.delivered = !l.delivered">{{ l.delivered ? 'Oui' : 'Non' }}</button></td>
+          <td data-label="Total HT" v-if="rec" class="num"><b>{{ m(num(l.qty) * num(l.price)) }}</b><small v-if="!l.delivered" style="display:block;color:var(--warn-ink)">avoir attendu</small></td>
+        </tr>
+          <tr v-if="rec && l.ch.on && !l.skip" class="chRow"><td colspan="13"><LineRetail :ch="l.ch" :sale="l.salePrice" :can-price="canPrice" /></td></tr></template></tbody></table></div></div>
 
       <!-- produits absents du catalogue : listés à la fin du chargement, fiches créées en un clic -->
       <div v-if="missingLines.length" id="blUnknown" class="card unkCard" style="margin-top:14px"><div class="cardBody">
@@ -135,7 +149,7 @@
             <small>Les autres lignes sont déjà rattachées à leur fiche. {{ canCreateProduct ? 'Créez ces fiches en un clic : désignation ci-dessous (celle du catalogue de référence si le code y figure), prix d\'achat du BL et prix de vente proposé, modifiables.' : '' }}
               Le code lu est retenu pour reconnaître les prochains BL{{ imp.supplierId ? '' : ' (choisissez d\'abord le fournisseur)' }}.</small></div></div>
         <div v-if="canCreateProduct" class="fGrid" style="margin:10px 0 4px">
-          <div class="field"><label>Prix de vente proposé = prix d'achat ×</label><input v-model.number="coef" type="number" min="1" step="0.01"><div class="fHint">Prix public du catalogue de référence quand il est connu.</div></div>
+          <div class="field"><label>Prix de vente proposé = prix d'achat ×</label><input v-model.number="coef" type="number" min="1" step="0.01"><div class="fHint">Prix public du BL ou du catalogue de référence quand il est connu.</div></div>
         </div>
         <div class="tScroll"><table class="dt">
           <thead><tr><th>Désignation de la fiche</th><th>Code lu</th><th class="num">Qté</th><th class="num">Prix d'achat</th><th class="num">Prix de vente</th><th></th></tr></thead>
@@ -145,7 +159,7 @@
               <small v-else-if="l.newName !== l.name" style="display:block;color:var(--muted)">Lu sur le BL : {{ l.name }}</small></td>
             <td>{{ l.code || '—' }}</td><td class="num">{{ l.qty }}</td><td class="num">{{ m(l.price) }}</td>
             <td class="num"><input :value="saleOf(l)" type="number" min="0" step="any" style="width:100px;text-align:right" @input="l.newSale = $event.target.value">
-              <small v-if="l.refPrice && l.newSale === ''" style="display:block;color:var(--muted)">prix public</small></td>
+              <small v-if="(l.filePublic || l.refPrice) && l.newSale === ''" style="display:block;color:var(--muted)">prix public{{ l.filePublic ? ' du BL' : '' }}</small></td>
             <td v-if="nearOf(l)" class="nearCell"><span>Ressemble à <b>{{ nearOf(l).name }}</b> ({{ Math.round(nearOf(l).score * 100) }} %)</span>
               <span><button class="btn secondary sm" @click="linkLine(l, nearOf(l).productId, nearOf(l).name, false)">C'est ce produit</button>
                 <button class="btn ghost sm" @click="l.isNew = true">Nouveau produit</button></span></td>
@@ -227,6 +241,9 @@
 
 <script setup>
 import StoreModeSelect from '../components/StoreModeSelect.vue';
+import LineRetail from '../components/purchasing/LineRetail.vue';
+import { chOf, chBody, chError } from '../utils/blLine.js';
+import { usePos } from '../stores/pos.js';
 import { lastStoreMode } from '../utils/storeMode.js';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -246,9 +263,10 @@ import { docHead } from '../utils/docDesign.js';
 const TABS = { prep: 'Préparer une commande', orders: 'Bons de commande', import: 'Importer (CSV, Excel, PDF)', ai: 'Réglages IA' };
 const PRIO = { Rupture: 'warn', Urgent: 'warn', 'Sous le seuil': '', 'À prévoir': 'ok' };
 const ORD_CLS = { Brouillon: '', Envoyée: 'warn', 'Reçue partiellement': 'warn', Reçue: 'ok', Annulée: '' };
-const COLS = { code: 'code article fournisseur (CIP)', barcode: 'code-barres (EAN)', name: 'désignation', qty: 'quantité', price: 'prix unitaire', lot: 'lot', expiry: 'péremption' };
+const COLS = { code: 'code article fournisseur (CIP)', barcode: 'code-barres (EAN)', name: 'désignation', qty: 'quantité', free: 'gratuites (UG)', price: 'prix de cession', vat: 'TVA', sale: 'prix public', lot: 'lot', expiry: 'péremption' };
 const session = useSession();
 const ui = useUi();
+const pos = usePos();
 const m = (v) => money(v, session.settings);
 const tab = ref('prep');
 const suppliers = ref([]);
@@ -280,8 +298,38 @@ const COEF_KEY = 'igs.bl.saleCoef';
 const coef = ref(Number(localStorage.getItem(COEF_KEY)) || 1.4);
 watch(coef, (v) => { if (Number(v) >= 1) localStorage.setItem(COEF_KEY, String(v)); });
 const round5 = (v) => Math.round(v / 5) * 5;
-const saleOf = (l) => (l.newSale !== undefined && l.newSale !== '' ? l.newSale : l.refPrice || (num(l.price) > 0 && num(coef.value) > 0 ? round5(num(l.price) * num(coef.value)) : 0));
+const saleOf = (l) => (l.newSale !== undefined && l.newSale !== '' ? l.newSale : l.filePublic || l.refPrice || (num(l.price) > 0 && num(coef.value) > 0 ? round5(num(l.price) * num(coef.value)) : 0));
 const prodFor = ref(null);
+/** Droit « Modifier les prix » : le prix public et le prix du détail saisis mettent à jour la fiche article. */
+const canPrice = computed(() => session.isAdmin || ((session.permissions && session.permissions.javaPermissions) || []).includes('price:write'));
+const rec = computed(() => imp.mode === 'reception');
+const vatOpts = (l) => [...new Set([0, 18, num(l.vat)])].sort((a, b) => a - b);
+const impTot = computed(() => {
+  const t = { ht: 0, vat: 0, missing: 0 };
+  (pv.value ? pv.value.lines : []).filter((l) => !l.skip).forEach((l) => {
+    const ht = num(l.qty) * num(l.price), vat = ht * num(l.vat) / 100;
+    t.ht += ht; t.vat += vat;
+    if (!l.delivered) t.missing += ht + vat;
+  });
+  return { ht: Math.round(t.ht), vat: Math.round(t.vat), missing: Math.round(t.missing) };
+});
+/** Valeurs de la fiche rattachée : prix public, détail (CH), et TVA quand le fichier ne la donne pas. */
+async function fillCard(l) {
+  const id = l.productId;
+  if (l.cardOf === id) return;
+  l.cardOf = id; l.salePrice = ''; l.catalogSale = 0; l.ch = chOf(null);
+  if (!l.vatRead) l.vat = 0;
+  if (!id) return;
+  let c = pos.product(id);
+  if (c) c = { salePrice: num(c.SellingPrice), vatRate: num(c.TaxRate), card: c };
+  else c = await api.get('/purchases/last-entry/' + encodeURIComponent(id)).catch(() => null);
+  if (!c || l.productId !== id) return;
+  l.catalogSale = num(c.salePrice); l.salePrice = l.catalogSale || '';
+  l.ch = chOf(c.card || c);
+  if (!l.vatRead) l.vat = num(c.vatRate);
+}
+// toute façon de rattacher une ligne (liste, recherche, fiche créée, code du fournisseur) remplit ses champs
+watch(() => (pv.value ? pv.value.lines.map((l) => l.productId).join() : ''), () => { if (pv.value) pv.value.lines.forEach(fillCard); });
 /** Fiche existante au nom proche (non retenue d'office : un mot ou un dosage de la fiche manque sur le BL), à confirmer. */
 const nearOf = (l) => (!l.isNew && l.suggestions && l.suggestions[0] && l.suggestions[0].score >= 0.5 ? l.suggestions[0] : null);
 const toCheck = computed(() => missingLines.value.filter((l) => nearOf(l)).length);
@@ -426,8 +474,11 @@ async function preview() {
   const r = await ui.run(imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
   if (!r) return;
   // produit non reconnu : désignation de la future fiche (celle du référentiel si le code y figure), prix de vente proposé
-  r.lines.forEach((l) => { l.newName = l.refName || l.name; l.newSale = ''; l.created = false; });
+  r.lines.forEach((l) => { l.newName = l.refName || l.name; l.newSale = ''; l.created = false;
+    Object.assign(l, { delivered: true, salePrice: '', catalogSale: 0, ch: chOf(null), cardOf: null, vatRead: l.vat !== null, vat: l.vat === null ? 0 : l.vat }); });
+  await pos.ensureCatalog().catch(() => {});
   pv.value = r; showText.value = false;
+  pv.value.lines.forEach(fillCard);
   if (r.mapping && Object.keys(r.mapping).length) imp.mapping = { ...r.mapping };
   if (r.head.supplierId) imp.supplierId = r.head.supplierId;
   if (r.head.invoiceNo) imp.invoiceNo = r.head.invoiceNo;
@@ -496,10 +547,14 @@ async function confirm() {
   if (imp.mode === 'reception' && !imp.supplierId) { ui.toast('Choisissez le fournisseur.', true); return; }
   const missing = lines.filter((l) => !l.productId).length;
   if (missing) { ui.toast(missing + ' produit(s) non reconnu(s) : créez leur fiche (cadre « Produits non reconnus »), rattachez-les à une fiche existante ou décochez les lignes.', true); toUnknown(); return; }
-  const msg = imp.mode === 'count' ? `Le stock de <b>${lines.length}</b> produit(s) sera mis à la quantité du fichier (écarts tracés).` : `Entrée en stock de <b>${lines.length}</b> ligne(s) pour <b>${m(lines.reduce((a, l) => a + num(l.qty) * num(l.price), 0))}</b>.`;
+  const badCh = rec.value ? lines.find((l) => chError(l.ch)) : null;
+  if (badCh) { ui.toast((badCh.productName || badCh.name) + ' : ' + chError(badCh.ch) + '.', true); return; }
+  const newPrices = rec.value && canPrice.value ? lines.filter((l) => l.delivered && num(l.salePrice) > 0 && num(l.salePrice) !== l.catalogSale).length : 0;
+  const msg = imp.mode === 'count' ? `Le stock de <b>${lines.length}</b> produit(s) sera mis à la quantité du fichier (écarts tracés).` : `Entrée en stock de <b>${lines.length}</b> ligne(s) pour <b>${m(impTot.value.ht + impTot.value.vat)}</b> TTC.${newPrices ? `<br>Prix public changé sur <b>${newPrices}</b> fiche(s).` : ''}${impTot.value.missing ? `<br>Non livré : ${m(impTot.value.missing)} à réclamer en avoir.` : ''}`;
   if (!(await ui.confirm('Valider l\'import', msg, 'Valider'))) return;
-  const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, fileName: imp.fileName, reference: imp.fileName, storeMode: imp.storeMode, lines }));
-  if (r) { ui.toast(r.mode === 'count' ? `Stock mis à jour : ${r.changed} produit(s) modifié(s).` : `Entrée ${r.purchaseId} enregistrée${r.created ? ', ' + r.created + ' fiche(s) créée(s)' : ''}.`); pv.value = null; }
+  const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, fileName: imp.fileName, reference: imp.fileName, storeMode: imp.storeMode,
+    lines: lines.map((l) => ({ ...l, salePrice: canPrice.value ? num(l.salePrice) : 0, ch: undefined, ...chBody(l.ch, canPrice.value) })) }));
+  if (r) { ui.toast(r.mode === 'count' ? `Stock mis à jour : ${r.changed} produit(s) modifié(s).` : `Entrée ${r.purchaseId} enregistrée${r.created ? ', ' + r.created + ' fiche(s) créée(s)' : ''}.`); pv.value = null; pos.invalidate(); }
 }
 
 /* ---- IA ---- */
@@ -517,6 +572,23 @@ onMounted(() => { loadSuppliers(); loadAi(); const k = props.hub || route.query.
 </script>
 
 <style scoped>
+/* BL chargé : tous les champs de la saisie manuelle, sur deux rangées par produit (nom et fiche, puis les valeurs) */
+.impTbl.full, .impTbl.full tbody { display: block; }
+.impTbl.full thead { display: none; }
+.impTbl.full tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; padding: 10px 12px; }
+.impTbl.full tr.lnRow { border-top: 1px solid var(--line); }
+.impTbl.full tr.chRow { padding: 0 12px 6px 38px; }
+.impTbl.full td { display: block; padding: 0; border: none; text-align: left; }
+.impTbl.full td.ck { width: 14px; padding-top: 8px; }
+.impTbl.full td.nm { flex: 1 1 calc(42% - 40px); }
+.impTbl.full td.pr { flex: 1 1 calc(58% - 40px); }
+.impTbl.full td.pr + td { margin-left: 26px; }
+.impTbl.full td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; }
+.impTbl.full input, .impTbl.full td select { padding: 7px 6px; font-size: 13px; }
+.chBtn { border: 1px solid var(--line2); border-radius: 8px; padding: 7px 12px; font-weight: 800; cursor: pointer; background: var(--card); color: var(--muted); }
+.chBtn.on { background: var(--ok-bg, #e8f5e9); color: var(--ok-ink, #1a7f37); border-color: currentColor; }
+.chBtn.no { background: var(--bad-bg, #fdecea); color: var(--bad-ink, #c62828); }
+.chBtn:disabled { cursor: default; opacity: .8; }
 .tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
 .tabs button { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 10px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
 .tabs button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
