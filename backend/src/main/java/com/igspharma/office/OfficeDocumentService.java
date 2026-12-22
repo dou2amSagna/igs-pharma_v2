@@ -28,6 +28,7 @@ import java.util.UUID;
  * <ul>
  *   <li>{@code position} : coordonnées, repères, étapes de la visite guidée (photos comprises) et itinéraires ;</li>
  *   <li>{@code letterhead} : modèle, couleurs et textes du papier à en-tête ;</li>
+ *   <li>{@code docdesign} : présentation des factures, proformas et rapports (aussi lue par les PDF du serveur) ;</li>
  *   <li>{@code letters} : modèles personnels et lettres enregistrées ;</li>
  *   <li>{@code signature} : signature manuscrite du pharmacien (lue et changée seulement par ceux qui signent) ;</li>
  *   <li>{@code pharmaml} : paramètres non secrets des répartiteurs, commandes transmises et journal des échanges.</li>
@@ -47,6 +48,8 @@ public class OfficeDocumentService {
     enum Kind {
         POSITION(4_000_000, null, SIGNERS),
         LETTERHEAD(1_000_000, null, SIGNERS),
+        /** Format des factures, proformas et rapports : lu par tous les postes, réglé par le titulaire (réglages). */
+        DOCDESIGN(20_000, null, List.of("PERM_settings:write")),
         LETTERS(3_000_000, null, SIGNERS),
         /** Signature manuscrite de la pharmacie : utilisée par les signataires, remplacée par le titulaire seul (réglages). */
         SIGNATURE(600_000, SIGNERS, List.of("PERM_settings:write")),
@@ -80,7 +83,7 @@ public class OfficeDocumentService {
     public record SaveRequest(@NotNull JsonNode data, Integer version) {
     }
 
-    private static final Set<String> AUDITED = Set.of("position", "letterhead", "signature");
+    private static final Set<String> AUDITED = Set.of("position", "letterhead", "signature", "docdesign");
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;

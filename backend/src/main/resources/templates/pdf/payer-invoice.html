@@ -20,6 +20,7 @@
         .grand td { font-weight: bold; font-size: 11pt; border-top: 2px solid [[${h.color()}]]; }
         .box { border: 1px solid #e5e7eb; padding: 8px; margin-top: 12px; }
         .sign td { height: 24mm; border: 1px solid #d1d5db; vertical-align: top; width: 50%; padding: 6px; }
+        [[${h.css()}]]
     </style>
 </head>
 <body>
@@ -28,6 +29,7 @@
         <td style="width: 60%;">
             <img th:if="${h.logo() != null}" class="logo" th:src="${h.logo()}"/>
             <div class="name" th:text="${h.name()}">Pharmacie</div>
+            <div class="muted" th:each="l : ${h.lines()}" th:text="${l}"/>
             <div class="muted" th:text="${f.text(h.address()) + (h.city() != null ? ', ' + h.city() : '')}"/>
             <div class="muted" th:text="${'Tél. ' + f.text(h.phone())}"/>
             <div class="muted" th:if="${!h.legalIds().isEmpty()}" th:text="${h.legalIds()}"/>

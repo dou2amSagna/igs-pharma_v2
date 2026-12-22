@@ -45,6 +45,12 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
             """)
     long countActiveTenantSessions(@Param("now") Instant now);
 
+    boolean existsByFamilyIdAndDefaultCodeTrueAndRevokedAtIsNull(UUID familyId);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update RefreshToken t set t.defaultCode = true where t.familyId = :familyId and t.revokedAt is null")
+    int markDefaultCode(@Param("familyId") UUID familyId);
+
     /** Keepalive : prolonge l'activité de la session (jeton courant de la famille). */
     @Modifying
     @Query("""

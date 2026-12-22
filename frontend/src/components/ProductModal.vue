@@ -1,7 +1,7 @@
 <template>
   <AppModal :title="(p.ProductID ? 'Modifier' : 'Nouveau') + ' produit'" icon="box" size="lg" :z-index="65" @close="$emit('close')">
     <div class="uplRow mb14">
-      <img v-if="preview" class="imgPrev" :src="preview" alt="">
+      <AuthImage v-if="preview" class="imgPrev" :url="preview" />
       <div v-else class="imgPrev" style="display:flex;align-items:center;justify-content:center;opacity:.35"><AppIcon name="box" :size="34" /></div>
       <div style="flex:1">
         <div class="dropZone" style="padding:14px 18px" @click="fileEl.click()">
@@ -80,13 +80,14 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import AppModal from './AppModal.vue';
 import AppIcon from './AppIcon.vue';
+import AuthImage from './AuthImage.vue';
 import { packLevels, NO_UNIT_SALE, stockLabel } from '../utils/packaging.js';
 import ComboBox from './ComboBox.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { assetUrl, fileToBase64, money } from '../utils/format.js';
+import { fileToBase64, money } from '../utils/format.js';
 
 // prefill : nouvelle fiche ouverte depuis un BL (Achats) { ProductName, Barcode, PurchasePrice, SellingPrice, supplierId,
 // supplierCode, refQuery } ; le catalogue de référence est cherché tout de suite, pas de stock initial (il vient du BL).
@@ -165,7 +166,7 @@ const packText = computed(() => {
 const zones = ref([]);
 watch(() => f.SellingPrice, (v) => { if (!p.ProductID && !watchTouched.value) f.Watched = Number(v) > WATCHED_MIN_PRICE ? 'YES' : 'NO'; });
 onMounted(async () => { loadSupCodes(); if (pre && refQ.value.trim() && refEl.value) refEl.value.focus(); try { zones.value = (await api.get('/zones')).rows.map((z) => z.Name); } catch (e) { zones.value = []; } });
-const preview = computed(() => (pending.value ? pending.value.dataUrl : assetUrl(f.ImageURL)));
+const preview = computed(() => (pending.value ? pending.value.dataUrl : f.ImageURL));
 
 async function pickFile(e) {
   const file = e.target.files[0];

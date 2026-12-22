@@ -86,7 +86,7 @@ public class WhatsAppAttachmentRenderer implements WhatsAppAttachments {
         Map<String, Object> model = new HashMap<>();
         Tenant t = tenants.findById(TenantContext.requireTenantId()).orElseThrow();
         Fmt f = new Fmt(ZoneId.of(t.getTimezone()));
-        model.put("h", header.current());
+        model.put("h", header.current(DocumentDesign.Kind.REPORT));
         model.put("f", f);
         model.put("now", Instant.now());
         String label = month ? cap(YearMonth.parse(ref).getMonth().getDisplayName(TextStyle.FULL, Locale.FRENCH)) + " " + ref.substring(0, 4)

@@ -74,16 +74,7 @@
       </table>
     </template>
     <template v-else>
-      <div class="ctlRes" :class="done.status === 'OK' ? 'ok' : 'gap'">
-        <AppIcon :name="done.status === 'OK' ? 'check' : 'alert'" :size="22" />
-        <div><b>{{ done.number }} · {{ done.status === 'OK' ? 'Stock conforme' : done.gapsCount + ' écart(s) signalé(s) au titulaire' }}</b>
-          <div class="fHint" style="margin:0">{{ done.linesCount }} produit(s) contrôlé(s) {{ done.scope === 'SHELF' ? 'au rayon' : 'sur le stock total' }}<template v-if="done.referenceSession">, vendus pendant la {{ done.referenceSession }}</template>. Les téléphones sont déconnectés.</div></div>
-      </div>
-      <table v-if="done.gapsCount" class="dt" style="margin-top:10px">
-        <thead><tr><th>Produit</th><th class="num">Logiciel</th><th class="num">Compté</th><th class="num">Écart</th></tr></thead>
-        <tbody><tr v-for="l in done.lines.filter((x) => Number(x.diff))" :key="l.id"><td>{{ l.productName }}</td><td class="num">{{ qtyOf(l.productId, l.systemQty) }}</td><td class="num">{{ qtyOf(l.productId, l.countedQty) }}</td>
-          <td class="num"><b :style="{ color: Number(l.diff) < 0 ? 'var(--danger)' : 'var(--price)' }">{{ Number(l.diff) > 0 ? '+' : '' }}{{ qtyOf(l.productId, l.diff, true) }}</b></td></tr></tbody>
-      </table>
+      <StockGapResult v-model:control="done" note="Les téléphones sont déconnectés." />
     </template>
     <template #footer>
       <template v-if="!done">
@@ -102,13 +93,14 @@
 import { ref as vref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
+import StockGapResult from './StockGapResult.vue';
 import { java } from '../../api.js';
 import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
 import { useScanner } from '../../stores/scanner.js';
 import { fold, searchWords, matchesAll } from '../../utils/search.js';
 import { yes } from '../../utils/format.js';
-import { boxesLabel, stockLabel } from '../../utils/packaging.js';
+import { boxesLabel } from '../../utils/packaging.js';
 
 const props = defineProps({ id: { type: String, required: true } });
 const emit = defineEmits(['close']);
@@ -128,10 +120,6 @@ const drafts = reactive({});
 const time = (v) => (v ? new Date(v).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
 const unitWord = (it) => String(it.unitName || 'unités').trim() || 'unités';
 const qtyTxt = (it, b, u) => (b === null || b === undefined ? 'compté' : boxesLabel({ UnitsPerBox: it.unitsPerBox, UnitName: it.unitName }, b, u || 0));
-function qtyOf(productId, v, move) {
-  const p = pos.product(productId) || { UnitsPerBox: 1 };
-  return stockLabel(p, Number(v), move ? { move: true } : {});
-}
 const mineOf = (it) => it.counts.find((k) => k.mine) || null;
 function draftOf(it) {
   if (!drafts[it.productId]) {
@@ -245,7 +233,7 @@ async function closeCtl() {
   try {
     const r = await java.post('/stock/controls/' + props.id + '/close', { dropUncounted: todo > 0 });
     done.value = r;
-    ui.toast(r.status === 'OK' ? 'Stock conforme.' : 'Écart signalé au titulaire.', r.status !== 'OK');
+    ui.toast(r.status === 'OK' ? 'Stock conforme.' : 'Écart constaté : régularisez ou gardez le stock.', r.status !== 'OK');
   } catch (e) { ui.error(e); } finally { busy.value = false; }
 }
 async function cancelCtl() {
@@ -277,7 +265,4 @@ tr.todo td:first-child b { color: var(--warn-ink); }
 .kChip em { font-style: normal; color: var(--warn-ink); }
 .qIn { display: inline-flex; gap: 4px; align-items: center; justify-content: flex-end; }
 .qIn input { width: 72px; text-align: right; }
-.ctlRes { display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: 12px; }
-.ctlRes.ok { background: #e9f8ee; color: #136c35; }
-.ctlRes.gap { background: var(--warn-bg); color: var(--warn-ink); }
 </style>

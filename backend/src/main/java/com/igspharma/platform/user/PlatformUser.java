@@ -30,6 +30,8 @@ public class PlatformUser extends AuditedEntity {
     @Column(nullable = false)
     private PlatformRole role;
     private String totpSecret;
+    /** Appareil en cours d'enrôlement : remplace {@code totpSecret} au premier code confirmé. */
+    private String totpPendingSecret;
     @Column(nullable = false)
     private boolean totpEnabled;
     @Column(nullable = false)

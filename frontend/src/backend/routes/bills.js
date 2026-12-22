@@ -42,8 +42,11 @@ route('GET', '/bills/:id', async ({ params }) => {
  * (avoirs répartis par mode) et net. Réservé aux profils qui voient le chiffre d'affaires.
  */
 route('GET', '/bills/payments', async ({ query }) => {
-  const rows = await java.get('/dashboard/payments', { from: query.fromDate, to: query.toDate });
+  const [rows, k] = await Promise.all([java.get('/dashboard/payments', { from: query.fromDate, to: query.toDate }),
+    java.get('/dashboard/kpis', { from: query.fromDate, to: query.toDate })]);
   return {
+    // chiffre d'affaires de la période : ventes encaissées moins les avoirs, annulations exclues
+    total: { revenue: k.revenue, sales: k.sales, refundAmount: k.refundAmount || 0 },
     rows: rows.map((p) => ({ method: p.method, label: PAY_FROM_JAVA[p.method] || p.method, received: p.received, refunded: p.refunded, net: p.net, sales: p.sales, refunds: p.refunds, fees: p.fees }))
   };
 });

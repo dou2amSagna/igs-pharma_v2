@@ -174,7 +174,7 @@ route('PUT', '/settings', async ({ body }) => {
   // logo, signature, cachet, signataire : gardés sur le serveur, jamais recopiés sur le poste
   try {
     const keep = { ...JSON.parse(localStorage.getItem('igs-local-settings') || '{}'), ...body };
-    ['BrandingOnServer', 'OwnerName', 'SignatureLabel'].forEach((k) => delete keep[k]);
+    ['BrandingOnServer', 'OwnerName', 'SignatureLabel', 'DocDesign'].forEach((k) => delete keep[k]);
     // image du serveur : jamais recopiée ; ancienne image du poste : gardée tant que le serveur n'en a pas
     ['LogoImageURL', 'SignatureImageURL', 'StampImageURL'].forEach((k) => { if (String(keep[k] || '').includes('/api/v1/public/branding/')) delete keep[k]; });
     localStorage.setItem('igs-local-settings', JSON.stringify(keep));

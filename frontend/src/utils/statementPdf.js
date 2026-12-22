@@ -2,10 +2,11 @@
 // règlements différés, décaissements, encaissements, réceptions, trésorerie, puis les courbes du CA.
 import { money } from './format.js';
 import { signPdf } from './brand.js';
+import { designOf, designSettings } from './docDesign.js';
+import { pdfHead, pdfTheme, imgData } from './pdf.js';
 
 const t = (v) => String(v ?? '').replace(/[  ]/g, ' ').replace(/[^\x20-\xff€\n]/g, '');
 const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
-const BRAND = [27, 71, 93];
 const d = (v) => String(v || '').split('-').reverse().join('/');
 
 export function periodLabel(st) {
@@ -14,15 +15,28 @@ export function periodLabel(st) {
   return 'Mois de ' + MONTHS[Number(mo) - 1] + ' ' + y;
 }
 
-export async function makeStatementPdf(st, s, by) {
+export async function makeStatementPdf(st, s0, by) {
+  // présentation des rapports choisie par la pharmacie (Administration › Format des documents)
+  const des = designOf(s0, 'report');
+  const s = designSettings(s0, 'report');
+  const logo = des.custom ? await imgData(s.LogoImageURL) : null;
   const { jsPDF } = await import('jspdf');
   const m = (v) => t(money(v, s));
   const pc = (v) => (v === null || v === undefined ? '-' : (v > 0 ? '+' : '') + String(v).replace('.', ',') + ' %');
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const L = 14, R = 196, W = R - L;
+  const { C1: BRAND, bandsBottom, bar } = pdfTheme(doc, des.custom ? des : { ...des, model: 'classique' });
   let y = 16;
 
   function header() {
+    if (des.custom) {
+      y = pdfHead(doc, des, s, { logo }, 'RÉSUMÉ FINANCIER');
+      doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(60);
+      doc.text(t(periodLabel(st) + ' · du ' + d(st.from) + ' au ' + d(st.to)), R, y, { align: 'right' });
+      doc.text(t([s.Address, s.Phone].filter(Boolean).join(' · ')), L, y);
+      y += 8;
+      return;
+    }
     doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(...BRAND).text(t(s.BusinessName || 'Pharmacie'), L, y);
     doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(90);
     [s.Address, [s.Phone, s.Email].filter(Boolean).join(' | ')].filter(Boolean).forEach((l, i) => doc.text(t(l), L, y + 5 + i * 4));
@@ -36,8 +50,8 @@ export async function makeStatementPdf(st, s, by) {
   }
   function title(txt) {
     if (y > 272) { doc.addPage(); y = 16; }
-    doc.setFillColor(...BRAND).rect(L, y - 4.2, W, 6, 'F');
-    doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(255).text(t(txt), L + 2, y);
+    const ink = bar(L, y - 4.2, W, 6);
+    doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(...ink).text(t(txt), L + 2, y);
     y += 5.5;
     doc.setTextColor(30);
   }
@@ -118,7 +132,7 @@ export async function makeStatementPdf(st, s, by) {
   doc.text(t('Arrêté par : ' + (by || '')), L + 2, y);
   doc.text('Signature et cachet', R - 50, y);
   doc.setDrawColor(180).rect(R - 52, y + 2, 50, 22);
-  doc.setFontSize(7.5).setTextColor(120).text(t('Édité le ' + new Date().toLocaleString('fr-FR')), L + 2, 290);
+  doc.setFontSize(7.5).setTextColor(120).text(t('Édité le ' + new Date().toLocaleString('fr-FR')), L + 2, des.custom ? 286.5 : 290);
 
   // ---------------------------------------------------------------- page 2 : courbes
   doc.addPage();
@@ -135,8 +149,14 @@ export async function makeStatementPdf(st, s, by) {
   const cum = (a) => a.reduce((acc, x, i) => { acc.push((acc[i - 1] || 0) + x); return acc; }, []);
   title('CA TTC CUMULÉ');
   chart(doc, L, y + 2, W, 95, series.map((x) => ({ ...x, v: cum(x.v) })), lbl, m);
-  doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(120).text(t('Édité le ' + new Date().toLocaleString('fr-FR')), L + 2, 290);
+  doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(120).text(t('Édité le ' + new Date().toLocaleString('fr-FR')), L + 2, des.custom ? 286.5 : 290);
 
+  if (des.custom) {
+    for (let i = 1; i <= doc.getNumberOfPages(); i++) {
+      doc.setPage(i); bandsBottom();
+      if (des.footer) doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(120).text(t(des.footer), 105, 287, { align: 'center', maxWidth: 120 });
+    }
+  }
   signPdf(doc);
   const blob = doc.output('blob');
   const name = 'Resume_financier_' + st.label + '.pdf';

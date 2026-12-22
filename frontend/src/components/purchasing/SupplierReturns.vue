@@ -96,7 +96,8 @@ import { useSession } from '../../stores/session.js';
 import { useUi } from '../../stores/ui.js';
 import { usePos } from '../../stores/pos.js';
 import { money, num, fmtDate, todayStr } from '../../utils/format.js';
-import { printHtml } from '../../utils/print.js';
+import { printDoc } from '../../utils/print.js';
+import { docHead } from '../../utils/docDesign.js';
 
 const emit = defineEmits(['cancel-bl']);
 const session = useSession();
@@ -225,12 +226,11 @@ function printReturn(r) {
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const st = session.settings;
   const lines = r.lines.map((l) => `<tr><td>${esc(l.label)}</td><td>${esc(l.lotNumber || '')}</td><td>${esc(fmtDate(l.expiryDate) || '')}</td><td style="text-align:right">${l.boxes}${l.units ? ' + ' + l.units + ' u.' : ''}</td><td style="text-align:right">${esc(m(l.unitCost))}</td><td style="text-align:right">${esc(m(l.amount))}</td></tr>`).join('');
-  printHtml(`<h2 style="margin:0">${esc(st.BusinessName || '')}</h2><p style="margin:2px 0 14px">${esc(st.Address || '')} ${esc(st.Phone || '')}</p>
-    <h3>BON DE RETOUR FOURNISSEUR ${esc(r.number)}</h3>
+  printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Retour ${esc(r.number)}</title><style>@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;font-size:12px}</style></head><body>${docHead(st, 'report', 'BON DE RETOUR FOURNISSEUR', `<div>N° <b>${esc(r.number)}</b></div>`)}
     <p>Fournisseur : <b>${esc(r.supplierName)}</b><br>Motif : ${esc(reasonLabel(r.reason))}<br>Date : ${esc(fmtDate((r.createdAt || '').slice(0, 10)))}${r.notes ? '<br>Notes : ' + esc(r.notes) : ''}</p>
     <table style="width:100%;border-collapse:collapse" border="1" cellpadding="5"><thead><tr><th>Produit</th><th>Lot</th><th>Péremption</th><th>Quantité</th><th>P.A.</th><th>Montant</th></tr></thead><tbody>${lines}</tbody>
     <tfoot><tr><td colspan="5" style="text-align:right"><b>Total</b></td><td style="text-align:right"><b>${esc(m(r.total))}</b></td></tr></tfoot></table>
-    <p style="margin-top:40px;display:flex;justify-content:space-between"><span>Remis par : ${esc(session.user.name || '')}</span><span>Reçu par (fournisseur) :</span></p>`, 'Retour ' + r.number);
+    <p style="margin-top:40px;display:flex;justify-content:space-between"><span>Remis par : ${esc(session.user.name || '')}</span><span>Reçu par (fournisseur) :</span></p></body></html>`, st);
 }
 defineExpose({ startFromBl });
 onMounted(async () => { await loadRefs(); load(); });

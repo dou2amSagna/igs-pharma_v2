@@ -1,5 +1,5 @@
 <template>
-  <img v-if="url && !broken" :src="assetUrl(url)" loading="lazy" alt="" @error="broken = true">
+  <AuthImage v-if="url && !broken" :url="url" @error="broken = true" />
   <div v-else class="ph" :style="{ background: `linear-gradient(135deg,${c1},${c2})` }"><AppIcon :name="icon" :size="iconSize" /></div>
 </template>
 
@@ -7,7 +7,7 @@
 import { ref, computed, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { ICONS } from '../utils/icons.js';
-import { assetUrl } from '../utils/format.js';
+import AuthImage from './AuthImage.vue';
 import { usePos } from '../stores/pos.js';
 
 const props = defineProps({ url: String, category: String, iconSize: { type: Number, default: 38 } });

@@ -5,6 +5,7 @@ import { money, num, fmtDate, lineGross, lineDiscount } from './format.js';
 import { billDoc, billStamp, quoteDoc } from './invoiceDoc.js';
 import { numberToWords } from './print.js';
 import { signPdf, TICKET_SIGNATURE_MM } from './brand.js';
+import { designOf, designSettings, inkOn } from './docDesign.js';
 
 // Les polices standard des PDF ne gèrent pas les espaces fines insécables du format français.
 const t = (v) => String(v ?? '').replace(/[  ]/g, ' ');
@@ -15,14 +16,14 @@ export const pdfFileName = (bill, kind) => `${kind === 'invoice' ? 'Facture' : '
 /** Facture proforma (devis de la caisse) au même modèle A4 que la facture. */
 export async function makeQuotePdf(q, s) {
   const { jsPDF } = await import('jspdf');
-  const imgs = { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL), sign: await imgData(s.SignatureImageURL) };
+  const imgs = await docImgs(s, 'quote');
   const doc = signPdf(invoicePdf(jsPDF, {}, [], s, imgs, quoteDoc(q)));
   return { blob: doc.output('blob'), name: ('Proforma_' + q.QuoteID).replace(/[^\w.-]+/g, '_') + '.pdf' };
 }
 
 export async function makeBillPdf(bill, items, s, kind) {
   const { jsPDF } = await import('jspdf');
-  const imgs = kind === 'invoice' ? { logo: await imgData(s.LogoImageURL), stamp: await imgData(s.StampImageURL), sign: await imgData(s.SignatureImageURL) } : {};
+  const imgs = kind === 'invoice' ? await docImgs(s, 'invoice') : {};
   const doc = signPdf(kind === 'invoice' ? invoicePdf(jsPDF, bill, items, s, imgs) : receiptPdf(jsPDF, bill, items, s));
   const blob = doc.output('blob');
   const base64 = doc.output('datauristring').split(',')[1];
@@ -88,7 +89,7 @@ const hex = (h, d) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '')); co
 const n0 = (v) => t(Math.round(num(v)).toLocaleString('fr-FR'));
 
 /** Image du logo ou du cachet en data URL (ignorée si elle ne se charge pas). */
-async function imgData(url) {
+export async function imgData(url) {
   if (!url) return null;
   try {
     const r = await fetch(url.startsWith('/') ? location.origin + url : url);
@@ -143,31 +144,93 @@ function qrPdf(doc, text, x, y, size) {
   } catch (e) { /* QR facultatif */ }
 }
 
-function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
-  const D = doc0 || billDoc(b, items);
-  const quote = D.kind === 'quote';
-  const m = (v) => t(money(v, s));
-  const C1 = hex(s.DocumentColor, '14B8A6'); const C2 = hex('#1B3A5C', '1B3A5C');
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+/** Logo, cachet et signature d'une facture ou d'une proforma, selon le réglage de la pharmacie (mark : filigrane). */
+async function docImgs(s0, kind) {
+  const s = designSettings(s0, kind);
+  const [logo, mark, stamp, sign] = await Promise.all([s.LogoImageURL, s0.LogoImageURL, s.StampImageURL, s.SignatureImageURL].map(imgData));
+  return { logo, mark, stamp, sign };
+}
+
+/** Logo en filigrane au milieu de la page (dessiné en premier). */
+function watermark(doc, img) {
+  if (!img || !doc.GState) return;
+  const [w, h] = fit(img, 110, 110);
+  doc.saveGraphicsState(); doc.setGState(new doc.GState({ opacity: 0.06 }));
+  doc.addImage(img.data, img.fmt, 105 - w / 2, 148 - h / 2, w, h);
+  doc.restoreGraphicsState();
+}
+
+/** Bandes de la page et barres de couleur, selon le modèle choisi (Administration › Format des documents). */
+export function pdfTheme(doc, des) {
   const W = 210, L = 14, R = 196;
+  const C1 = hex(des.c1, '14B8A6'), C2 = hex(des.c2, '1B3A5C'), INK = hex(inkOn(des.c1), 'FFFFFF');
   const bandsTop = () => {
-    doc.setFillColor(...C2).rect(0, 0, W, 5, 'F');
-    doc.setFillColor(...C1); poly(doc, [[W * 0.54 + 9, 0], [W, 0], [W, 10], [W * 0.54, 10]]); poly(doc, [[0, 0], [W * 0.3, 0], [W * 0.3 - 7, 8], [0, 8]]);
+    if (des.model === 'igs') {
+      doc.setFillColor(...C2).rect(0, 0, W, 5, 'F');
+      doc.setFillColor(...C1); poly(doc, [[W * 0.54 + 9, 0], [W, 0], [W, 10], [W * 0.54, 10]]); poly(doc, [[0, 0], [W * 0.3, 0], [W * 0.3 - 7, 8], [0, 8]]);
+    } else if (des.model === 'moderne') doc.setFillColor(...C1).rect(0, 0, W, 6, 'F');
   };
   const bandsBottom = () => {
-    doc.setFillColor(...C2).rect(0, 293, W, 4, 'F');
-    doc.setFillColor(...C1); poly(doc, [[0, 289], [W * 0.42 - 7, 289], [W * 0.42, 297], [0, 297]]);
+    if (des.model === 'igs') {
+      doc.setFillColor(...C2).rect(0, 293, W, 4, 'F');
+      doc.setFillColor(...C1); poly(doc, [[0, 289], [W * 0.42 - 7, 289], [W * 0.42, 297], [0, 297]]);
+    } else if (des.model === 'moderne') doc.setFillColor(...C1).rect(0, 294, W, 3, 'F');
+    else if (des.model === 'classique') doc.setFillColor(...C1).rect(L, 289, R - L, 0.8, 'F');
   };
-  bandsTop();
-  let y = 18;
-  // en-tête : logo (ou pastille croix), nom, slogan ; titre à droite
+  /** Barre des titres de colonnes ou du total ; renvoie la couleur du texte à poser dessus. */
+  const bar = (x, y, w, h, both = false) => {
+    if (des.model !== 'epure') { doc.setFillColor(...C1).rect(x, y, w, h, 'F'); return INK; }
+    doc.setLineDashPattern([], 0).setDrawColor(...C1).setLineWidth(0.5).line(x, y + h, x + w, y + h);
+    if (both) doc.line(x, y, x + w, y);
+    return C1;
+  };
+  return { C1, C2, INK, bandsTop, bandsBottom, bar };
+}
+
+/** En-tête de la première page : logo (ou croix), nom, slogan et lignes libres, titre à droite. Renvoie la hauteur du texte suivant. */
+export function pdfHead(doc, des, s, imgs, title) {
+  const { C1, C2, INK, bandsTop } = pdfTheme(doc, des);
+  const L = 14, R = 196, W = 210, y = 18;
+  const color = des.model === 'moderne';
+  const extra = des.lineList;
+  const bottom = Math.max(y + 15, y + 11 + extra.length * 3.7);
+  if (color) { doc.setFillColor(...C1).rect(0, 0, W, bottom + 2, 'F'); doc.setFillColor(...C2).rect(0, bottom + 2, W, 1.4, 'F'); } else bandsTop();
   let bx = L;
-  if (imgs.logo) { const [w, h] = fit(imgs.logo, 30, 16); doc.addImage(imgs.logo.data, imgs.logo.fmt, L, y - 2, w, h); bx = L + w + 4; }
-  else { doc.setFillColor(...C1).roundedRect(L, y - 2, 14, 14, 3, 3, 'F'); doc.setFillColor(255, 255, 255).rect(L + 5.6, y + 1, 2.8, 8, 'F').rect(L + 3, y + 3.6, 8, 2.8, 'F'); bx = L + 18; }
-  doc.setFont('helvetica', 'bold').setFontSize(15).setTextColor(...C1).text(t(s.BusinessName), bx, y + 4);
-  doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(107, 119, 133).text(t(s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ')), bx, y + 9);
-  doc.setFont('helvetica', 'bold').setFontSize(17).setTextColor(...C2).text(t(D.title), R, y + 6, { align: 'right' });
-  y += 20;
+  if (imgs.logo) {
+    const [w, h] = fit(imgs.logo, 30, 16);
+    if (color) doc.setFillColor(255, 255, 255).roundedRect(L - 1.5, y - 3.5, w + 3, h + 3, 1.5, 1.5, 'F');
+    doc.addImage(imgs.logo.data, imgs.logo.fmt, L, y - 2, w, h); bx = L + w + 4;
+  } else {
+    const [bg, fg] = color ? [[255, 255, 255], C1] : [C1, INK];
+    doc.setFillColor(...bg).roundedRect(L, y - 2, 14, 14, 3, 3, 'F'); doc.setFillColor(...fg).rect(L + 5.6, y + 1, 2.8, 8, 'F').rect(L + 3, y + 3.6, 8, 2.8, 'F'); bx = L + 18;
+  }
+  const grey = color ? INK : [107, 119, 133];
+  doc.setFont('helvetica', 'bold').setFontSize(title.length > 16 ? 14 : 17);
+  const tw = doc.getTextWidth(t(title));
+  doc.setTextColor(...(color ? INK : C2)).text(t(title), R, y + 6, { align: 'right' });
+  // nom long : réduit pour ne jamais passer sous le titre
+  const room = R - tw - 5 - bx;
+  let size = 15; doc.setFontSize(size);
+  while (size > 8.5 && doc.getTextWidth(t(s.BusinessName)) > room) { size -= 0.5; doc.setFontSize(size); }
+  doc.setTextColor(...(color ? INK : C1)).text(t(s.BusinessName), bx, y + 4);
+  doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(...grey).text(t(s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ')), bx, y + 9);
+  doc.setFontSize(8); extra.forEach((l, i) => doc.text(doc.splitTextToSize(t(l), R - bx)[0], bx, y + 12.8 + i * 3.7));
+  if (des.model === 'classique') doc.setFillColor(...C1).rect(L, bottom + 0.5, R - L, 0.9, 'F');
+  if (des.model === 'epure') doc.setDrawColor(213, 220, 225).setLineWidth(0.3).line(L, bottom + 0.5, R, bottom + 0.5);
+  return bottom + (des.model === 'igs' ? 5 : color ? 12 : 8);
+}
+
+function invoicePdf(jsPDF, b, items, s0, imgs = {}, doc0 = null) {
+  const D = doc0 || billDoc(b, items);
+  const quote = D.kind === 'quote';
+  const des = designOf(s0, quote ? 'quote' : 'invoice');
+  const s = designSettings(s0, des.kind);
+  const m = (v) => t(money(v, s));
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, L = 14, R = 196;
+  if (des.custom && des.show.watermark) watermark(doc, imgs.mark || imgs.logo);
+  const { C1, C2, bandsTop, bandsBottom, bar } = pdfTheme(doc, des);
+  let y = pdfHead(doc, des, s, imgs, des.title && /^FACTURE( PROFORMA)?$/.test(D.title) ? des.title : D.title);
   // références et client
   const meta = [[quote ? 'Proforma n°' : 'Facture n°', D.no], ['Date', D.date], D.until ? ['Valable jusqu\'au', D.until] : null, D.cashier ? ['Caissier', D.cashier] : null].filter(Boolean);
   doc.setFontSize(9.5);
@@ -187,24 +250,25 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
   // tableau
   const cols = [{ x: L + 2, l: 'N°' }, { x: L + 13, l: 'Désignation' }, { x: 142, l: 'Prix unitaire', a: 'right' }, { x: 160, l: 'Qté', a: 'right' }, { x: R - 2, l: 'Total', a: 'right' }];
   const header = () => {
-    doc.setFillColor(...C1).rect(L, y - 4.8, R - L, 7.5, 'F');
-    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(255, 255, 255);
+    const ink = bar(L, y - 4.8, R - L, 7.5);
+    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(...ink);
     cols.forEach((c) => doc.text(t(c.l), c.x, y, { align: c.a || 'left' }));
     y += 7;
   };
   header();
+  const sub = (it) => (des.show.lots ? it.sub : '');
   const rows = D.items.length ? D.items : [];
   rows.forEach((it, i) => {
     doc.setFont('helvetica', 'normal').setFontSize(9);
     const name = doc.splitTextToSize(t(it.name), 92);
-    const h = name.length * 4.2 + (it.sub || it.disc ? 3.6 : 0) + 2.6;
+    const h = name.length * 4.2 + (sub(it) || it.disc ? 3.6 : 0) + 2.6;
     if (y + h > 250) { bandsBottom(); doc.addPage(); bandsTop(); y = 20; header(); doc.setFont('helvetica', 'normal').setFontSize(9); }
     if (i % 2) doc.setFillColor(246, 249, 250).rect(L, y - 4.2, R - L, h, 'F');
     doc.setTextColor(29, 39, 51);
     doc.text(String(i + 1).padStart(2, '0'), cols[0].x, y); doc.text(name, cols[1].x, y);
     doc.text(n0(it.price), cols[2].x, y, { align: 'right' }); doc.text(t(it.qty), cols[3].x, y, { align: 'right' }); doc.text(n0(it.amount), cols[4].x, y, { align: 'right' });
     doc.setFontSize(7.5).setTextColor(123, 135, 148);
-    if (it.sub) doc.text(t(it.sub), cols[1].x, y + name.length * 4.2 - 0.6);
+    if (sub(it)) doc.text(t(it.sub), cols[1].x, y + name.length * 4.2 - 0.6);
     if (it.disc) doc.text('remise -' + n0(it.disc), cols[4].x, y + 3.6, { align: 'right' });
     y += h;
     doc.setDrawColor(237, 240, 242).setLineWidth(0.2).line(L, y - 4.2, R, y - 4.2);
@@ -220,11 +284,12 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
   const terms = doc.splitTextToSize(t(s.InvoiceTerms || 'Les médicaments délivrés ne sont ni repris ni échangés, sauf erreur de délivrance. Conservez cette facture pour votre assurance ou votre mutuelle.'), 92);
   doc.text(terms, L, y + 10);
   const qy = y + 12 + terms.length * 3.5;
-  qrPdf(doc, D.verify || [s.BusinessName, s.Address ? 'Adresse : ' + s.Address : '', s.Phone ? 'Tél : ' + s.Phone : '', (quote ? 'Proforma ' : 'Facture ') + D.no + ' du ' + D.date, 'Total : ' + money(D.total, s)].filter(Boolean).join('\n'), L, qy, 22);
+  if (des.show.qr) qrPdf(doc, D.verify || [s.BusinessName, s.Address ? 'Adresse : ' + s.Address : '', s.Phone ? 'Tél : ' + s.Phone : '', (quote ? 'Proforma ' : 'Facture ') + D.no + ' du ' + D.date, 'Total : ' + money(D.total, s)].filter(Boolean).join('\n'), L, qy, 22);
+  const qx = des.show.qr ? 26 : 0;
   const ids = [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCCM ' + s.RCCM : ''].filter(Boolean).join(' · ');
-  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + 26, qy + 3);
+  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + qx, qy + 3);
   doc.setFont('helvetica', 'normal').setTextColor(85, 96, 108);
-  [s.Address, s.Phone ? 'Tél. ' + s.Phone : '', s.Email, ids].filter(Boolean).forEach((l, i) => doc.text(doc.splitTextToSize(t(l), 66)[0], L + 26, qy + 7 + i * 3.8));
+  [s.Address, s.Phone ? 'Tél. ' + s.Phone : '', s.Email, ids].filter(Boolean).forEach((l, i) => doc.text(doc.splitTextToSize(t(l), 66)[0], L + qx, qy + 7 + i * 3.8));
   // droite : totaux, règlement, signature et cachet
   const X = 118; let ry = top;
   const tr = (k, v, o = {}) => {
@@ -234,25 +299,29 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
   tr('Sous-total', n0(D.subtotal), { bold: false });
   if (D.discount) tr('Remise', '-' + n0(D.discount));
   tr(s.TaxName || 'TVA', D.tva ? n0(D.tva) : 'Exonéré');
-  doc.setFillColor(...C1).rect(X, ry - 4.4, R - X, 7.6, 'F');
-  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(255, 255, 255).text('Total', X + 2, ry + 0.6); doc.text(m(D.total), R - 2, ry + 0.6, { align: 'right' }); ry += 8.5;
+  const totInk = bar(X, ry - 4.4, R - X, 7.6, true);
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(...totInk).text('Total', X + 2, ry + 0.6); doc.text(m(D.total), R - 2, ry + 0.6, { align: 'right' }); ry += 8.5;
   if (D.ins) { tr('Part ' + D.ins.name + ' (' + D.ins.rate + ' %)', '-' + n0(D.ins.share)); tr('Part patient', m(D.ins.patient), { bold: true }); }
   if (D.pays.length) { tr(D.pays.length > 1 ? 'Règlement fractionné' : 'Payé', D.pays.length > 1 ? n0(D.pays.reduce((a, p) => a + p.amount, 0)) : ''); D.pays.forEach((p) => tr(p.mode, n0(p.amount), { small: true })); }
   if (D.change) tr('Monnaie rendue', n0(D.change), { small: true });
   if (D.refund) tr('Remboursé', '-' + n0(D.refund), { color: [176, 87, 60] });
   ry += 3;
-  doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
-  doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
-  { const h = sigStamp(doc, imgs, (X + R) / 2, ry + 3); ry += h ? h + 5 : 18; }
-  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
+  if (des.show.stamp) {
+    doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
+    doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
+    { const h = sigStamp(doc, imgs, (X + R) / 2, ry + 3); ry += h ? h + 5 : 18; }
+    doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
+  }
   y = Math.max(ry + 6, qy + 27);
   // somme en lettres
   let words = '';
   try { const w = numberToWords(Math.round(num(D.total))); words = w.charAt(0).toUpperCase() + w.slice(1); } catch (e) { words = n0(D.total); }
   const cur = (s.CurrencyCode || 'XOF') === 'XOF' ? 'francs CFA' : (s.CurrencyCode || '');
   const wl = doc.splitTextToSize(t('Arrêtée la présente ' + (quote ? 'facture proforma' : 'facture') + ' à la somme de : ' + words + ' ' + cur), R - L - 6);
-  doc.setDrawColor(201, 210, 216).setLineWidth(0.3).setLineDashPattern([1.2, 1], 0).rect(L, y - 4, R - L, wl.length * 4 + 3.5);
-  doc.setLineDashPattern([], 0).setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(29, 39, 51).text(wl, L + 3, y + 0.2);
+  if (des.show.words) {
+    doc.setDrawColor(201, 210, 216).setLineWidth(0.3).setLineDashPattern([1.2, 1], 0).rect(L, y - 4, R - L, wl.length * 4 + 3.5);
+    doc.setLineDashPattern([], 0).setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(29, 39, 51).text(wl, L + 3, y + 0.2);
+  }
   if (D.stamp) stampPdf(doc, D.stamp, 150, top > 75 ? top - 16 : Math.min(top + 6, 250), D.stamp.cls === 'void' ? String(D.reason || '').slice(0, 36) : D.stamp.cls === 'refund' && D.refund ? money(D.refund, s) : '');
   // pied
   const foot = [s.ReceiptFooterText, s.Website].filter(Boolean).join(' · ');
@@ -264,34 +333,21 @@ function invoicePdf(jsPDF, b, items, s, imgs = {}, doc0 = null) {
 }
 
 /* ---------- facture manuelle A4 (facture, proforma, devis, BL, avoir) : même modèle, lignes de titre, remise par ligne ---------- */
-export async function makeManualPdf(d, s) {
+export async function makeManualPdf(d, s0) {
   const { jsPDF } = await import('jspdf');
-  const { fiType, calcDoc, wordsSentence, fileName } = await import('./manualInvoice.js');
-  const imgs = { logo: await imgData(s.LogoImageURL), stamp: d.stamp ? await imgData(s.StampImageURL) : null, sign: d.stamp ? await imgData(s.SignatureImageURL) : null };
+  const { fiType, fiDesign, fiTitle, calcDoc, wordsSentence, fileName } = await import('./manualInvoice.js');
+  const des = fiDesign(d.type, s0);
+  const s = designSettings(s0, des.kind);
+  const imgs = { logo: await imgData(s.LogoImageURL), mark: await imgData(s0.LogoImageURL), stamp: d.stamp ? await imgData(s.StampImageURL) : null, sign: d.stamp ? await imgData(s.SignatureImageURL) : null };
   const T = fiType(d.type);
   const C = calcDoc(d);
   const m = (v) => t(money(v, s));
   const nq = (v) => t((Math.round(num(v) * 1000) / 1000).toLocaleString('fr-FR'));
-  const C1 = hex(s.DocumentColor, '14B8A6'); const C2 = hex('#1B3A5C', '1B3A5C');
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210, L = 14, R = 196;
-  const bandsTop = () => {
-    doc.setFillColor(...C2).rect(0, 0, W, 5, 'F');
-    doc.setFillColor(...C1); poly(doc, [[W * 0.54 + 9, 0], [W, 0], [W, 10], [W * 0.54, 10]]); poly(doc, [[0, 0], [W * 0.3, 0], [W * 0.3 - 7, 8], [0, 8]]);
-  };
-  const bandsBottom = () => {
-    doc.setFillColor(...C2).rect(0, 293, W, 4, 'F');
-    doc.setFillColor(...C1); poly(doc, [[0, 289], [W * 0.42 - 7, 289], [W * 0.42, 297], [0, 297]]);
-  };
-  bandsTop();
-  let y = 18;
-  let bx = L;
-  if (imgs.logo) { const [w, h] = fit(imgs.logo, 30, 16); doc.addImage(imgs.logo.data, imgs.logo.fmt, L, y - 2, w, h); bx = L + w + 4; }
-  else { doc.setFillColor(...C1).roundedRect(L, y - 2, 14, 14, 3, 3, 'F'); doc.setFillColor(255, 255, 255).rect(L + 5.6, y + 1, 2.8, 8, 'F').rect(L + 3, y + 3.6, 8, 2.8, 'F'); bx = L + 18; }
-  doc.setFont('helvetica', 'bold').setFontSize(15).setTextColor(...C1).text(t(s.BusinessName), bx, y + 4);
-  doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(107, 119, 133).text(t(s.InvoiceTagline || ['Pharmacie', s.City].filter(Boolean).join(' · ')), bx, y + 9);
-  doc.setFont('helvetica', 'bold').setFontSize(T.t.length > 16 ? 14 : 17).setTextColor(...C2).text(t(T.t), R, y + 6, { align: 'right' });
-  y += 20;
+  if (des.custom && des.show.watermark) watermark(doc, imgs.mark || imgs.logo);
+  const { C1, C2, bandsTop, bandsBottom, bar } = pdfTheme(doc, des);
+  let y = pdfHead(doc, des, s, imgs, fiTitle(T, des));
   const meta = [[T.noL, d.no], ['Date', fmtDate(d.date)], d.due ? [T.due, fmtDate(d.due)] : null, d.ref ? ['Référence', d.ref] : null].filter(Boolean);
   doc.setFontSize(9.5);
   meta.forEach(([k, v], i) => { doc.setFont('helvetica', 'normal').setTextColor(107, 119, 133).text(t(k), L, y + i * 5.2); doc.setFont('helvetica', 'bold').setTextColor(29, 39, 51).text(doc.splitTextToSize(t(v), 58)[0], L + 30, y + i * 5.2); });
@@ -312,8 +368,8 @@ export async function makeManualPdf(d, s) {
     : [{ x: L + 2, l: 'N°' }, { x: L + 12, l: 'Désignation' }, { x: 138, l: 'Qté', a: 'right' }, { x: 164, l: 'Prix unitaire', a: 'right' }, { x: R - 2, l: 'Montant', a: 'right' }];
   const nameW = (hasR ? 128 - 12 : 138 - 12) - L - 12;
   const header = () => {
-    doc.setFillColor(...C1).rect(L, y - 4.8, R - L, 7.5, 'F');
-    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(255, 255, 255);
+    const ink = bar(L, y - 4.8, R - L, 7.5);
+    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(...ink);
     cols.forEach((c) => doc.text(t(c.l), c.x, y, { align: c.a || 'left' }));
     y += 7;
   };
@@ -357,11 +413,12 @@ export async function makeManualPdf(d, s) {
     doc.text(nl, L, ly + 4.5);
     ly += 7 + nl.length * 3.5;
   }
-  qrPdf(doc, [s.BusinessName, s.Phone ? 'Tél : ' + s.Phone : '', T.l + ' ' + d.no + ' du ' + fmtDate(d.date), 'Total : ' + money(C.total, s)].filter(Boolean).join('\n'), L, ly, 22);
+  if (des.show.qr) qrPdf(doc, [s.BusinessName, s.Phone ? 'Tél : ' + s.Phone : '', T.l + ' ' + d.no + ' du ' + fmtDate(d.date), 'Total : ' + money(C.total, s)].filter(Boolean).join('\n'), L, ly, 22);
+  const qx = des.show.qr ? 26 : 0;
   const ids = [s.TaxID ? 'NINEA ' + s.TaxID : '', s.RCCM ? 'RCCM ' + s.RCCM : ''].filter(Boolean).join(' · ');
-  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + 26, ly + 3);
+  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(29, 39, 51).text(t(s.BusinessName), L + qx, ly + 3);
   doc.setFont('helvetica', 'normal').setTextColor(85, 96, 108);
-  [s.Address, s.Phone ? 'Tél. ' + s.Phone : '', s.Email, ids].filter(Boolean).forEach((l, i) => doc.text(doc.splitTextToSize(t(l), 66)[0], L + 26, ly + 7 + i * 3.8));
+  [s.Address, s.Phone ? 'Tél. ' + s.Phone : '', s.Email, ids].filter(Boolean).forEach((l, i) => doc.text(doc.splitTextToSize(t(l), 66)[0], L + qx, ly + 7 + i * 3.8));
   ly += 27;
   // droite : totaux, signature et cachet
   const X = 118; let ry = top;
@@ -372,16 +429,18 @@ export async function makeManualPdf(d, s) {
   tr('Sous-total', n0(C.sub));
   if (C.disc) tr('Remise', '-' + n0(C.disc));
   if (num(d.tva)) tr((s.TaxName || 'TVA') + ' ' + nq(d.tva) + ' %', n0(C.tvaAmt));
-  doc.setFillColor(...C1).rect(X, ry - 4.4, R - X, 7.6, 'F');
-  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(255, 255, 255).text(d.type === 'AV' ? 'Total de l\'avoir' : num(d.tva) ? 'Total TTC' : 'Total', X + 2, ry + 0.6); doc.text(m(C.total), R - 2, ry + 0.6, { align: 'right' }); ry += 8.5;
+  const totInk = bar(X, ry - 4.4, R - X, 7.6, true);
+  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(...totInk).text(d.type === 'AV' ? 'Total de l\'avoir' : num(d.tva) ? 'Total TTC' : 'Total', X + 2, ry + 0.6); doc.text(m(C.total), R - 2, ry + 0.6, { align: 'right' }); ry += 8.5;
   if (C.paid) { tr('Acompte reçu', '-' + n0(C.paid)); tr('Reste à payer', m(C.rest), { bold: true }); }
   ry += 3;
-  doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
-  doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
-  { const h = sigStamp(doc, imgs, (X + R) / 2, ry + 3); ry += h ? h + 5 : 18; }
-  doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
+  if (des.show.stamp) {
+    doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...C2).text('Signature et cachet', (X + R) / 2, ry, { align: 'center' });
+    doc.setDrawColor(...C1).setLineWidth(0.6).line((X + R) / 2 - 18, ry + 1.3, (X + R) / 2 + 18, ry + 1.3);
+    { const h = sigStamp(doc, imgs, (X + R) / 2, ry + 3); ry += h ? h + 5 : 18; }
+    doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(85, 96, 108).text(t([s.OwnerName, s.SignatureLabel].filter(Boolean).join(', ')), (X + R) / 2, ry, { align: 'center' });
+  }
   y = Math.max(ry + 6, ly + 2);
-  if (d.words) {
+  if (d.words && des.show.words) {
     if (y > 268) { bandsBottom(); doc.addPage(); bandsTop(); y = 22; }
     const wl = doc.splitTextToSize(t(wordsSentence(d, s)), R - L - 6);
     doc.setDrawColor(201, 210, 216).setLineWidth(0.3).setLineDashPattern([1.2, 1], 0).rect(L, y - 4, R - L, wl.length * 4 + 3.5);

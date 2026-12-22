@@ -50,7 +50,7 @@ public class PublicShopService {
 
     private final Map<String, Deque<Long>> hits = new ConcurrentHashMap<>();
 
-    record Shop(UUID tenantId, String code, boolean open, Map<String, Object> config, String cover) {
+    record Shop(UUID id, UUID tenantId, String code, boolean open, Map<String, Object> config, String cover) {
     }
 
     // ================================================================== catalogue
@@ -76,10 +76,10 @@ public class PublicShopService {
         // promotions en cours ouvertes à la boutique : le meilleur des deux prix (prix boutique ou promotion)
         Map<UUID, com.igspharma.catalog.PromotionService.PromoPrice> promos = promotions.activeAll();
         List<Map<String, Object>> items = jdbc.query("""
-                select p.id, p.name, c.name, p.shop_description, p.sale_price_box, p.shop_promo_price, %s as stock,
+                select p.id, p.name, c.name, si.description, p.sale_price_box, si.promo_price, %s as stock,
                        p.image_media_id is not null, extract(epoch from p.updated_at)::bigint
-                from products p left join categories c on c.id = p.category_id
-                where p.shop_published and p.status = 'ACTIVE' and not %s and p.sale_price_box > 0
+                from shop_items si join products p on p.id = si.product_id left join categories c on c.id = p.category_id
+                where si.shop_id = ? and p.status = 'ACTIVE' and not %s and p.sale_price_box > 0
                 order by p.name
                 """.formatted(ShopService.STOCK, ShopService.RX), (rs, i) -> {
             long price = rs.getLong(5);
@@ -101,7 +101,7 @@ public class PublicShopService {
             p.put("av", q >= 6 ? "ok" : q >= 1 ? "low" : "out");
             p.put("img", rs.getBoolean(8) ? base + "/photo/" + rs.getObject(1, UUID.class) + "?v=" + rs.getLong(9) : "");
             return p;
-        });
+        }, s.id());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("shop", o);
         out.put("items", items);
@@ -111,8 +111,9 @@ public class PublicShopService {
     public MediaService.MediaContent photo(String slug, UUID productId) {
         Shop s = shop(slug);
         return as(s, () -> {
-            List<UUID> m = jdbc.queryForList("select p.image_media_id from products p where p.id = ? and p.shop_published and not "
-                    + ShopService.RX + " and p.image_media_id is not null", UUID.class, productId);
+            List<UUID> m = jdbc.queryForList("select p.image_media_id from products p join shop_items si on si.product_id = p.id "
+                    + "where p.id = ? and si.shop_id = ? and not "
+                    + ShopService.RX + " and p.image_media_id is not null", UUID.class, productId, s.id());
             if (m.isEmpty()) {
                 throw ApiException.notFound("Photo");
             }
@@ -221,22 +222,26 @@ public class PublicShopService {
             if (!pays.contains(pay)) {
                 pay = pays.isEmpty() ? "OTHER" : pays.get(0);
             }
+            // numéros suivis sur toute la pharmacie, quelle que soit la boutique : une commande à la fois
+            jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {
+            }, "shop-order|" + s.tenantId());
             Integer n = jdbc.queryForObject("""
-                    update shop_settings set seq_order = greatest(seq_order, (select count(*) from shop_orders)) + 1
-                    where tenant_id = ? returning seq_order
-                    """, Integer.class, s.tenantId());
+                    update shop_settings set seq_order = greatest((select max(x.seq_order) from shop_settings x where x.tenant_id = ?),
+                                                                   (select count(*) from shop_orders)) + 1
+                    where id = ? returning seq_order
+                    """, Integer.class, s.tenantId(), s.id());
             String number = "BTQ-" + String.format("%04d", n);
             UUID id = UUID.randomUUID();
             String note = ShopConfig.text(b.note(), 200, "");
             jdbc.update("""
-                    insert into shop_orders (id, tenant_id, number, customer_name, phone, phone_key, address, zone, mode, payment,
+                    insert into shop_orders (id, tenant_id, shop_id, number, customer_name, phone, phone_key, address, zone, mode, payment,
                                              note, lines, subtotal, fee, total, history)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb)
-                    """, id, s.tenantId(), number, name, phone, digits.substring(digits.length() - 6), addr.isEmpty() ? null : addr,
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb)
+                    """, id, s.tenantId(), s.id(), number, name, phone, digits.substring(digits.length() - 6), addr.isEmpty() ? null : addr,
                     zone.isEmpty() ? null : zone, delivery ? "DELIVERY" : "PICKUP", pay, note.isEmpty() ? null : note,
                     shop.write(lines), sub, fee, sub + fee, shop.write(List.of(ShopService.hist("Nouvelle", "client"))));
             audit.record(s.tenantId(), "SHOP_ORDER_NEW", "ShopOrder", id, Map.of("number", number, "total", sub + fee));
-            alert(number, name, phone, delivery, zone, ShopService.payLabel(pay, delivery ? "Livraison" : "Retrait"), lines, fee, sub + fee);
+            alert(shop.shops().size() > 1 ? (String) c.get("title") : "", number, name, phone, delivery, zone, ShopService.payLabel(pay, delivery ? "Livraison" : "Retrait"), lines, fee, sub + fee);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("id", number);
             out.put("name", name);
@@ -256,7 +261,7 @@ public class PublicShopService {
     }
 
     /** Alerte au titulaire (notification + WhatsApp) : la commande est à traiter dans « Boutique en ligne ». */
-    private void alert(String number, String name, String phone, boolean delivery, String zone, String pay,
+    private void alert(String shopName, String number, String name, String phone, boolean delivery, String zone, String pay,
                        List<Map<String, Object>> lines, long fee, long total) {
         try {
             StringBuilder detail = new StringBuilder();
@@ -264,9 +269,10 @@ public class PublicShopService {
                 detail.append("\n• ").append(l.get("q")).append(" × ").append(l.get("name"));
             }
             String how = (delivery ? "Livraison" + (zone.isEmpty() ? "" : " · " + zone) : "Retrait à la pharmacie") + " · " + pay;
+            String from = shopName.isEmpty() ? "" : " (" + shopName + ")";
             String body = name + " (" + phone + ") · " + how + " · " + OwnerAlertService.money(total);
-            ownerAlerts.alert("SHOP_ORDER", "Nouvelle commande en ligne · " + number, body, "/shop",
-                    "🛒 " + ownerAlerts.pharmacyName() + "\nNouvelle commande en ligne " + number + "\n" + name + " · " + phone
+            ownerAlerts.alert("SHOP_ORDER", "Nouvelle commande en ligne" + from + " · " + number, body, "/shop",
+                    "🛒 " + ownerAlerts.pharmacyName() + "\nNouvelle commande en ligne" + from + " " + number + "\n" + name + " · " + phone
                             + "\n" + how + detail + (fee > 0 ? "\nLivraison : " + OwnerAlertService.money(fee) : "")
                             + "\nTotal : " + OwnerAlertService.money(total), null, "ShopOrder", number);
         } catch (RuntimeException e) {
@@ -312,7 +318,7 @@ public class PublicShopService {
         t = t.length() > 6 ? t.substring(t.length() - 6) : t;
         String no = ShopConfig.text(number, 20, "").toUpperCase(Locale.ROOT);
         List<UUID> ids = t.length() < 6 ? List.of()
-                : jdbc.queryForList("select id from shop_orders where number = ? and phone_key = ?", UUID.class, no, t);
+                : jdbc.queryForList("select id from shop_orders where shop_id = ? and number = ? and phone_key = ?", UUID.class, s.id(), no, t);
         if (ids.isEmpty()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "Commande introuvable : vérifiez le numéro et le téléphone.");
         }
@@ -340,17 +346,17 @@ public class PublicShopService {
     private Shop shop(String slug) {
         String sl = ShopConfig.text(slug, 60, "").toLowerCase(Locale.ROOT);
         List<Shop> found = TenantContext.asPlatform(() -> jdbc.query("""
-                select s.tenant_id, t.code, s.open, s.config::text, s.cover from shop_settings s join tenants t on t.id = s.tenant_id
+                select s.id, s.tenant_id, t.code, s.open, s.config::text, s.cover from shop_settings s join tenants t on t.id = s.tenant_id
                 where s.slug = ? and t.status in ('TRIAL', 'ACTIVE')
-                """, (rs, i) -> new Shop(rs.getObject(1, UUID.class), rs.getString(2), rs.getBoolean(3),
-                Map.of("raw", rs.getString(4)), rs.getString(5)), sl));
+                """, (rs, i) -> new Shop(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                rs.getBoolean(4), Map.of("raw", rs.getString(5)), rs.getString(6)), sl));
         if (found.isEmpty()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "Boutique introuvable : vérifiez le lien.");
         }
         Shop f = found.get(0);
         Tenant t = TenantContext.asPlatform(() -> tenants.findById(f.tenantId()).orElseThrow());
         Map<String, Object> cfg = ShopConfig.clean(shop.json((String) f.config().get("raw")), ShopConfig.defaults(t.getName(), t.getPhone()));
-        return new Shop(f.tenantId(), f.code(), f.open(), cfg, f.cover());
+        return new Shop(f.id(), f.tenantId(), f.code(), f.open(), cfg, f.cover());
     }
 
     private <T> T as(Shop s, Supplier<T> action) {

@@ -69,8 +69,11 @@ public class PosDocumentService {
         Map<String, Object> model = base();
         model.put("s", s);
         boolean quote = s.status() == SaleStatus.QUOTE || s.status() == SaleStatus.CONVERTED;
-        model.put("title", quote ? "FACTURE PROFORMA" : s.status() == SaleStatus.VOIDED ? "FACTURE (ANNULÉE)" : "FACTURE");
-        model.put("qr", quote ? null : PdfService.qrDataUri(signer.verificationUrl(saleId), 220));
+        DocumentHeader.Header h = header.current(quote ? DocumentDesign.Kind.QUOTE : DocumentDesign.Kind.INVOICE);
+        model.put("h", h);
+        model.put("quote", quote);
+        model.put("title", s.status() == SaleStatus.VOIDED ? "FACTURE (ANNULÉE)" : h.title(quote ? "FACTURE PROFORMA" : "FACTURE"));
+        model.put("qr", quote || !h.showQr() ? null : PdfService.qrDataUri(signer.verificationUrl(saleId), 220));
         return pdf.render("invoice", model);
     }
 
@@ -78,6 +81,7 @@ public class PosDocumentService {
     public byte[] cashReport(UUID sessionId, SellerContext seller) {
         CashSessionService.ReportResponse r = sessions.report(sessionId, seller);
         Map<String, Object> model = base();
+        model.put("h", header.current(DocumentDesign.Kind.REPORT));
         Map<String, Object> sum = r.live() == null ? Map.of() : r.live();
         model.put("r", r);
         model.put("sum", sum);

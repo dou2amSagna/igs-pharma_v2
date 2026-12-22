@@ -32,6 +32,10 @@ public class ConsoleAuthController {
     public record TotpCode(@NotBlank String code) {
     }
 
+    /** @param password redemandé seulement pour remplacer un appareil déjà enrôlé */
+    public record TotpSetupRequest(String password) {
+    }
+
     private final PlatformAuthService service;
     private final RefreshTokenService refreshTokens;
     private final AuthCookies cookies;
@@ -75,14 +79,21 @@ public class ConsoleAuthController {
     @GetMapping("/ping")
     public PlatformAuthService.PlatformMe ping() {
         refreshTokens.touch(CurrentUser.sessionId());
-        return service.me(CurrentUser.id());
+        return service.me(CurrentUser.id(), CurrentUser.sessionId());
     }
 
-    @Operation(summary = "Démarrer l'activation de la double authentification",
+    @Operation(summary = "Enrôler une application Authenticator, ou changer d'appareil (mot de passe redemandé)",
             security = @SecurityRequirement(name = "bearer-console"))
     @PostMapping("/totp/setup")
-    public PlatformAuthService.TotpSetup totpSetup() {
-        return service.startTotpSetup(CurrentUser.id());
+    public PlatformAuthService.TotpSetup totpSetup(@RequestBody(required = false) TotpSetupRequest body) {
+        return service.startTotpSetup(CurrentUser.id(), body == null ? null : body.password());
+    }
+
+    @Operation(summary = "Continuer avec un code par défaut (renouveler ensuite le jeton)",
+            security = @SecurityRequirement(name = "bearer-console"))
+    @PostMapping("/totp/default-code")
+    public PlatformAuthService.PlatformMe totpDefaultCode(@Valid @RequestBody TotpCode body) {
+        return service.useDefaultCode(CurrentUser.id(), CurrentUser.sessionId(), body.code());
     }
 
     @Operation(summary = "Confirmer la double authentification avec un premier code",
