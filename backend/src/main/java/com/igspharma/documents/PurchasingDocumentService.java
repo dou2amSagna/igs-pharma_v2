@@ -31,7 +31,7 @@ public class PurchasingDocumentService {
         var o = orders.get(orderId);
         Tenant t = tenants.findById(TenantContext.requireTenantId()).orElseThrow();
         Map<String, Object> model = new HashMap<>();
-        model.put("h", header.current());
+        model.put("h", header.current(DocumentDesign.Kind.REPORT));
         model.put("f", new Fmt(ZoneId.of(t.getTimezone())));
         model.put("o", o);
         model.put("account", suppliers.load(o.supplierId()).getCustomerAccount());
@@ -43,7 +43,7 @@ public class PurchasingDocumentService {
     public byte[] payerInvoice(UUID invoiceId) {
         Tenant t = tenants.findById(TenantContext.requireTenantId()).orElseThrow();
         Map<String, Object> model = new HashMap<>();
-        model.put("h", header.current());
+        model.put("h", header.current(DocumentDesign.Kind.INVOICE));
         model.put("f", new Fmt(ZoneId.of(t.getTimezone())));
         model.put("i", payerBilling.get(invoiceId));
         return pdf.render("payer-invoice", model);

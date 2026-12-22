@@ -114,7 +114,7 @@ public class PayerDocumentService {
         totals.put("rejected", rejected);
         totals.put("remaining", Math.max(0, share - rejected - paid));
         Map<String, Object> model = new HashMap<>();
-        model.put("h", header.current());
+        model.put("h", header.current(DocumentDesign.Kind.REPORT));
         model.put("f", new Fmt(zone));
         model.put("now", Instant.now());
         model.put("title", p.month() ? "RÉCAPITULATIF MENSUEL" : "RÉCAPITULATIF ANNUEL");

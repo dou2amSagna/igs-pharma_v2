@@ -240,7 +240,8 @@ import { useUi } from '../stores/ui.js';
 import { api, download, fetchBlob } from '../api.js';
 import { money, num, fmtNum, fmtDate, todayStr } from '../utils/format.js';
 import { exportObjects, readFirstSheet } from '../utils/excel.js';
-import { printHtml } from '../utils/print.js';
+import { printDoc } from '../utils/print.js';
+import { docHead } from '../utils/docDesign.js';
 
 const TABS = { prep: 'Préparer une commande', orders: 'Bons de commande', import: 'Importer (CSV, Excel, PDF)', ai: 'Réglages IA' };
 const PRIO = { Rupture: 'warn', Urgent: 'warn', 'Sous le seuil': '', 'À prévoir': 'ok' };
@@ -377,8 +378,8 @@ async function sendWhatsApp() {
 }
 function printOrder() {
   const o = ord.value, s = session.settings, esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(o.order.OrderID)}</title><style>@page{size:A4;margin:14mm}body{font-family:Arial;font-size:12px}h1{color:#1B475D;margin:0}table{width:100%;border-collapse:collapse;margin-top:14px}th,td{border:1px solid #bbb;padding:6px;text-align:left}th{background:#EAF0EF}.n{text-align:right}</style></head><body>
-    <h1>BON DE COMMANDE ${esc(o.order.OrderID)}</h1><p><b>${esc(s.BusinessName)}</b><br>${esc(s.Address || '')} ${esc(s.Phone || '')}</p>
+  printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(o.order.OrderID)}</title><style>@page{size:A4;margin:14mm}body{font-family:Arial;font-size:12px}h1{color:#1B475D;margin:0}table{width:100%;border-collapse:collapse;margin-top:14px}th,td{border:1px solid #bbb;padding:6px;text-align:left}th{background:#EAF0EF}.n{text-align:right}</style></head><body>
+    ${docHead(s, 'report', 'BON DE COMMANDE', `<div>N° <b>${esc(o.order.OrderID)}</b></div>`)}
     <p>Fournisseur : <b>${esc(o.order.SupplierName || '-')}</b><br>Date : ${esc(fmtDate(o.order.CreatedAt))}</p>
     <table><thead><tr><th>Code</th><th>Désignation</th><th class="n">Quantité</th><th class="n">Prix unitaire</th><th class="n">Montant</th></tr></thead><tbody>
     ${o.items.map((i) => `<tr><td>${esc(i.Barcode || i.ProductCode || '')}</td><td>${esc(i.ProductName)}</td><td class="n">${i.Qty}</td><td class="n">${esc(m(i.UnitCost))}</td><td class="n">${esc(m(i.Qty * i.UnitCost))}</td></tr>`).join('')}

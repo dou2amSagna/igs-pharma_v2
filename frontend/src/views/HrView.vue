@@ -694,7 +694,8 @@ import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
 import { money, num, fmtNum, fmtDate, todayStr, addDays, assetUrl, fileToBase64 } from '../utils/format.js';
-import { printPayslip, periodLabel, printHtml, numberToWords } from '../utils/print.js';
+import { printPayslip, periodLabel, printDoc, numberToWords } from '../utils/print.js';
+import { docHead } from '../utils/docDesign.js';
 import { exportObjects } from '../utils/excel.js';
 import { printContract, printCertificate } from '../utils/contractDoc.js';
 
@@ -960,8 +961,8 @@ async function createAccess(row, phone) {
   loadEmps();
   const ch = await ui.ask({ title: 'À remettre à ' + r.name, icon: 'pos', message: `Montré une seule fois :<br><br>Site : <b>${location.origin}</b><br>Onglet « Personnel »<br>Numéro : <b>${r.phone}</b><br>Code de première connexion : <b style="font-size:20px;letter-spacing:3px">${r.code}</b><br><br>À sa première connexion, la personne choisit son propre code.`,
     buttons: [{ label: 'Fermer', value: null, cls: 'secondary' }, { label: 'Imprimer la fiche', value: 'print', cls: 'primary' }] });
-  if (ch === 'print') printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mon espace</title><style>body{font-family:Arial;padding:30px;max-width:640px;margin:auto}h1{color:#1B475D}.box{border:2px solid #1B475D;border-radius:12px;padding:16px;margin:16px 0;font-size:16px;line-height:1.8}li{margin:6px 0}</style></head><body>
-    <h1>${session.settings.BusinessName} · Mon espace</h1><p>Pour <b>${r.name}</b></p><div class="box">Site : <b>${location.origin}</b><br>Onglet : <b>Personnel</b><br>Numéro : <b>${r.phone}</b><br>Code de première connexion : <b>${r.code}</b></div>
+  if (ch === 'print') printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mon espace</title><style>body{font-family:Arial;padding:30px;max-width:640px;margin:auto}h1{color:#1B475D}.box{border:2px solid #1B475D;border-radius:12px;padding:16px;margin:16px 0;font-size:16px;line-height:1.8}li{margin:6px 0}</style></head><body>
+    ${docHead(session.settings, 'report', 'Mon espace')}<p>Pour <b>${r.name}</b></p><div class="box">Site : <b>${location.origin}</b><br>Onglet : <b>Personnel</b><br>Numéro : <b>${r.phone}</b><br>Code de première connexion : <b>${r.code}</b></div>
     <ol><li>Ouvrez le site sur votre téléphone, onglet « Personnel ».</li><li>Tapez votre numéro et ce code, puis choisissez votre propre code à 6 chiffres.</li><li>Dans Mon espace : votre planning, vos congés, vos bulletins, vos avances, votre épargne${clock.value && clock.value.phone ? ', et le bouton « Pointer mon arrivée / mon départ »' : ''}.</li></ol><p style="color:#777">Gardez votre code pour vous. Code oublié : demandez un nouveau code au responsable.</p></body></html>`);
 }
 /* planning du mois */
@@ -1035,8 +1036,8 @@ function exportMonth() {
 function printMonth() {
   const p = pm.value, esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const list = p.employees.filter((x) => !pmPerson.value || x.EmployeeID === pmPerson.value);
-  printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Planning ${esc(monthTitle(p.month))}</title><style>@page{size:A4 landscape;margin:8mm}body{font-family:Arial;font-size:8.5px}h2{font-size:14px;margin:0 0 6px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border:1px solid #bbb;padding:2px;text-align:center;vertical-align:top;overflow:hidden}th.n,td.n{width:110px;text-align:left}td.t{width:46px}.g{background:#FBE7C6}.h{background:#EEF3F1}.s{background:#F6F6F6}.l{color:#7A5200;font-weight:bold}</style></head><body>
-    <h2>${esc(session.settings.BusinessName)} · Planning de ${esc(monthTitle(p.month))}</h2>
+  printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Planning ${esc(monthTitle(p.month))}</title><style>@page{size:A4 landscape;margin:8mm}body{font-family:Arial;font-size:8.5px}h2{font-size:14px;margin:0 0 6px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border:1px solid #bbb;padding:2px;text-align:center;vertical-align:top;overflow:hidden}th.n,td.n{width:110px;text-align:left}td.t{width:46px}.g{background:#FBE7C6}.h{background:#EEF3F1}.s{background:#F6F6F6}.l{color:#7A5200;font-weight:bold}</style></head><body>
+    ${docHead(session.settings, 'report', 'Planning de ' + monthTitle(p.month))}
     <table><thead><tr><th class="n">Personne</th>${p.days.map((d) => `<th class="${d.holiday ? 'h' : d.dow === 7 ? 's' : ''}">${'LMMJVSD'[d.dow - 1]}<br>${Number(d.date.slice(8))}</th>`).join('')}<th class="t">Heures</th></tr></thead><tbody>
     ${list.map((e) => `<tr><td class="n"><b>${esc(e.Name)}</b><br>${esc(e.Position || '')}</td>${p.days.map((d) => { const lv = pmLeave(e.EmployeeID, d.date); const rs = pmRows(e.EmployeeID, d.date); return `<td class="${rs.some((r) => r.Guard === 'YES') ? 'g' : d.holiday ? 'h' : d.dow === 7 ? 's' : ''}">${lv ? `<span class="l">${leaveAbbr(lv)}</span>` : rs.map((r) => shortH(r.Start) + '<br>' + shortH(r.End)).join('<hr style="margin:1px 0">')}</td>`; }).join('')}<td class="t"><b>${fmtH(pmMinutes(e.EmployeeID))}</b></td></tr>`).join('')}
     </tbody></table><p>Ocre : garde · CP : congé payé · M : maladie · A : absence · Imprimé le ${new Date().toLocaleString('fr-FR')}</p></body></html>`);
@@ -1088,7 +1089,7 @@ async function uploadDoc(e) {
 async function delDoc(i) { const r = await ui.run('Suppression...', () => api.del('/hr/employees/' + docs.value.EmployeeID + '/documents/' + i)); if (r) docs.value.Documents = r.documents; }
 async function printRegister() {
   const r = await api.get('/hr/register');
-  printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Registre du personnel</title><style>@page{size:A4 landscape;margin:12mm}body{font-family:Arial;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left}th{background:#EAF0EF}</style></head><body><h2>${session.settings.BusinessName} · Registre du personnel</h2>
+  printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Registre du personnel</title><style>@page{size:A4 landscape;margin:12mm}body{font-family:Arial;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left}th{background:#EAF0EF}</style></head><body>${docHead(session.settings, 'report', 'Registre du personnel')}
     <table><thead><tr>${Object.keys(r.rows[0] || { Matricule: 1 }).map((k) => `<th>${k}</th>`).join('')}</tr></thead><tbody>${r.rows.map((x) => `<tr>${Object.values(x).map((v) => `<td>${v || ''}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`);
 }
 
@@ -1138,7 +1139,7 @@ async function savePlan() { const r = await ui.run('Enregistrement...', () => ap
 async function saveNeeds() { const r = await ui.run('Enregistrement...', () => api.post('/hr/planning/needs', { rows: plan.value.needs })); if (r) { plan.value.needs = r.rows; needsOpen.value = false; ui.toast('Besoins enregistrés.'); } }
 function printPlan() {
   const p = plan.value;
-  printHtml(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Planning</title><style>@page{size:A4 landscape;margin:10mm}body{font-family:Arial;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:5px;vertical-align:top}th{background:#EAF0EF}.g{background:#FBE7C6}</style></head><body><h2>${session.settings.BusinessName} · Planning de la semaine du ${fmtDate(p.monday)}</h2>
+  printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Planning</title><style>@page{size:A4 landscape;margin:10mm}body{font-family:Arial;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:5px;vertical-align:top}th{background:#EAF0EF}.g{background:#FBE7C6}</style></head><body>${docHead(session.settings, 'report', 'Planning de la semaine du ' + fmtDate(p.monday))}
     <table><thead><tr><th>Personne</th>${p.days.map((d) => `<th>${dayName(d.date)} ${d.date.slice(8)}/${d.date.slice(5, 7)}${d.holiday ? '<br>' + d.holiday : ''}</th>`).join('')}</tr></thead><tbody>
     ${p.employees.map((e) => `<tr><td><b>${e.Name}</b><br>${e.Position || ''}</td>${p.days.map((d) => { const l = leaveOf(e.EmployeeID, d.date); return `<td>${l ? l.Type : ''}${cellRows(e.EmployeeID, d.date).map((s) => `<div class="${s.Guard === 'YES' ? 'g' : ''}">${s.Start}–${s.End}</div>`).join('')}</td>`; }).join('')}</tr>`).join('')}</tbody></table></body></html>`);
 }

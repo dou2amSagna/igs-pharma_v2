@@ -4,6 +4,7 @@
 import QRCode from 'qrcode';
 import { num, money, fmtDate, lineGross, lineDiscount } from './format.js';
 import { numberToWords } from './print.js';
+import { designOf, designSettings, inkOn } from './docDesign.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const absUrl = (u) => (u && u.startsWith('/') ? location.origin + u : u);
@@ -113,7 +114,7 @@ body{margin:0;background:#fff}
 .ivCli b{font-size:14px}
 .ivNote{color:#55606c;font-size:11px;margin:4px 0}
 .ivT{width:100%;border-collapse:collapse;margin:10px 0}
-.ivT th{background:var(--c1);color:#fff;text-align:left;padding:7px 8px;font-size:11px}
+.ivT th{background:var(--c1);color:var(--on);text-align:left;padding:7px 8px;font-size:11px}
 .ivT td{padding:6px 8px;border-bottom:1px solid #edf0f2;vertical-align:top}
 .ivT tbody tr:nth-child(even) td{background:#f6f9fa}
 .ivT .n{text-align:right;white-space:nowrap}
@@ -128,7 +129,7 @@ body{margin:0;background:#fff}
 .ivPh .ivSm{margin:0}
 .ivR .r{display:flex;justify-content:space-between;gap:10px;padding:3px 4px}
 .ivR .r.sm{font-size:11px;color:#55606c;padding:1px 4px 1px 14px}
-.ivR .tot{background:var(--c1);color:#fff;font-size:14px;padding:6px 8px;margin:4px 0;border-radius:2px}
+.ivR .tot{background:var(--c1);color:var(--on);font-size:14px;padding:6px 8px;margin:4px 0;border-radius:2px}
 .ivR .neg b{color:#B0573C}
 .ivSig{text-align:center;margin-top:10px;position:relative;min-height:100px}
 .ivSigT{font-weight:800;color:var(--c2);font-size:13px;border-bottom:2px solid var(--c1);display:inline-block;padding-bottom:2px}
@@ -143,13 +144,32 @@ body{margin:0;background:#fff}
 .ivStamp{position:absolute;right:90px;top:330px;transform:rotate(-14deg);border:4px double currentColor;font:900 34px/1 Arial;padding:8px 18px;border-radius:10px;opacity:.6;z-index:3;letter-spacing:2px;text-align:center}
 .ivStamp small{display:block;font:700 11px/1.3 Arial;letter-spacing:0;margin-top:3px}
 .ivStamp.paid{color:#1E7A46}.ivStamp.refund{color:#1f5fa8}.ivStamp.void{color:#c62828}
+.m-classique .ivTop,.m-moderne .ivTop,.m-epure .ivTop,.m-epure .ivBotBand{height:0;margin-bottom:0;overflow:hidden}
+.m-classique,.m-epure{padding-top:26px}.m-epure{padding-bottom:20px}
+.m-classique .ivHd{border-bottom:3px solid var(--c1);padding-bottom:12px}
+.m-classique .ivBotBand .b,.m-moderne .ivBotBand .b{display:none}
+.m-classique .ivBotBand .a{left:26px;right:26px;bottom:14px;height:3px;background:var(--c1)}
+.m-moderne .ivHd{margin:0 -26px 0;padding:24px 26px 20px;background:var(--c1);border-bottom:5px solid var(--c2)}
+.m-moderne .ivHd .ivBrand b,.m-moderne .ivHd .ivBrand small,.m-moderne .ivHd .ivTitle{color:var(--on)}
+.m-moderne .ivHd .ivBrand img{background:#fff;border-radius:8px;padding:4px}
+.m-moderne .ivHd .ivMark{background:rgba(0,0,0,.18)}
+.m-moderne .ivBotBand .a{height:10px;background:var(--c1)}
+.m-epure .ivHd{border-bottom:1px solid #d5dce1;padding-bottom:12px}
+.m-epure .ivT th{background:none;color:var(--c1);border-bottom:2px solid var(--c1)}
+.m-epure .ivT tbody tr:nth-child(even) td,.m-epure .ivCli{background:none}
+.m-epure .ivR .tot{background:none;color:var(--c1);border-top:2px solid var(--c1);border-bottom:2px solid var(--c1);border-radius:0}
 @media screen{body{padding:14px 0;background:#e9edf0}.ivx{box-shadow:0 2px 14px rgba(0,0,0,.12);border-radius:4px}}
 `;
 
-/** Facture ou proforma A4 au format du modèle IGS (document HTML complet). */
-export function invoiceHtml(D, s, { title } = {}) {
-  const c1 = s.DocumentColor || '#14B8A6';
-  const c2 = '#1B3A5C';
+/** Couleurs du document (variables CSS) et lignes ajoutées sous le slogan. */
+export const designVars = (d) => `--c1:${d.c1};--c2:${d.c2};--on:${inkOn(d.c1)}`;
+export const headLines = (d) => d.lineList.map((l) => '<br>' + esc(l)).join('');
+
+/** Facture ou proforma A4 au format choisi dans Administration › Format des documents (document HTML complet). */
+export function invoiceHtml(D, s0, { title } = {}) {
+  const des = designOf(s0, D.kind === 'quote' ? 'quote' : 'invoice');
+  const s = designSettings(s0, des.kind);
+  const docTitle = des.title && /^FACTURE( PROFORMA)?$/.test(D.title) ? des.title : D.title;
   const m = (v) => money(v, s);
   const logo = s.LogoImageURL ? absUrl(s.LogoImageURL) : '';
   const initials = String(s.BusinessName || '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase();
@@ -167,22 +187,22 @@ export function invoiceHtml(D, s, { title } = {}) {
   let words = '';
   try { const w = numberToWords(Math.round(num(D.total))); words = w.charAt(0).toUpperCase() + w.slice(1); } catch (e) { words = n0(D.total); }
   const mark = '<span class="ivMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg></span>';
-  const body = `<div class="ivx" style="--c1:${esc(c1)};--c2:${c2}">
+  const body = `<div class="ivx m-${des.model}" style="${designVars(des)}">
 <div class="ivTop"><i class="a"></i><i class="b"></i><i class="c"></i></div>
-<div class="ivWm">${logo ? `<img src="${esc(logo)}" alt="">` : esc(initials)}</div>
-<div class="ivHd"><div class="ivBrand">${logo ? `<img src="${esc(logo)}" alt="logo">` : mark}<div><b>${esc(s.BusinessName)}</b><small>${esc(tagline)}</small></div></div>
-<div class="ivTitle">${esc(D.title)}</div></div>
+${des.show.watermark ? `<div class="ivWm">${s0.LogoImageURL ? `<img src="${esc(absUrl(s0.LogoImageURL))}" alt="">` : esc(initials)}</div>` : ''}
+<div class="ivHd"><div class="ivBrand">${logo ? `<img src="${esc(logo)}" alt="logo">` : mark}<div><b>${esc(s.BusinessName)}</b><small>${esc(tagline)}${headLines(des)}</small></div></div>
+<div class="ivTitle">${esc(docTitle)}</div></div>
 <div class="ivMeta"><div>
 <div class="k"><span>${isQuote ? 'Proforma n°' : 'Facture n°'}</span><b>${esc(D.no)}</b></div><div class="k"><span>Date</span><b>${esc(D.date)}</b></div>
 ${D.until ? `<div class="k"><span>Valable jusqu'au</span><b>${esc(D.until)}</b></div>` : ''}${D.cashier ? `<div class="k"><span>${isQuote ? 'Établi par' : 'Caissier'}</span><b>${esc(D.cashier)}</b></div>` : ''}</div>
 <div class="ivCli"><span>Facturé à</span><b>${esc(D.cli.name || (D.kind === 'quote' ? 'Client de passage' : 'Client fidèle'))}</b>${D.cli.phone ? `<div>Tél. ${esc(D.cli.phone)}</div>` : ''}${D.cli.address ? `<div>${esc(D.cli.address)}</div>` : ''}</div></div>
 ${extra.length ? `<div class="ivNote">${extra.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : ''}
 <table class="ivT"><thead><tr><th style="width:36px">N°</th><th>Désignation</th><th class="n">Prix unitaire</th><th class="n">Qté</th><th class="n">Total</th></tr></thead><tbody>
-${D.items.map((it, i) => `<tr><td>${String(i + 1).padStart(2, '0')}</td><td>${esc(it.name)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</td><td class="n">${n0(it.price)}</td><td class="n">${esc(it.qty)}</td><td class="n">${n0(it.amount)}${it.disc ? `<small>remise -${n0(it.disc)}</small>` : ''}</td></tr>`).join('')}
+${D.items.map((it, i) => `<tr><td>${String(i + 1).padStart(2, '0')}</td><td>${esc(it.name)}${it.sub && des.show.lots ? `<small>${esc(it.sub)}</small>` : ''}</td><td class="n">${n0(it.price)}</td><td class="n">${esc(it.qty)}</td><td class="n">${n0(it.amount)}${it.disc ? `<small>remise -${n0(it.disc)}</small>` : ''}</td></tr>`).join('')}
 ${'<tr class="e"><td colspan="5"></td></tr>'.repeat(fill)}</tbody></table>
 <div class="ivBot"><div><b class="ivThx">Merci pour votre confiance</b>
 <div class="ivSm"><b>Conditions</b><br>${esc(terms)}</div>
-<div class="ivPh">${qrSvg(qrText, 78)}<div class="ivSm"><b>${esc(s.BusinessName)}</b>${s.Address ? '<br>' + esc(s.Address) : ''}${s.Phone ? '<br>Tél. ' + esc(s.Phone) : ''}${s.Email ? '<br>' + esc(s.Email) : ''}${ids ? '<br>' + esc(ids) : ''}</div></div></div>
+<div class="ivPh">${des.show.qr ? qrSvg(qrText, 78) : ''}<div class="ivSm"><b>${esc(s.BusinessName)}</b>${s.Address ? '<br>' + esc(s.Address) : ''}${s.Phone ? '<br>Tél. ' + esc(s.Phone) : ''}${s.Email ? '<br>' + esc(s.Email) : ''}${ids ? '<br>' + esc(ids) : ''}</div></div></div>
 <div class="ivR">
 <div class="r"><span>Sous-total</span><b>${n0(D.subtotal)}</b></div>
 ${D.discount ? `<div class="r"><span>Remise</span><b>-${n0(D.discount)}</b></div>` : ''}
@@ -192,14 +212,14 @@ ${D.ins ? `<div class="r"><span>Part ${esc(D.ins.name)} (${D.ins.rate} %)</span>
 ${D.pays.length ? `<div class="r" style="margin-top:4px"><span>${D.pays.length > 1 ? 'Règlement fractionné' : 'Payé'}</span><b>${D.pays.length > 1 ? n0(paidSum) : ''}</b></div>${D.pays.map((p) => `<div class="r sm"><span>${esc(p.mode)}</span><b>${n0(p.amount)}</b></div>`).join('')}` : ''}
 ${D.change ? `<div class="r sm"><span>Monnaie rendue</span><b>${n0(D.change)}</b></div>` : ''}
 ${D.refund ? `<div class="r neg"><span>Remboursé</span><b>-${n0(D.refund)}</b></div>` : ''}
-<div class="ivSig"><div class="ivSigT">Signature et cachet</div>${sigImagesHtml(s)}<div class="ivSigL">${esc(s.OwnerName || s.SignatureLabel || '')}${s.OwnerName && s.SignatureLabel ? ', ' + esc(s.SignatureLabel.toLowerCase()) : ''}</div></div>
+${des.show.stamp ? `<div class="ivSig"><div class="ivSigT">Signature et cachet</div>${sigImagesHtml(s)}<div class="ivSigL">${esc(s.OwnerName || s.SignatureLabel || '')}${s.OwnerName && s.SignatureLabel ? ', ' + esc(s.SignatureLabel.toLowerCase()) : ''}</div></div>` : ''}
 </div></div>
-<div class="ivWords">Arrêtée la présente ${isQuote ? 'facture proforma' : 'facture'} à la somme de : <b>${esc(words)} ${esc(cur)}</b></div>
+${des.show.words ? `<div class="ivWords">Arrêtée la présente ${isQuote ? 'facture proforma' : 'facture'} à la somme de : <b>${esc(words)} ${esc(cur)}</b></div>` : ''}
 ${D.stamp ? `<div class="ivStamp ${D.stamp.cls}">${esc(D.stamp.text)}${D.stamp.cls === 'void' && D.reason ? `<small>${esc(D.reason.slice(0, 40))}</small>` : D.stamp.cls === 'refund' && D.refund ? `<small>${esc(m(D.refund))}</small>` : ''}</div>` : ''}
 <div class="ivGrow"></div>
 ${s.ReceiptFooterText || s.Website || s.LegalMentions ? `<div class="ivFoot">${esc(s.ReceiptFooterText || '')}${s.ReceiptFooterText && s.Website ? ' · ' : ''}${esc(s.Website || '')}${s.LegalMentions ? '<br>' + esc(s.LegalMentions) : ''}</div>` : ''}
 <div class="ivBotBand"><i class="a"></i><i class="b"></i></div></div>`;
-  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>${esc(title || D.title + ' ' + D.no)}</title><style>${INVOICE_CSS}</style></head><body>${body}</body></html>`;
+  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>${esc(title || docTitle + ' ' + D.no)}</title><style>${INVOICE_CSS}</style></head><body>${body}</body></html>`;
 }
 
 /* ---------------------------------------------------------------- reçu (ticket) */
