@@ -238,6 +238,11 @@ function quoteFromJava(s) {
     items: q.items.map((it) => ({ productId: it.ProductID, name: it.ProductName, qty: it.Qty, price: it.Price, itemDiscount: it.ItemDiscount, lineTotal: it.LineTotal, unit: it.SaleUnit === 'unit' ? 'L1' : 'box', ProductID: it.ProductID, Qty: it.Qty, Price: it.Price, SaleUnit: it.SaleUnit === 'unit' ? 'L1' : 'box' }))
   };
 }
-route('GET', '/quotes', async () => ({ rows: (await java.all('/sales', { kind: 'QUOTE' }, 100, 5)).map(quoteFromJava) }));
+route('GET', '/quotes', async ({ query }) => {
+  const q = { kind: 'QUOTE' };
+  if (query.fromDate) q.from = new Date(query.fromDate + 'T00:00:00').toISOString();
+  if (query.toDate) q.to = new Date(query.toDate + 'T23:59:59.999').toISOString();
+  return { rows: (await java.all('/sales', q, 100, query.fromDate ? 50 : 5)).map(quoteFromJava) };
+});
 route('GET', '/quotes/:id', async ({ params }) => ({ quote: quoteFromJava(await java.get('/sales/' + (QUOTE_IDS[params.id] || params.id))) }));
 route('POST', '/quotes/:id/cancel', async () => { throw new Error('Une proforma ne s\'annule pas sur IGS Pharma v2 : elle expire à sa date de validité.'); });

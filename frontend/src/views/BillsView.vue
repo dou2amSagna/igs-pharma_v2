@@ -1,26 +1,25 @@
 <template>
   <PageHead title="Factures" :sub="session.permissions.seesRevenue === false ? 'Les ventes que vous avez préparées ou encaissées.' : 'Rechercher, réimprimer, annuler ou rembourser une facture.'">
     <div class="filters" style="margin:0;border:none;padding:0;background:none">
-      <div class="field"><label>Du</label><input v-model="from" type="date"></div>
-      <div class="field"><label>Au</label><input v-model="to" type="date"></div>
+      <PeriodFilter :from="from" :to="to" @change="setPeriod" />
       <div class="field"><label>Statut</label>
-        <select v-model="status"><option value="">Tous</option><option v-for="s in ['Completed', 'Void', 'Refunded', 'Partial Refund']" :key="s" :value="s">{{ statusLabel(s) }}</option></select></div>
-      <button class="btn primary" style="align-self:flex-end" @click="load"><AppIcon name="filter" :size="14" />Filtrer</button>
+        <select v-model="status" @change="load"><option value="">Tous</option><option v-for="s in ['Completed', 'Void', 'Refunded', 'Partial Refund']" :key="s" :value="s">{{ statusLabel(s) }}</option></select></div>
+      <button class="btn primary" style="align-self:flex-end" @click="load"><AppIcon name="refresh" :size="14" />Actualiser</button>
     </div>
   </PageHead>
   <div v-if="!rows" class="skel" style="height:380px"></div>
-  <!-- encaissements par mode sur la période : même calcul que le tableau de bord et la caisse -->
-  <section v-if="rows && pay && pay.length" class="payBand" aria-label="Encaissements par mode de paiement sur la période">
+  <!-- chiffre d'affaires et encaissements par mode de la période choisie : même calcul que le tableau de bord et la caisse -->
+  <section v-if="rows && kpi" class="payBand" aria-label="Chiffre d'affaires et encaissements de la période">
+    <div class="payCard tot">
+      <span class="pcL">Chiffre d'affaires {{ periodLabel }}</span>
+      <b class="pcV">{{ money(kpi.revenue, session.settings) }}</b>
+      <small>{{ fmtNum(kpi.sales) }} vente(s)<template v-if="kpi.refundAmount"> · {{ money(kpi.refundAmount, session.settings) }} de retours déduits</template></small>
+    </div>
     <div v-for="p in pay" :key="p.method" class="payCard">
       <span class="pcL"><PayModeIcon :mode="p.label" :size="16" />{{ p.label }}</span>
       <b class="pcV">{{ money(p.net, session.settings) }}</b>
       <small v-if="p.refunded">encaissé {{ money(p.received, session.settings) }} · remboursé {{ money(p.refunded, session.settings) }}</small>
       <small v-else>{{ fmtNum(p.sales) }} vente(s)</small>
-    </div>
-    <div class="payCard tot">
-      <span class="pcL">Total net</span>
-      <b class="pcV">{{ money(payTotal, session.settings) }}</b>
-      <small>{{ periodLabel }}</small>
     </div>
   </section>
   <div v-if="rows && selfCount && session.permissions.seesRevenue !== false" class="selfNote"><AppIcon name="alert" :size="15" />{{ selfCount }} vente(s) préparée(s) et encaissée(s) par la même personne sur la période. <button class="btn ghost sm" @click="onlySelf = !onlySelf">{{ onlySelf ? 'Tout afficher' : 'Les afficher' }}</button></div>
@@ -69,18 +68,20 @@ import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
 import BillViewModal from '../components/BillViewModal.vue';
 import PayModeIcon from '../components/PayModeIcon.vue';
+import PeriodFilter from '../components/PeriodFilter.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { money, fmtDate, fmtNum, statusLabel, todayStr, addDays, num } from '../utils/format.js';
+import { money, fmtDate, fmtNum, statusLabel, todayStr, num } from '../utils/format.js';
 
 const session = useSession();
 const pos = usePos();
 const ui = useUi();
 const rows = ref(null);
 const viewId = ref('');
-const from = ref(addDays(todayStr(), -30));
+// par défaut : les factures du jour
+const from = ref(todayStr());
 const to = ref(todayStr());
 const status = ref('');
 const cols = [
@@ -99,18 +100,23 @@ const shownRows = computed(() => (onlySelf.value ? rows.value.filter((r) => r.Se
 
 // encaissements par mode (profils qui voient le chiffre d'affaires) : net = encaissé moins remboursé
 const pay = ref(null);
-const payTotal = computed(() => (pay.value || []).reduce((a, p) => a + p.net, 0));
-const dmy = (d) => String(d).slice(8, 10) + '/' + String(d).slice(5, 7);
-const periodLabel = computed(() => (from.value === to.value ? 'le ' + dmy(from.value) : 'du ' + dmy(from.value) + ' au ' + dmy(to.value)));
-async function loadPay() {
-  if (session.permissions.seesRevenue === false) { pay.value = null; return; }
-  try { pay.value = (await api.get('/bills/payments', { fromDate: from.value, toDate: to.value })).rows.filter((p) => p.received || p.refunded); } catch (e) { pay.value = null; }
+const kpi = ref(null);
+const periodLabel = computed(() => (from.value === to.value ? (from.value === todayStr() ? 'du jour' : 'du ' + fmtDate(from.value)) : 'du ' + fmtDate(from.value) + ' au ' + fmtDate(to.value)));
+let asked = 0; // une période choisie pendant un chargement : seule la dernière réponse compte
+async function loadPay(turn) {
+  if (session.permissions.seesRevenue === false) { pay.value = null; kpi.value = null; return; }
+  const r = await api.get('/bills/payments', { fromDate: from.value, toDate: to.value }).catch(() => null);
+  if (turn !== asked) return;
+  pay.value = r ? r.rows.filter((p) => p.received || p.refunded) : null;
+  kpi.value = r ? r.total : null;
 }
 async function load() {
-  const r = await ui.run('Chargement...', () => api.get('/modules/bills', { fromDate: from.value, toDate: to.value, status: status.value, limit: 2000 }));
-  if (r) rows.value = r.rows;
-  loadPay();
+  const turn = ++asked;
+  const [r] = await Promise.all([
+    ui.run('Chargement...', () => api.get('/modules/bills', { fromDate: from.value, toDate: to.value, status: status.value, limit: 5000 })), loadPay(turn)]);
+  if (r && turn === asked) rows.value = r.rows;
 }
+function setPeriod(p) { from.value = p.from; to.value = p.to; kpi.value = null; pay.value = null; load(); }
 async function voidBill(b) {
   const reasons = session.listOpts('Void Reason', ['Erreur de saisie']);
   const f = await ui.form({
