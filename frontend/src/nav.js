@@ -50,9 +50,9 @@ export const NAV = [
   { accordion: 'pharmacie', label: 'La pharmacie', icon: 'pin' },
   { path: 'duties', parent: 'pharmacie', module: 'help', option: 'duties', label: 'Gardes de la pharmacie', icon: 'calendar', component: () => import('./views/DutiesView.vue') },
   { path: 'position', parent: 'pharmacie', module: 'position', label: 'Position de la pharmacie', icon: 'pin', component: () => import('./views/PositionView.vue') },
-  // IGS Dico (public/igs-dico) : médicaments, cours, dictionnaires et bibliothèque pour toute l'équipe, sans l'administration d'IGS Dico
+  // IGS Dico (public/igs-dico) : médicaments, cours, dictionnaires et bibliothèque pour toute l'équipe ; accès réglé par la
+  // console IGS (formule, suspension), l'administration d'IGS Dico est dans la console
   { accordion: 'dico', label: 'IGS Dico', icon: 'book' },
-  { path: 'dico/home', parent: 'dico', module: 'dico', label: 'Accueil IGS Dico', icon: 'home', component: DicoView },
   { path: 'dico/meds', parent: 'dico', module: 'dico', label: 'Médicaments', icon: 'pill', component: DicoView },
   { path: 'dico/subst', parent: 'dico', module: 'dico', label: 'Substitution', icon: 'swap', component: DicoView },
   { path: 'dico/patho', parent: 'dico', module: 'dico', label: 'Pathologies', icon: 'steth', component: DicoView },

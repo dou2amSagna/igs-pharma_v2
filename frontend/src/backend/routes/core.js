@@ -20,9 +20,15 @@ export async function sessionFromToken(token) {
   return withToken(token.accessToken, async () => {
     const me = token.user || await java.get('/auth/me');
     const settings = await settingsCache.load(true).catch(() => settingsCache.defaults());
-    return { token: token.accessToken, expiresAt: token.expiresAt, user: userFromMe(me), permissions: permissionsFromMe(me), settings };
+    // IGS Dico suspendu par la console (pharmacie ou utilisateur) : le menu « IGS Dico » n'apparaît pas
+    const dico = await java.get('/dico/access').catch(() => null);
+    const disabled = dico && dico.enabled === false ? ['dico'] : [];
+    return { token: token.accessToken, expiresAt: token.expiresAt, user: userFromMe(me), permissions: permissionsFromMe(me, disabled), settings };
   });
 }
+
+// IGS Dico : accès de l'utilisateur connecté (formule, suspension, niveau des contenus), relu à chaque ouverture
+route('GET', '/dico/access', () => java.get('/dico/access'));
 
 route('POST', '/auth/login', async ({ body }) => {
   const t = await java.post('/auth/login', {

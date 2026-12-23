@@ -30,11 +30,11 @@ public class AuditController {
 
     public record AuditResponse(Long id, String actorType, UUID actorId, String actorName, String action,
                                 String entityType, String entityId, Map<String, Object> details, String ipAddress,
-                                String requestId, Instant createdAt, String hash) {
+                                String requestId, Instant createdAt, String hash, UUID tenantId) {
         public static AuditResponse of(AuditEntry a) {
             return new AuditResponse(a.getId(), a.getActorType(), a.getActorId(), a.getActorName(), a.getAction(),
                     a.getEntityType(), a.getEntityId(), a.getDetails(), a.getIpAddress(), a.getRequestId(),
-                    a.getCreatedAt(), a.getHash());
+                    a.getCreatedAt(), a.getHash(), a.getTenantId());
         }
     }
 
