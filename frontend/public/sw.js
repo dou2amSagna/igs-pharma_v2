@@ -1,5 +1,6 @@
 // Service worker : garde les fichiers de l'application pour qu'elle s'ouvre même sans internet.
-// Les appels /api/ et /uploads/ ne passent JAMAIS par lui (les données hors ligne sont gérées par l'application).
+// Les appels /api/ et /uploads/ ne passent JAMAIS par lui (les données hors ligne sont gérées par l'application),
+// ni IGS Dico (/igs-dico/ : page ouverte dans un cadre, bibliothèque PDF et dictionnaires, toujours par le réseau).
 const CACHE = 'pharmpos-app-v3';
 
 self.addEventListener('install', (event) => {
@@ -32,7 +33,7 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) return;
+  if (url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/igs-dico/')) return;
   if (req.mode === 'navigate') {
     // page : réseau d'abord (nouvelle version), sinon la copie gardée
     event.respondWith(fetch(req).then((res) => {
