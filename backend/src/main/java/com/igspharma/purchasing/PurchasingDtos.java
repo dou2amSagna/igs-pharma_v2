@@ -144,6 +144,13 @@ public final class PurchasingDtos {
                             boolean retailEnabled, int unitsPerBox, String retailUnitLabel, Long retailPrice) {
     }
 
+    /** Dernière péremption enregistrée d'un article (proposée au chargement d'un BL, à vérifier). */
+    public record LastExpiry(UUID productId, LocalDate lastExpiry, String lastLot) {
+    }
+
+    public record LastExpiriesRequest(@NotNull @Size(max = 1000) List<UUID> productIds) {
+    }
+
     public record DeliveryRequest(@NotNull UUID supplierId, UUID orderId, @Size(max = 60) String supplierReference,
                                   LocalDate deliveredOn, @Size(max = 1000) String notes,
                                   List<@Valid DeliveryLineRequest> lines) {

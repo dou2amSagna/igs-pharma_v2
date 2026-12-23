@@ -7,6 +7,12 @@
       <span><b>BL à saisir ?</b> {{ blTodo }}. Les livraisons reçues pendant la caisse se saisissent avant la clôture, avec le BL prérempli de la commande.</span>
       <button class="btn secondary sm" type="button" @click="$emit('bl', shift.ShiftUUID)">Voir les BL de la caisse</button>
     </div>
+    <!-- contrôle de stock de la caisse : écarts non corrigés, transmis au titulaire à la clôture -->
+    <div v-if="ctlTodo.length" class="blRemind">
+      <AppIcon name="alert" :size="16" />
+      <span><b>{{ ctlGaps }} écart(s) de stock non corrigé(s)</b> ({{ ctlTodo.map((c) => c.number).join(', ') }} : {{ ctlNames }}).
+        À la clôture, ils sont transmis au titulaire, qui les régularisera dans Gestion des stocks. Une vente mal saisie se corrige avant (« Contrôle stock » › Revérifier les écarts).</span>
+    </div>
     <!-- fond de caisse : compté avec la recette, ou mis de côté avant de compter (selon l'usage de la pharmacie) -->
     <div class="floatBox">
       <div class="tRow"><span class="tl">Fond de caisse de départ</span><b>{{ m(opening) }}</b></div>
@@ -136,7 +142,19 @@ onMounted(async () => {
   electronic.value = { ...(r[0].summary.electronic || {}) };
   types.value = r[1].rows || [];
   loadBlTodo();
+  loadCtlTodo();
 });
+// contrôles de stock vérifiés par cette caisse, avec des écarts encore ouverts
+const ctlTodo = ref([]);
+const ctlGaps = computed(() => ctlTodo.value.reduce((a, c) => a + (c.openGaps || 0), 0));
+const ctlNames = computed(() => {
+  const names = ctlTodo.value.flatMap((c) => (c.lines || []).filter((l) => Number(l.diff) && !l.resolution).map((l) => l.productName));
+  return names.slice(0, 5).join(', ') + (names.length > 5 ? '…' : '');
+});
+async function loadCtlTodo() {
+  if (!props.shift.ShiftUUID) return;
+  try { ctlTodo.value = (await java.get('/stock/controls/review/' + props.shift.ShiftUUID)) || []; } catch (e) { ctlTodo.value = []; }
+}
 
 async function send(differenceReason) {
   ui.loading(true, 'Clôture...');

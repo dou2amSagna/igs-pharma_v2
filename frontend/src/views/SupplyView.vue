@@ -136,7 +136,9 @@
             <td data-label="Ch (détail)"><button type="button" class="chBtn" :class="{ on: l.ch.on }" :disabled="l.ch.locked || !l.productId" :title="l.ch.locked ? 'Déjà vendu au détail (réglé sur la fiche)' : 'Vendu au détail ? Cliquez pour changer'" @click="l.ch.on = !l.ch.on">{{ l.ch.on ? 'Oui' : 'Non' }}</button></td>
           </template>
           <td data-label="Lot"><input v-model="l.lot" type="text" style="width:90px"></td>
-          <td data-label="Péremption"><input v-model="l.expiry" type="date" style="width:140px"></td>
+          <td data-label="Péremption"><input v-model="l.expiry" type="date" style="width:140px" :class="{ proposed: l.expiryProposed }" :title="l.expiryProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : ''" @input="l.expiryProposed = false">
+            <small v-if="l.expiryProposed && !l.skip" class="propTxt">proposée · <button class="linkBtn" @click="l.expiryProposed = false">vérifiée</button></small>
+            <small v-else-if="!l.expiry && !l.skip && imp.mode === 'reception'" class="propTxt">sans date : en attente</small></td>
           <td data-label="Livré" v-if="rec"><button type="button" class="chBtn" :class="l.delivered ? 'on' : 'no'" :title="l.delivered ? 'Livré : entre en stock' : 'Facturé mais non livré : hors stock, avoir à réclamer'" @click="l.delivered = !l.delivered">{{ l.delivered ? 'Oui' : 'Non' }}</button></td>
           <td data-label="Total HT" v-if="rec" class="num"><b>{{ m(num(l.qty) * num(l.price)) }}</b><small v-if="!l.delivered" style="display:block;color:var(--warn-ink)">avoir attendu</small></td>
         </tr>
@@ -222,7 +224,7 @@
         <td><b>{{ it.ProductName }}</b><small style="display:block;color:var(--muted)">{{ it.Reason }}</small></td>
         <td class="num"><input v-if="ord.order.Status === 'Brouillon'" v-model.number="it.Qty" type="number" min="0" style="width:70px;text-align:right"><template v-else>{{ it.Qty }}</template></td>
         <td class="num">{{ it.ReceivedQty || 0 }}</td><td class="num">{{ m(it.UnitCost) }}</td><td class="num">{{ m(it.Qty * it.UnitCost) }}</td>
-        <template v-if="receiving"><td class="num"><input v-model.number="it.rq" type="number" min="0" style="width:70px;text-align:right"></td><td><input v-model="it.lot" type="text" style="width:90px"></td><td><input v-model="it.exp" type="date" style="width:140px"></td><td class="num"><input v-model.number="it.rp" type="number" min="0" style="width:90px;text-align:right"></td></template>
+        <template v-if="receiving"><td class="num"><input v-model.number="it.rq" type="number" min="0" style="width:70px;text-align:right"></td><td><input v-model="it.lot" type="text" style="width:90px"></td><td><input v-model="it.exp" type="date" style="width:140px" :class="{ proposed: it.expProposed }" :title="it.expProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : ''" @input="it.expProposed = false"><small v-if="it.expProposed" class="propTxt">proposée · <button class="linkBtn" @click="it.expProposed = false">vérifiée</button></small></td><td class="num"><input v-model.number="it.rp" type="number" min="0" style="width:90px;text-align:right"></td></template>
       </tr></tbody></table></div>
     <div v-if="receiving" class="fGrid" style="margin-top:10px"><div class="field"><label>N° de facture / BL</label><input v-model="recv.invoiceNo" type="text"></div><StoreModeSelect v-model="recv.storeMode" /><div class="field"><label>Date</label><input v-model="recv.date" type="date"></div></div>
     <template #footer>
@@ -328,8 +330,14 @@ async function fillCard(l) {
   l.ch = chOf(c.card || c);
   if (!l.vatRead) l.vat = num(c.vatRate);
 }
-// toute façon de rattacher une ligne (liste, recherche, fiche créée, code du fournisseur) remplit ses champs
-watch(() => (pv.value ? pv.value.lines.map((l) => l.productId).join() : ''), () => { if (pv.value) pv.value.lines.forEach(fillCard); });
+/** Lignes rattachées à une autre fiche : la dernière péremption enregistrée pour ce produit est proposée (une requête pour toutes). */
+function proposeFor(lines) {
+  const todo = lines.filter((l) => l.expOf !== l.productId);
+  todo.forEach((l) => { if (l.expiryProposed) { l.expiry = ''; l.expiryProposed = false; } l.expOf = l.productId; });
+  proposeExpiries(todo.filter((l) => l.productId && !l.created), 'expiry', 'expiryProposed');
+}
+// toute façon de rattacher une ligne (liste, recherche, fiche créée, code du fournisseur) remplit ses champs et sa péremption proposée
+watch(() => (pv.value ? pv.value.lines.map((l) => l.productId).join() : ''), () => { if (pv.value) { pv.value.lines.forEach(fillCard); proposeFor(pv.value.lines); } });
 /** Fiche existante au nom proche (non retenue d'office : un mot ou un dosage de la fiche manque sur le BL), à confirmer. */
 const nearOf = (l) => (!l.isNew && l.suggestions && l.suggestions[0] && l.suggestions[0].score >= 0.5 ? l.suggestions[0] : null);
 const toCheck = computed(() => missingLines.value.filter((l) => nearOf(l)).length);
@@ -377,10 +385,33 @@ async function setStatus(status) {
   const ok = await ui.run('Enregistrement...', async () => { await api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/status', { status }); return true; });
   if (ok) { openOrder(ord.value.order.OrderID); loadOrders(); }
 }
-function startReceive() { ord.value.items.forEach((i) => { i.rq = Math.max(0, i.Qty - (i.ReceivedQty || 0)); i.rp = i.UnitCost; i.lot = ''; i.exp = ''; }); recv.invoiceNo = ''; recv.date = todayStr(); receiving.value = true; }
+function startReceive() {
+  ord.value.items.forEach((i) => { i.rq = Math.max(0, i.Qty - (i.ReceivedQty || 0)); i.rp = i.UnitCost; i.lot = ''; i.exp = ''; i.expProposed = false; });
+  recv.invoiceNo = ''; recv.date = todayStr(); receiving.value = true;
+  proposeExpiries(ord.value.items, 'exp', 'expProposed');
+}
+/**
+ * Lignes sans péremption : la dernière date enregistrée pour le produit est proposée (marquée « proposée » jusqu'à ce
+ * qu'on la retouche ou la confirme), pour ne pas enregistrer de lignes sans date.
+ */
+async function proposeExpiries(rows, key, flag) {
+  const empty = rows.filter((r) => !r[key] && (r.productId || r.ProductID));
+  if (!empty.length) return;
+  const lx = await api.post('/purchases/last-expiries', { productIds: empty.map((r) => r.productId || r.ProductID) }).catch(() => null);
+  if (!lx) return;
+  empty.forEach((r) => { const x = lx.map[r.productId || r.ProductID]; if (x && x.expiry && !r[key]) { r[key] = x.expiry; r[flag] = true; } });
+}
+/** Confirmation des dates proposées non retouchées ; false = l'utilisateur veut les vérifier. */
+async function confirmProposed(rows, key, flag, name) {
+  const left = rows.filter((r) => r[flag] && r[key]);
+  if (!left.length) return true;
+  return ui.confirm('Péremptions proposées à vérifier', left.length + ' ligne(s) gardent la dernière péremption enregistrée, sans retouche : '
+    + left.map((r) => name(r) + ' (' + fmtDate(r[key]) + ')').join(', ') + '. Vérifiez-les sur les boîtes : si elles sont justes, enregistrez ; sinon corrigez-les.', 'Dates vérifiées : enregistrer');
+}
 async function doReceive() {
   const lines = ord.value.items.filter((i) => num(i.rq) > 0).map((i) => ({ productId: i.ProductID, qty: num(i.rq), price: num(i.rp), factor: i.Factor, lot: i.lot, expiry: i.exp }));
   if (!lines.length) { ui.toast('Saisissez au moins une quantité livrée.', true); return; }
+  if (!(await confirmProposed(ord.value.items.filter((i) => num(i.rq) > 0), 'exp', 'expProposed', (i) => i.ProductName || ''))) return;
   const r = await ui.run('Réception...', () => api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/receive', { invoiceNo: recv.invoiceNo, date: recv.date, storeMode: recv.storeMode, lines }));
   if (r) { ui.toast('Réception ' + r.purchaseId + ' enregistrée : stock mis à jour.'); openOrder(ord.value.order.OrderID); loadOrders(); }
 }
@@ -474,11 +505,12 @@ async function preview() {
   const r = await ui.run(imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
   if (!r) return;
   // produit non reconnu : désignation de la future fiche (celle du référentiel si le code y figure), prix de vente proposé
-  r.lines.forEach((l) => { l.newName = l.refName || l.name; l.newSale = ''; l.created = false;
+  r.lines.forEach((l) => { l.newName = l.refName || l.name; l.newSale = ''; l.created = false; l.expiryProposed = false; l.expOf = undefined;
     Object.assign(l, { delivered: true, salePrice: '', catalogSale: 0, ch: chOf(null), cardOf: null, vatRead: l.vat !== null, vat: l.vat === null ? 0 : l.vat }); });
   await pos.ensureCatalog().catch(() => {});
   pv.value = r; showText.value = false;
   pv.value.lines.forEach(fillCard);
+  proposeFor(pv.value.lines);
   if (r.mapping && Object.keys(r.mapping).length) imp.mapping = { ...r.mapping };
   if (r.head.supplierId) imp.supplierId = r.head.supplierId;
   if (r.head.invoiceNo) imp.invoiceNo = r.head.invoiceNo;
@@ -551,6 +583,7 @@ async function confirm() {
   if (badCh) { ui.toast((badCh.productName || badCh.name) + ' : ' + chError(badCh.ch) + '.', true); return; }
   const newPrices = rec.value && canPrice.value ? lines.filter((l) => l.delivered && num(l.salePrice) > 0 && num(l.salePrice) !== l.catalogSale).length : 0;
   const msg = imp.mode === 'count' ? `Le stock de <b>${lines.length}</b> produit(s) sera mis à la quantité du fichier (écarts tracés).` : `Entrée en stock de <b>${lines.length}</b> ligne(s) pour <b>${m(impTot.value.ht + impTot.value.vat)}</b> TTC.${newPrices ? `<br>Prix public changé sur <b>${newPrices}</b> fiche(s).` : ''}${impTot.value.missing ? `<br>Non livré : ${m(impTot.value.missing)} à réclamer en avoir.` : ''}`;
+  if (imp.mode === 'reception' && !(await confirmProposed(lines, 'expiry', 'expiryProposed', (l) => l.productName || l.name))) return;
   if (!(await ui.confirm('Valider l\'import', msg, 'Valider'))) return;
   const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, fileName: imp.fileName, reference: imp.fileName, storeMode: imp.storeMode,
     lines: lines.map((l) => ({ ...l, salePrice: canPrice.value ? num(l.salePrice) : 0, ch: undefined, ...chBody(l.ch, canPrice.value) })) }));
@@ -572,6 +605,9 @@ onMounted(() => { loadSuppliers(); loadAi(); const k = props.hub || route.query.
 </script>
 
 <style scoped>
+input.proposed { background: var(--warn-bg); border-style: dashed; }
+.propTxt { display: block; font-size: 11px; color: var(--warn-ink); }
+.propTxt .linkBtn { font-size: 11px; }
 /* BL chargé : tous les champs de la saisie manuelle, sur deux rangées par produit (nom et fiche, puis les valeurs) */
 .impTbl.full, .impTbl.full tbody { display: block; }
 .impTbl.full thead { display: none; }

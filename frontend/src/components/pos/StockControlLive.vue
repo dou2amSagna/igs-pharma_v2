@@ -38,7 +38,7 @@
             <button v-for="p in hits" :key="p.ProductID" type="button" @click="addProducts([p.ProductID]); q = ''">{{ p.ProductName }} <small>{{ p.RackLocation || '' }}</small></button>
           </div>
         </div>
-        <button v-if="lv.referenceSessionId" class="btn secondary sm" type="button" :disabled="busy" @click="addSold"><AppIcon name="cart" :size="13" />Reprendre les produits vendus</button>
+        <button v-if="lv.referenceSessionId" class="btn secondary sm" type="button" :disabled="busy" @click="addSold"><AppIcon name="cart" :size="13" />Reprendre les produits vendus ou reçus (BL)</button>
       </div>
 
       <div class="seg filt">
@@ -74,7 +74,8 @@
       </table>
     </template>
     <template v-else>
-      <StockGapResult v-model:control="done" note="Les téléphones sont déconnectés." />
+      <StockControlResult :control="done" @update="done = $event" />
+      <p class="fHint" style="margin:8px 0 0">Les téléphones sont déconnectés.</p>
     </template>
     <template #footer>
       <template v-if="!done">
@@ -93,7 +94,7 @@
 import { ref as vref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
-import StockGapResult from './StockGapResult.vue';
+import StockControlResult from './StockControlResult.vue';
 import { java } from '../../api.js';
 import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
@@ -225,7 +226,7 @@ async function disconnect(c) {
 async function closeCtl() {
   const todo = lv.value.itemsCount - lv.value.countedCount;
   const phones = lv.value.counters.filter((c) => c.via === 'phone' && !c.disconnected && !c.finished).map((c) => esc(c.name));
-  let msg = lv.value.countedCount + ' produit(s) compté(s) : les écarts avec le stock du logiciel sont signalés au titulaire, puis les téléphones sont déconnectés.';
+  let msg = lv.value.countedCount + ' produit(s) compté(s) : les écarts avec le stock du logiciel s\'affichent pour vérifier et corriger les ventes (le stock n\'est pas modifié), puis les téléphones sont déconnectés.';
   if (todo) msg += '<br><b>' + todo + ' produit(s) pas encore compté(s)</b> : ils seront retirés du contrôle.';
   if (phones.length) msg += '<br><b>' + phones.join(', ') + '</b> n\'a pas encore indiqué avoir terminé.';
   if (!(await ui.confirm('Valider le contrôle ' + lv.value.number, msg, 'Valider'))) return;
@@ -233,7 +234,7 @@ async function closeCtl() {
   try {
     const r = await java.post('/stock/controls/' + props.id + '/close', { dropUncounted: todo > 0 });
     done.value = r;
-    ui.toast(r.status === 'OK' ? 'Stock conforme.' : 'Écart constaté : régularisez ou gardez le stock.', r.status !== 'OK');
+    ui.toast(r.status === 'OK' ? 'Stock conforme.' : r.confirmed ? 'Écart signalé au titulaire.' : 'Écarts à vérifier : corrigez les ventes mal saisies puis revérifiez.', r.status !== 'OK');
   } catch (e) { ui.error(e); } finally { busy.value = false; }
 }
 async function cancelCtl() {

@@ -85,7 +85,8 @@ public class ShelfReserveController {
 
     // ------------------------------------------------------------ contrôles de stock (caisse)
 
-    @Operation(summary = "Contrôle de stock : recomptage de quelques articles (rayon ou total) ; écarts signalés au titulaire")
+    @Operation(summary = "Contrôle de stock : recomptage de quelques articles (rayon ou total), sans toucher au stock ; écarts "
+            + "vérifiés par la caisse puis transmis au titulaire à sa fermeture")
     @PostMapping("/controls")
     @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_stock:adjust')")
     public StockControlService.ControlResponse createControl(@Valid @RequestBody StockControlService.ControlRequest req) {
@@ -119,6 +120,29 @@ public class ShelfReserveController {
     @PreAuthorize("hasAnyAuthority('PERM_stock:read','PERM_inventory:validate','PERM_pos:sell')")
     public StockControlService.ControlResponse control(@PathVariable UUID id) {
         return controls.get(id);
+    }
+
+    @Operation(summary = "Revérifier les écarts d'un contrôle après correction des ventes : écart disparu = corrigé à la caisse "
+            + "(aucun mouvement de stock)")
+    @PostMapping("/controls/{id}/recheck")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_stock:adjust')")
+    public StockControlService.ControlResponse recheckControl(@PathVariable UUID id,
+                                                              @Valid @RequestBody StockControlService.RecheckRequest req) {
+        return controls.recheck(id, req);
+    }
+
+    @Operation(summary = "Contrôles encore vérifiés par une caisse ouverte (écarts non corrigés, transmis au titulaire à sa fermeture)")
+    @GetMapping("/controls/review/{sessionId}")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_stock:adjust')")
+    public List<StockControlService.ControlResponse> reviewedBySession(@PathVariable UUID sessionId) {
+        return controls.reviewedBy(sessionId);
+    }
+
+    @Operation(summary = "Ventes des produits en écart pendant la caisse du contrôle (à vérifier, à corriger si mal saisies)")
+    @GetMapping("/controls/{id}/sales")
+    @PreAuthorize("hasAnyAuthority('PERM_stock:read','PERM_inventory:validate','PERM_pos:sell')")
+    public List<StockControlService.GapSale> controlSales(@PathVariable UUID id) {
+        return controls.gapSales(id);
     }
 
     @Operation(summary = "Écarts de stock constatés à la caisse (ouverts par défaut)")

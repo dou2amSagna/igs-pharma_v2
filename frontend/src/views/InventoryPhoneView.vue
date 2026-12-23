@@ -68,9 +68,9 @@
             </template>
             <p class="hint">0 veut dire « vérifié, absent ».<template v-if="(item.packs || []).length"> Total : {{ totalTxt }}</template></p>
             <!-- péremption : date du lot, sinon celle proposée pour l'inventaire ; le compteur l'ajuste en lisant la boîte -->
-            <label>Péremption lue sur la boîte (mois / année)</label>
-            <input v-model="exp" type="month" placeholder="AAAA-MM">
-            <p v-if="!item.expiryDate && exp && exp === (st.inventory.DefaultExpiry || '').slice(0, 7)" class="hint">Date proposée par défaut : ajustez-la si la boîte indique autre chose.</p>
+            <label>Péremption lue sur la boîte (jj / mm / aaaa)</label>
+            <DateField v-model="exp" v-model:incomplete="expBad" big />
+            <p v-if="exp === NOT_READ" class="hint">{{ notReadHint(item.expiryDate) }}</p>
             <template v-if="prevMine.length">
               <button class="btn primary big" @click="replaceMine(totalBoxes)">Remplacer mon comptage ({{ fmt(prevMine[prevMine.length - 1].Qty) }})</button>
               <button class="btn secondary big" @click="send(totalBoxes)">Ajouter : boîtes rangées ailleurs</button>
@@ -135,7 +135,7 @@
       <b>Déclarer un lot</b>
       <label>Médicament</label><input v-model="declOpen.name" list="pl" type="text"><datalist id="pl"><option v-for="p in st.products" :key="p.ProductID" :value="p.ProductName" /></datalist>
       <label>N° de lot (facultatif)</label><input v-model="declOpen.lotNo" type="text">
-      <label>Péremption</label><input v-model="declOpen.expiryDate" type="date">
+      <label>Péremption (jj / mm / aaaa)</label><DateField v-model="declOpen.expiryDate" v-model:incomplete="declOpen.bad" big />
       <div class="row2"><button class="btn secondary" @click="declOpen = null">Annuler</button><button class="btn primary" @click="saveDecl">Ajouter et compter</button></div>
     </div></div>
     <!-- corriger / recompter un de mes comptages : quantité et péremption -->
@@ -144,7 +144,8 @@
       <p>{{ fixOpen.mode === 'recount' ? 'Nouveau comptage, à l\'heure de maintenant.' : 'Erreur de saisie : l\'heure du comptage est gardée.' }}</p>
       <label>Boîtes</label>
       <div class="qty"><button @click="fixOpen.qty = Math.max(0, num(fixOpen.qty) - 1)">−</button><input v-model.number="fixOpen.qty" type="number" min="0" step="any" inputmode="decimal"><button @click="fixOpen.qty = num(fixOpen.qty) + 1">+</button></div>
-      <label>Péremption lue sur la boîte (mois / année)</label><input v-model="fixOpen.exp" type="month" placeholder="AAAA-MM">
+      <label>Péremption lue sur la boîte (jj / mm / aaaa)</label><DateField v-model="fixOpen.exp" v-model:incomplete="fixOpen.bad" big />
+      <p v-if="fixOpen.exp === NOT_READ" class="hint">01/01/2000 : péremption du comptage inchangée.</p>
       <div class="row2"><button class="btn secondary" @click="fixOpen = null">Annuler</button><button class="btn primary" @click="saveFix">Enregistrer</button></div>
     </div></div>
     <div v-if="unknownOpen" class="sheet"><div class="box">
@@ -152,7 +153,7 @@
       <label>Nom lu sur la boîte</label><input v-model="unknownOpen.name" type="text">
       <label>Code-barres</label><input v-model="unknownOpen.barcode" type="text">
       <label>Lot</label><input v-model="unknownOpen.lotNo" type="text">
-      <label>Péremption</label><input v-model="unknownOpen.expiryDate" type="date">
+      <label>Péremption (jj / mm / aaaa)</label><DateField v-model="unknownOpen.expiryDate" v-model:incomplete="unknownOpen.bad" big />
       <label>Boîtes</label><input v-model.number="unknownOpen.qty" type="number" min="0">
       <label>Zone</label><input v-model="unknownOpen.zone" type="text">
       <div class="row2"><button class="btn secondary" @click="unknownOpen = null">Annuler</button><button class="btn primary" @click="saveUnknown">Signaler</button></div>
@@ -166,6 +167,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute } from 'vue-router';
 import { API_ORIGIN } from '../utils/format.js';
 import { describeStock } from '../utils/packaging.js';
+import DateField from '../components/DateField.vue';
 
 const ST = { Counting: 'En cours', ToValidate: 'Fermé', Validated: 'Validé', Cancelled: 'Annulé' };
 const route = useRoute();
@@ -197,8 +199,11 @@ const prevMine = computed(() => prevSame.value.filter((c) => c.Mine));
 const prevOther = computed(() => (item.value ? prev.value.filter((c) => c.ItemID !== item.value.itemId) : []));
 // quantité préremplie à 1 (la boîte qu'on a en main) et péremption préremplie (date du lot, sinon celle de l'inventaire)
 const qty = ref(1);
-const exp = ref('');
-let expBase = '';
+// péremption en jj / mm / aaaa préremplie à 01/01/2000 = « non lue » : le lot garde sa date (ou prend celle proposée)
+const NOT_READ = '2000-01-01';
+const exp = ref(NOT_READ);
+const expBad = ref(false);
+let expLot = '';
 const sub = ref([]);
 const ended = ref('');
 const fixOpen = ref(null);
@@ -227,19 +232,22 @@ const saveQ = () => { try { localStorage.setItem(QKEY, JSON.stringify(queue.valu
 const say = (m) => { toast.value = m; setTimeout(() => { toast.value = ''; }, 2200); };
 /** 2027-05-31 -> « 05/2027 » (les boîtes portent le mois et l'année). */
 const monthTxt = (v) => (v && v.length >= 7 ? v.slice(5, 7) + '/' + v.slice(0, 4) : '');
+const dayTxt = (v) => (v && v.length >= 10 ? v.slice(8, 10) + '/' + v.slice(5, 7) + '/' + v.slice(0, 4) : '');
+/** Ce que veut dire 01/01/2000 laissé tel quel, pour ce lot. */
+function notReadHint(lotDate) {
+  if (lotDate) return 'Date du logiciel : ' + dayTxt(lotDate) + '. Laissez 01/01/2000 si la boîte n\'est pas lue : le lot garde sa date.';
+  const def = st.value && st.value.inventory.DefaultExpiry;
+  return def ? 'Lot sans date : laissez 01/01/2000 pour lui donner la date proposée (' + monthTxt(def) + '), ou tapez celle de la boîte.'
+    : 'Lot sans date : tapez la date lue sur la boîte.';
+}
 /**
- * Péremption saisie -> valeur envoyée : '' (sans date), la date exacte du lot si le mois n'a pas changé, sinon AAAA-MM
- * (fin du mois). « 05/2027 » ou « 05/27 » tapés au clavier sont acceptés ; null si illisible.
+ * Péremption saisie -> valeur envoyée : 01/01/2000 (non lue) = '' (le lot garde sa date) ou, lot sans date, la date
+ * proposée pour l'inventaire ; sinon la date tapée (AAAA-MM-JJ). null si la date est incomplète ou n'existe pas.
  */
-function expiryToSend(v, base) {
-  let s = String(v || '').trim();
-  if (!s) return '';
-  let m = s.match(/^(\d{1,2})[/.-](\d{4}|\d{2})$/);
-  if (m) s = (m[2].length === 2 ? '20' + m[2] : m[2]) + '-' + m[1].padStart(2, '0');
-  m = s.match(/^(\d{4})-(\d{2})(-\d{2})?$/);
-  if (!m || Number(m[1]) < 2000 || Number(m[1]) > 2099 || Number(m[2]) < 1 || Number(m[2]) > 12) return null;
-  const month = m[1] + '-' + m[2];
-  return base && base.slice(0, 7) === month ? base : m[3] ? s : month;
+function expiryToSend(v, bad, lotDate) {
+  if (bad) return null;
+  if (!v || v === NOT_READ) return lotDate ? '' : (st.value.inventory.DefaultExpiry || '');
+  return v;
 }
 
 /** Serveur Java : /api/v1/public/inventory-phone/… (jeton du compteur dans l'en-tête X-Counter-Token). */
@@ -312,8 +320,8 @@ function openItem(x) {
   const mine = st.value.counter.zones;
   zone.value = x.zone && (!mine.length || mine.includes(x.zone)) ? x.zone : (zone.value || x.zone || 'Rayon');
   qty.value = 1;
-  expBase = x.expiryDate || (st.value.inventory.DefaultExpiry || '');
-  exp.value = expBase.slice(0, 7);
+  expLot = x.expiryDate || '';
+  exp.value = NOT_READ;
   sub.value = (x.packs || []).map(() => '');
   prev.value = [];
   sentHere.value = sentIds.has(x.itemId);
@@ -331,8 +339,8 @@ function toggleBoxMode() {
 /** Le comptage reste sur le téléphone tant que l'ordinateur ne l'a pas reçu (même si le Wi-Fi coupe). */
 function send(n) {
   if (n === '' || n === null || num(n) < 0) { say('Saisissez le nombre de boîtes.'); return; }
-  const expiryDate = expiryToSend(exp.value, expBase);
-  if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
+  const expiryDate = expiryToSend(exp.value, expBad.value, expLot);
+  if (expiryDate === null) { say('Péremption incomplète : jour, mois et année, ex. 31/05/2027.'); return; }
   const done = item.value;
   queue.value.push({ itemId: done.itemId, qty: num(n), zone: zone.value, expiryDate, clientKey: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
   sentIds.add(done.itemId);
@@ -345,8 +353,8 @@ function send(n) {
 /** Mêmes boîtes recomptées : le dernier comptage de cette personne est remplacé (pas de doublon). */
 async function replaceMine(n) {
   if (n === '' || n === null || num(n) < 0) { say('Saisissez le nombre de boîtes.'); return; }
-  const expiryDate = expiryToSend(exp.value, expBase);
-  if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
+  const expiryDate = expiryToSend(exp.value, expBad.value, expLot);
+  if (expiryDate === null) { say('Péremption incomplète : jour, mois et année, ex. 31/05/2027.'); return; }
   const last = prevMine.value[prevMine.value.length - 1];
   try {
     await call('PUT', '/inv-phone/entries/' + last.EntryID, { qty: num(n), mode: 'recount', expiryDate });
@@ -394,26 +402,29 @@ async function flush() {
     else if (e.status && e.status !== 409) say(e.message);
   } finally { flushing = false; }
 }
-function fix(e, mode) { fixOpen.value = { e, mode, qty: e.Qty, exp: (e.ExpiryDate || '').slice(0, 7) }; }
+function fix(e, mode) { fixOpen.value = { e, mode, qty: e.Qty, exp: e.ExpiryDate ? e.ExpiryDate.slice(0, 10) : NOT_READ, bad: false }; }
 async function saveFix() {
   const f = fixOpen.value;
   if (f.qty === '' || num(f.qty) < 0) { say('Saisissez le nombre de boîtes.'); return; }
-  const expiryDate = expiryToSend(f.exp, f.e.ExpiryDate);
-  if (expiryDate === null) { say('Péremption illisible : mois et année, ex. 05/2027.'); return; }
+  if (f.bad) { say('Péremption incomplète : jour, mois et année, ex. 31/05/2027.'); return; }
+  // 01/01/2000 : péremption inchangée (null) ; sinon la date tapée
+  const expiryDate = !f.exp || f.exp === NOT_READ ? null : f.exp;
   try { await call('PUT', '/inv-phone/entries/' + f.e.EntryID, { qty: num(f.qty), mode: f.mode, expiryDate }); fixOpen.value = null; say('Comptage corrigé.'); refresh(); } catch (err) { say(err.message); }
 }
 function other(e) { const x = st.value.items.find((i) => i.itemId === e.ItemID); if (x) { openItem(x); zone.value = ''; } }
 async function answer(a, inCount) { try { await call('POST', '/inv-phone/sale-answer', { ledgerId: a.ledgerId, inCount }); refresh(); } catch (e) { say(e.message); } }
 function declare(productId) {
   const p = productId && st.value.products.find((x) => x.ProductID === productId);
-  declOpen.value = { name: p ? p.ProductName : '', lotNo: '', expiryDate: '' };
+  declOpen.value = { name: p ? p.ProductName : '', lotNo: '', expiryDate: NOT_READ, bad: false };
   choices.value = null;
 }
 async function saveDecl() {
   const p = st.value.products.find((x) => x.ProductName === declOpen.value.name);
   if (!p) { say('Choisissez le médicament dans la liste.'); return; }
   try {
-    const r = await call('POST', '/inv-phone/lots', { productId: p.ProductID, lotNo: declOpen.value.lotNo, expiryDate: declOpen.value.expiryDate });
+    if (declOpen.value.bad) { say('Péremption incomplète : jour, mois et année, ex. 31/05/2027.'); return; }
+    const de = declOpen.value.expiryDate === NOT_READ ? '' : declOpen.value.expiryDate;
+    const r = await call('POST', '/inv-phone/lots', { productId: p.ProductID, lotNo: declOpen.value.lotNo, expiryDate: de });
     declOpen.value = null;
     await refresh();
     const x = st.value.items.find((i) => i.itemId === r.itemId) || r.item;
@@ -421,7 +432,11 @@ async function saveDecl() {
   } catch (e) { say(e.message); }
 }
 async function saveUnknown() {
-  try { await call('POST', '/inv-phone/unknowns', unknownOpen.value); unknownOpen.value = null; say('Signalé au responsable.'); } catch (e) { say(e.message); }
+  const u = unknownOpen.value;
+  if (u.bad) { say('Péremption incomplète : jour, mois et année, ex. 31/05/2027.'); return; }
+  const { bad, ...body } = u;
+  if (body.expiryDate === NOT_READ) body.expiryDate = '';
+  try { await call('POST', '/inv-phone/unknowns', body); unknownOpen.value = null; say('Signalé au responsable.'); } catch (e) { say(e.message); }
 }
 async function finish() {
   await flush();
@@ -459,7 +474,7 @@ function onCode(text) {
     return;
   }
   stopCam();
-  if (!p) { unknownOpen.value = { name: '', barcode: code, lotNo: g ? g.lot || '' : '', expiryDate: g ? g.expiry || '' : '', qty: 1, zone: zone.value }; return; }
+  if (!p) { unknownOpen.value = { name: '', barcode: code, lotNo: g ? g.lot || '' : '', expiryDate: g && g.expiry ? g.expiry : NOT_READ, bad: false, qty: 1, zone: zone.value }; return; }
   const lots = st.value.items.filter((x) => x.productId === p.ProductID);
   if (g && (g.lot || g.expiry)) {
     const hit = lots.find((x) => (!g.lot || x.lotNo === g.lot) && (!g.expiry || x.expiryDate === g.expiry));

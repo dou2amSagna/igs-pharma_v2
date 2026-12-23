@@ -129,6 +129,8 @@ public class CashSessionService {
     private final NotificationService notifications;
     private final AuditService audit;
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
+    /** Contrôles de stock vérifiés par la caisse : écarts restants transmis au titulaire à sa fermeture. */
+    private final org.springframework.beans.factory.ObjectProvider<com.igspharma.stock.StockControlService> stockControls;
 
     @Transactional
     public SessionResponse open(OpenRequest req, SellerContext seller) {
@@ -257,6 +259,7 @@ public class CashSessionService {
                 req.differenceReason()), seller.userId(), "CashSession", s.getId().toString(),
                 com.igspharma.whatsapp.WhatsAppAttachments.CASH_REPORT, s.getId().toString());
         closeEmail(s, summary, expected, counted, difference, req.differenceReason());
+        confirmStockControls(s.getId());
         audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "expected", expected, "counted", counted, "difference", difference, "floatIncluded", floatIncluded,
                 "floatSetAside", setAside));
@@ -307,10 +310,19 @@ public class CashSessionService {
             notifications.notifyUser(s.getCashierId(), "CASH_SESSION_FORCE_CLOSED", "Caisse " + s.getNumber() + " fermée",
                     "Votre caisse restée ouverte a été fermée par " + seller.name() + " : " + reason, "/shifts");
         }
+        confirmStockControls(s.getId());
         audit.record("CASH_SESSION_FORCE_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "cashier", s.getCashierName() == null ? "" : s.getCashierName(), "expected", expected, "counted", cash,
                 "countedUnknown", !counted, "difference", difference, "reason", reason));
         return toResponse(s);
+    }
+
+    /** Écarts des contrôles de stock vérifiés par cette caisse, non corrigés : transmis au titulaire (Écarts de stock). */
+    private void confirmStockControls(UUID sessionId) {
+        com.igspharma.stock.StockControlService c = stockControls.getIfAvailable();
+        if (c != null) {
+            c.confirmForSession(sessionId);
+        }
     }
 
     /** Correction par le titulaire (fond d'ouverture ou comptage de clôture) : motif obligatoire, valeur d'origine gardée. */

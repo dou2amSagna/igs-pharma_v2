@@ -3,8 +3,9 @@
   <AppModal v-else title="Contrôle de stock après vente" icon="box" size="lg" sticky @close="$emit('close')">
     <template v-if="!done">
       <p class="fHint" style="margin-top:0">Cherchez le produit par son libellé, son code ou son code-barres, comptez les boîtes et saisissez la quantité (0 si aucun).
-        Le stock du logiciel n'est pas affiché : vous comptez « à l'aveugle ». À la validation, l'écart s'affiche : <b>Régulariser</b> (le compté devient le stock) ou <b>Garder</b> (stock du logiciel inchangé).
-        <b>Inventaire rapide</b> : reprenez les produits vendus pendant la caisse en cours ou la dernière caisse fermée (l'équipe du matin vérifie, avant d'ouvrir, ce qu'a vendu l'équipe du soir, et inversement).
+        Le stock du logiciel n'est pas affiché : vous comptez « à l'aveugle ». <b>Le contrôle ne modifie pas le stock</b> : à la validation, la liste des écarts s'affiche pour vérifier
+        et corriger les ventes mal saisies ; les écarts encore là à la fermeture de la caisse passent au titulaire, qui les régularise dans <b>Gestion des stocks › Écarts de stock</b>.
+        <b>Inventaire rapide</b> : reprenez les produits vendus ou reçus (BL) pendant la caisse en cours ou la dernière caisse fermée (l'équipe du matin vérifie, avant d'ouvrir, ce qu'a vendu l'équipe du soir, et inversement).
         <b>À plusieurs</b> : « Compter à plusieurs » ouvre un contrôle commun ; on ajoute des compteurs par QR code (téléphone) ou depuis un autre poste.</p>
       <div v-for="o in openCtls" :key="o.id" class="joinBar">
         <AppIcon name="users" :size="16" />
@@ -25,17 +26,17 @@
       </div>
       <div class="sessBar">
         <button v-if="current" class="btn secondary sm" type="button" :disabled="!current.products || loading" :title="current.label" @click="addSession(current)">
-          <AppIcon name="cart" :size="13" />+ Produits vendus dans cette caisse ({{ current.products }})</button>
+          <AppIcon name="cart" :size="13" />+ Produits vendus ou reçus (BL) dans cette caisse ({{ current.products }})</button>
         <button v-if="lastClosed" class="btn secondary sm" type="button" :disabled="!lastClosed.products || loading" :title="lastClosed.label" @click="addSession(lastClosed)">
-          <AppIcon name="clock" :size="13" />+ Produits vendus pendant la dernière caisse fermée ({{ lastClosed.products }})</button>
+          <AppIcon name="clock" :size="13" />+ Produits vendus ou reçus pendant la dernière caisse fermée ({{ lastClosed.products }})</button>
         <select v-if="others.length" class="sessSel" :disabled="loading" @change="pickOther">
           <option value="">Autre caisse…</option>
           <option v-for="s in others" :key="s.id" :value="s.id" :disabled="!s.products">{{ cap(s.label) }} ({{ s.products }} produit{{ s.products > 1 ? 's' : '' }})</option>
         </select>
         <small v-if="lastClosed && !current" class="muted">{{ cap(lastClosed.label) }}</small>
-        <small v-if="!sessions.length && sessionsLoaded" class="muted">Aucune caisse récente avec des ventes.</small>
+        <small v-if="!sessions.length && sessionsLoaded" class="muted">Aucune caisse récente avec des ventes ou des BL.</small>
       </div>
-      <div v-if="refSession" class="refChip"><AppIcon name="info" :size="13" />Contrôle des produits vendus pendant la {{ refSession.label }}
+      <div v-if="refSession" class="refChip"><AppIcon name="info" :size="13" />Contrôle des produits vendus ou reçus pendant la {{ refSession.label }}
         <button class="rowBtn" type="button" title="Ne plus rattacher le contrôle à cette caisse" @click="refSession = null"><AppIcon name="x" :size="12" /></button></div>
       <div v-if="!lines.length" class="empty" style="padding:18px"><div class="eIc"><AppIcon name="box" :size="28" /></div>Aucun produit à contrôler.</div>
       <table v-else class="dt">
@@ -52,7 +53,7 @@
       </table>
     </template>
     <template v-else>
-      <StockGapResult v-model:control="done" />
+      <StockControlResult :control="done" @update="done = $event" />
     </template>
     <template #footer>
       <template v-if="!done">
@@ -73,7 +74,7 @@ import { ref as vref, computed, nextTick, onMounted } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
 import StockControlLive from './StockControlLive.vue';
-import StockGapResult from './StockGapResult.vue';
+import StockControlResult from './StockControlResult.vue';
 import { java } from '../../api.js';
 import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
@@ -143,7 +144,8 @@ async function addSession(s) {
       if (addLine(x.productId, p ? p.ProductName : x.productName, p ? p.RackLocation : x.rack, p)) n++;
     });
     refSession.value = s;
-    ui.toast(n ? n + ' produit(s) vendu(s) ajouté(s) : comptez-les.' : 'Ces produits sont déjà dans la liste.');
+    const got = (list || []).filter((x) => x.received > 0).length;
+    ui.toast(n ? n + ' produit(s) ajouté(s)' + (got ? ' dont ' + got + ' reçu(s) par BL' : '') + ' : comptez-les.' : 'Ces produits sont déjà dans la liste.');
     nextTick(() => { const i = lines.value.findIndex((l) => l.cnt === ''); if (i >= 0 && inputs.value[i]) inputs.value[i].focus(); });
   } catch (e) { ui.error(e); } finally { loading.value = false; }
 }
@@ -169,7 +171,7 @@ async function save() {
     const r = await ui.run('Enregistrement du contrôle...', () => java.post('/stock/controls', { scope: scope.value, sessionId: myShift.value,
       referenceSessionId: refSession.value ? refSession.value.id : null,
       lines: lines.value.map((l) => { const f = filled(l); return { productId: l.id, counted: Math.round((f.b + f.u / l.upb) * 100) / 100 }; }) }));
-    if (r) { done.value = r; ui.toast(r.status === 'OK' ? 'Stock conforme.' : 'Écart constaté : régularisez ou gardez le stock.', r.status !== 'OK'); }
+    if (r) { done.value = r; ui.toast(r.status === 'OK' ? 'Stock conforme.' : r.confirmed ? 'Écart signalé au titulaire.' : 'Écarts à vérifier : corrigez les ventes mal saisies puis revérifiez.', r.status !== 'OK'); }
   } finally { busy.value = false; }
 }
 /** Contrôle à plusieurs : la liste en cours (et ce qui est déjà compté ici) devient commune ; on y ajoute des compteurs. */

@@ -350,12 +350,20 @@ class ParityModulesIT extends IntegrationTest {
             }
         }
         assertThat(ref).as("dernière caisse fermée proposée").isNotNull();
-        assertThat(ref.path("products").asInt()).isEqualTo(1);
+        // produits vendus (hors visas et retours) et, depuis le 23/12, reçus par BL pendant la caisse (BL d'autres tests possibles)
+        assertThat(ref.path("products").asInt()).isGreaterThanOrEqualTo(1);
         assertThat(ref.path("label").asText()).contains("CS-T" + tag).contains("Soir").contains("Caissier soir").contains("fermée le");
         JsonNode products = call("GET", "/api/v1/stock/controls/sessions/" + session + "/products", "caissier", null).body();
-        assertThat(products.size()).isEqualTo(1);
-        assertThat(products.get(0).path("productId").asText()).isEqualTo(sold.toString());
-        assertThat(products.get(0).path("sold").asLong()).isEqualTo(2);
+        JsonNode soldRow = null;
+        for (JsonNode p : products) {
+            assertThat(p.path("productId").asText()).as("visa et vente retournée exclus").isNotIn(visa.toString(), returned.toString());
+            if (p.path("productId").asText().equals(sold.toString())) {
+                soldRow = p;
+            }
+        }
+        assertThat(soldRow).isNotNull();
+        assertThat(soldRow.path("sold").asLong()).isEqualTo(2);
+        assertThat(soldRow.path("received").asLong()).isZero();
         assertThat(call("GET", "/api/v1/stock/controls/sessions/" + UUID.randomUUID() + "/products", "caissier", null).status()).isEqualTo(404);
         assertThat(call("GET", "/api/v1/stock/controls/sessions", "rh", null).status()).isEqualTo(403);
 
