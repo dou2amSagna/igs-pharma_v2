@@ -53,9 +53,11 @@ import java.util.stream.Collectors;
 
 /**
  * Correction d'une vente encaissée, y compris après la clôture de sa caisse, pour expliquer un écart : article oublié
- * (ligne ajoutée), article compté en trop (ligne retirée), mauvaise quantité. Réservée au titulaire (droit
- * cash:validate), motif obligatoire.
+ * (ligne ajoutée), article compté en trop (ligne retirée), mauvaise quantité. Motif obligatoire, titulaire prévenu.
  * <ul>
+ *     <li>qui : le titulaire (droit cash:validate), toute vente ; le caissier, les ventes de sa caisse tant qu'elle est
+ *     ouverte (sans changer le prix d'un article ajouté sans le droit « Modifier les prix », ni porter une différence à
+ *     crédit au-delà du plafond du client sans le droit « Crédit clients ») ;</li>
  *     <li>stock : la quantité retirée revient sur ses lots d'origine, la quantité ajoutée sort en FEFO (au-delà du stock
  *     du logiciel, le manque passe en négatif comme « Vendre quand même ») ; rien pour une vente hors visa ;</li>
  *     <li>montants : prix de la ligne gardé, remise au prorata de la quantité, part du tiers payant recalculée ;</li>
@@ -109,6 +111,14 @@ public class SaleCorrectionService {
         Sale s = saleService.load(saleId);
         if (s.getStatus() != SaleStatus.COMPLETED || s.getKind() == SaleKind.QUOTE) {
             throw new ApiException(ErrorCode.SALE_STATE, "Seule une vente encaissée se corrige (annulée ou proforma : non)");
+        }
+        CashSession session = s.getSessionId() == null ? null : sessions.findById(s.getSessionId()).orElse(null);
+        // le caissier corrige ses ventes tant que sa caisse est ouverte ; au-delà, le titulaire
+        boolean owner = seller.has(PERM_OWNER);
+        if (!owner && !ownOpenSession(session, seller)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, session != null && session.getStatus() != SessionStatus.OPEN
+                    ? "Caisse " + session.getNumber() + " clôturée : la correction de cette vente revient au titulaire (droit « Valider les caisses »)"
+                    : "Vous corrigez les ventes de votre caisse tant qu'elle est ouverte ; celle-ci revient au titulaire (droit « Valider les caisses »)");
         }
         List<LineChange> changes = req.lines() == null ? List.of() : req.lines();
         List<LineAdd> added = req.added() == null ? List.of() : req.added();
@@ -196,9 +206,13 @@ public class SaleCorrectionService {
             l.setVatRate(p.getVatRate());
             l.setRxRequired(p.isRxRequired());
             long price = a.unitPrice() == null ? catalog : a.unitPrice();
+            if (price != catalog && !owner && !seller.has(SaleService.PERM_PRICE)) {
+                throw new ApiException(ErrorCode.FORBIDDEN, "« " + p.getName() + " » : prix catalogue seulement, la modification du prix "
+                        + "est réservée au droit « Modifier les prix »");
+            }
             if (price != catalog) {
                 l.setListPrice(catalog);
-                l.setPriceNote("Correction après clôture");
+                l.setPriceNote(session != null && session.getStatus() == SessionStatus.OPEN ? "Correction de la vente" : "Correction après clôture");
             }
             l.setUnitPrice(price);
             l.setQuantity(a.quantity());
@@ -240,13 +254,20 @@ public class SaleCorrectionService {
 
         // 4. paiements : la différence côté patient sur le mode choisi, la part du tiers payant suit
         long diff = s.getPatientAmount() - patientBefore;
-        CashSession session = s.getSessionId() == null ? null : sessions.findById(s.getSessionId()).orElse(null);
         UUID sessionId = session == null ? null : session.getId();
         Map<PaymentMethod, PaymentMethodService.MethodSetting> settings = paymentMethods.current();
         List<SalePayment> paid = new ArrayList<>(payments.findBySaleId(saleId));
         if (diff != 0) {
             if (method == PaymentMethod.CREDIT && s.getCustomerId() == null) {
                 throw new ApiException(ErrorCode.CUSTOMER_REQUIRED, "Différence à crédit : la vente doit avoir un client enregistré");
+            }
+            // caissier : à crédit dans la limite du plafond accordé au client, comme à la vente
+            if (method == PaymentMethod.CREDIT && diff > 0 && !owner && !seller.has(SaleService.PERM_CREDIT)) {
+                long limit = accounts.loadCustomer(s.getCustomerId()).getCreditLimit();
+                if (limit <= 0 || accounts.balance(AccountType.CUSTOMER, s.getCustomerId()) + diff > limit) {
+                    throw new ApiException(ErrorCode.CREDIT_LIMIT, "Différence à crédit au-delà du plafond du client : encaissez-la "
+                            + "ou demandez au titulaire (droit « Crédit clients »)");
+                }
             }
             adjustPayments(s, paid, method, diff, settings);
             if (method == PaymentMethod.CREDIT && diff > 0) {
@@ -311,6 +332,15 @@ public class SaleCorrectionService {
                 after == null ? null : after.getId(), after == null ? null : after.getNumber(),
                 after == null ? null : after.getStatus().name(), after == null ? null : after.getExpectedCash(),
                 after == null ? null : after.getCountedCash(), after == null ? null : after.getCashDifference(), previousGap);
+    }
+
+    /** Droit du titulaire : corriger toute vente, y compris après la clôture de sa caisse. */
+    static final String PERM_OWNER = "cash:validate";
+
+    /** Vente de la caisse du caissier, encore ouverte. */
+    private static boolean ownOpenSession(CashSession session, SellerContext seller) {
+        return session != null && session.getStatus() == SessionStatus.OPEN && session.getCashierId() != null
+                && session.getCashierId().equals(seller.userId());
     }
 
     /** Mode de la différence : un moyen d'encaissement (ou crédit client), jamais la part du tiers payant. */

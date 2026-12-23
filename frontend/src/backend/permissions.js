@@ -61,6 +61,8 @@ const READ = {
   supervision: ['supervision:access'],
   // dépôts : le titulaire les gère tous, le gérant de dépôt n'accède qu'au sien (contrôle fait par le serveur)
   depots: ['depot:manage', 'depot:operate'],
+  // IGS Dico (médicaments, cours, dictionnaires, bibliothèque) : toute l'équipe, en lecture
+  dico: [],
   help: []
 };
 

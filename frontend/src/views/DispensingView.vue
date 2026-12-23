@@ -53,7 +53,7 @@
             <tr v-if="!rows.length"><td colspan="10"><div class="empty">Aucune vente pour ces critères.</div></td></tr>
             <template v-for="b in rows" :key="b.id">
               <tr :class="{ slOpen: isOpen(b) }" style="cursor:pointer" @click="open[b.id] = !open[b.id]">
-                <td><span class="slChev" :class="{ on: isOpen(b) }">›</span></td><td><b>{{ b.no }}</b></td><td>{{ hm(b.at) }}</td>
+                <td><span class="slChev" :class="{ on: isOpen(b) }">›</span></td><td><b>{{ b.no }}</b><small v-if="b.corrections.length" class="slFix" title="Vente corrigée"> · corrigée</small></td><td>{{ hm(b.at) }}</td>
                 <td>{{ b.customer }}<br v-if="b.phone"><small v-if="b.phone" style="color:var(--muted)">{{ b.phone }}</small></td><td>{{ b.cashier }}</td>
                 <td class="num">{{ b.lines.length }}<small v-if="b.lines.some((l) => l.returned)" style="color:var(--danger)"> ({{ b.lines.filter((l) => l.returned).length }} ret.)</small></td>
                 <td class="num"><b :style="b.status === 'void' ? 'text-decoration:line-through;color:var(--muted)' : ''">{{ m(b.total) }}</b></td>
@@ -61,6 +61,7 @@
                 <td><span class="pill" :class="STC[b.status]">{{ STL[b.status] }}</span></td>
                 <td @click.stop><div class="rowBtns">
                   <button class="rowBtn" title="Voir et imprimer le ticket" @click="viewId = b.id"><AppIcon name="print" :size="14" /></button>
+                  <button v-if="canFix(b)" class="rowBtn" title="Corriger la vente : quantité, ligne retirée, article oublié" @click="fixSale(b)"><AppIcon name="edit" :size="14" /></button>
                   <button v-if="b.status !== 'void' && canAct" class="rowBtn del" title="Annuler toute la vente" @click="voidSale(b)"><AppIcon name="x" :size="14" /></button>
                 </div></td>
               </tr>
@@ -80,6 +81,8 @@
                   <span>Payé : {{ b.pays.map((p) => p.mode + ' ' + fmtNum(p.amount)).join(' + ') || '—' }}</span>
                   <span v-if="b.status === 'void'" style="color:var(--danger)">Annulée{{ b.voidedBy ? ' par ' + b.voidedBy : '' }}{{ b.voidedAt ? ' à ' + hm(b.voidedAt) : '' }} · {{ b.voidReason }}</span>
                   <span v-for="r in b.refunds" :key="r.number" style="color:var(--danger)">Avoir {{ r.number }} : {{ m(r.amount) }} ({{ r.mode }}) à {{ hm(r.at) }} par {{ r.by }} · {{ r.reason }}</span>
+                  <span v-for="(c, i) in b.corrections" :key="'c' + i" style="color:var(--warn-ink)">Corrigée à {{ hm(c.at) }} par {{ c.by }} : {{ m(c.before) }} → {{ m(c.after) }} · {{ c.reason }}</span>
+                  <button v-if="canFix(b)" class="btn ghost sm" @click="fixSale(b)"><AppIcon name="edit" :size="13" />Corriger la vente</button>
                 </div>
               </td></tr>
             </template>
@@ -98,7 +101,8 @@
             </tr>
           </tbody>
         </table></div>
-        <p class="fHint">Annuler une ligne : l'article est retourné (avoir), remboursé comme le client a payé et remis en stock. Annuler une vente ou une ligne demande le droit « annuler des ventes », sinon la validation d'un responsable (PIN). Mis à jour à {{ hm(board.at) }}.</p>
+        <p class="fHint">Corriger la vente (crayon) : vente mal saisie (mauvaise quantité, article en trop, article oublié). Le stock et le paiement suivent, le titulaire est prévenu. Chaque caissier corrige les ventes de sa caisse tant qu'elle est ouverte ; après la clôture, c'est le titulaire (droit « Valider les caisses »).
+          Annuler une ligne : l'article est retourné (avoir), remboursé comme le client a payé et remis en stock. Annuler une vente ou une ligne demande le droit « annuler des ventes », sinon la validation d'un responsable (PIN). Mis à jour à {{ hm(board.at) }}.</p>
       </template>
     </template>
   </template>
@@ -127,6 +131,7 @@
   </template>
 
   <BillViewModal v-if="viewId" :bill-id="viewId" @close="viewId = ''" />
+  <SaleFixModal v-if="fix" :sale="fix" @close="fix = null" @done="fixed" />
 </template>
 
 <script setup>
@@ -135,6 +140,7 @@ import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import StatusPill from '../components/StatusPill.vue';
 import BillViewModal from '../components/BillViewModal.vue';
+import SaleFixModal from '../components/shifts/SaleFixModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -153,6 +159,8 @@ const auto = ref(true);
 let timer = null;
 const seesRevenue = computed(() => session.permissions.seesRevenue !== false);
 const canAct = computed(() => session.canWrite('kot'));
+const javaPerms = computed(() => (session.permissions && session.permissions.javaPermissions) || []);
+const hasPerm = (p) => session.isAdmin || javaPerms.value.includes(p);
 
 /* ------------------------------------------------ produits vendus (caisses en cours) */
 const board = ref(null);
@@ -269,6 +277,17 @@ async function returnLine(b, l) {
     { lineId: l.lineId, qty, reason: f.reason, restock: f.restock === 'Oui', approvalToken: token }));
   if (r) { ui.toast('Ligne annulée : avoir ' + r.creditNote.number + ' (' + m(r.creditNote.total) + ').'); pos.invalidate(); loadBoard(); }
 }
+/* correction d'une vente : le caissier, les ventes de sa caisse (ouverte) ; le titulaire, toutes */
+const fix = ref(null);
+const mineSession = (id) => !!(board.value && board.value.sessions.some((x) => x.id === id && x.mine));
+const canFix = (b) => b.status !== 'void' && b.kind !== 'QUOTE' && (hasPerm('cash:validate') || (hasPerm('pos:sell') && mineSession(b.sessionId)));
+async function fixSale(b) {
+  const r = await ui.run('Chargement de la vente...', () => api.get('/sales/' + encodeURIComponent(b.id) + '/fix'));
+  if (!r) return;
+  if (r.sale.status !== 'COMPLETED') { ui.toast('Cette vente n\'est plus encaissée (annulée) : elle ne se corrige pas.', true); loadBoard(); return; }
+  fix.value = r.sale;
+}
+function fixed() { fix.value = null; pos.invalidate(); loadBoard(); }
 function printSold() {
   const sub = (sess.value ? board.value.sessions.filter((x) => x.id === sess.value).map((x) => x.cashier + ' · ' + x.number).join('') : 'Toutes les caisses en cours')
     + (q.value ? ' · recherche « ' + q.value + ' »' : '') + (cashier.value ? ' · ' + cashier.value : '') + (mode.value ? ' · ' + mode.value : '');
@@ -328,4 +347,5 @@ onBeforeUnmount(() => clearInterval(timer));
 .slInfo { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .slPh b { white-space: normal; }
 .rowBtns { display: flex; gap: 4px; }
+.slFix { color: var(--warn-ink); font-weight: 600; }
 </style>

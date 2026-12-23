@@ -134,9 +134,10 @@ public class SaleController {
         return service.voidSale(id, req, SellerContext.current(null));
     }
 
-    @Operation(summary = "Corriger une vente encaissée, y compris après la clôture de sa caisse (titulaire) : ligne ajoutée, "
-            + "retirée ou quantité changée ; stock, paiement et écart de la caisse recalculés, historique gardé")
-    @PreAuthorize("hasAuthority('PERM_cash:validate')")
+    @Operation(summary = "Corriger une vente encaissée : le caissier, les ventes de sa caisse tant qu'elle est ouverte ; le "
+            + "titulaire (droit cash:validate), toute vente, y compris après la clôture de sa caisse. Ligne ajoutée, retirée "
+            + "ou quantité changée ; stock, paiement et écart de la caisse recalculés, historique gardé")
+    @PreAuthorize("hasAnyAuthority('PERM_cash:validate','PERM_pos:sell')")
     @PostMapping("/{id}/corrections")
     public SaleCorrectionService.CorrectionResponse correct(@PathVariable UUID id,
                                                            @Valid @RequestBody SaleCorrectionService.CorrectionRequest req) {

@@ -194,7 +194,8 @@ function toPinLogin() { session.clear(); router.push('/login'); }
 const reviewBell = computed(() => off.online && off.reviewCount > 0 && (session.isAdmin || session.user.role === 'Manager'));
 const mainEl = ref(null);
 const refreshTick = ref(0);
-const routeKey = computed(() => route.path + ':' + refreshTick.value);
+// IGS Dico : la même vue reste ouverte sur toutes les pages /dico/… (le cadre n'est pas rechargé)
+const routeKey = computed(() => (route.path.startsWith('/dico/') ? '/dico' : route.path) + ':' + refreshTick.value);
 const settings = computed(() => session.settings || {});
 // version de l'application chargée dans cet onglet (date de mise en ligne), visible au survol du nom
 const BUILD = typeof __APP_BUILD__ === 'string' ? new Date(__APP_BUILD__).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'développement';

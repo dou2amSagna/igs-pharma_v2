@@ -233,6 +233,13 @@ class StockControlReviewIT extends IntegrationTest {
         // ventes des produits en écart pendant la caisse (à corriger si mal saisies)
         JsonNode sales = call("GET", "/api/v1/stock/controls/" + ctlId + "/sales", "caissier", null).body();
         assertThat(sales.toString()).contains(saleNo);
+        // vente de la caisse d'un autre (compte RH) : pas « la sienne », le caissier ne la corrige pas
+        for (JsonNode s : sales) {
+            if (s.path("number").asText().equals(saleNo)) {
+                assertThat(s.path("mine").isBoolean()).isTrue();
+                assertThat(s.path("mine").asBoolean()).isFalse();
+            }
+        }
 
         // une vente normale d'A après le contrôle : la revérification sans recomptage en tient compte (écart inchangé)
         sold(wrongSale, 1, null, "V-AUTRE-" + tag);

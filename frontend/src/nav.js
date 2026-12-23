@@ -1,4 +1,7 @@
 // Menu de l'application : chaque page = un module de droits (meta.module), comme dans l'ancienne version.
+// IGS Dico : une seule vue pour toutes ses pages (le cadre n'est pas rechargé d'une page à l'autre, voir DicoView)
+const DicoView = () => import('./views/DicoView.vue');
+
 export const NAV = [
   // menus déroulants, les plus utilisés en haut (Caisse et Outils de gestion ouverts d'office) ; une page seule s'affiche sans menu
   { sec: 'Officine' },
@@ -47,6 +50,16 @@ export const NAV = [
   { accordion: 'pharmacie', label: 'La pharmacie', icon: 'pin' },
   { path: 'duties', parent: 'pharmacie', module: 'help', option: 'duties', label: 'Gardes de la pharmacie', icon: 'calendar', component: () => import('./views/DutiesView.vue') },
   { path: 'position', parent: 'pharmacie', module: 'position', label: 'Position de la pharmacie', icon: 'pin', component: () => import('./views/PositionView.vue') },
+  // IGS Dico (public/igs-dico) : médicaments, cours, dictionnaires et bibliothèque pour toute l'équipe, sans l'administration d'IGS Dico
+  { accordion: 'dico', label: 'IGS Dico', icon: 'book' },
+  { path: 'dico/home', parent: 'dico', module: 'dico', label: 'Accueil IGS Dico', icon: 'home', component: DicoView },
+  { path: 'dico/meds', parent: 'dico', module: 'dico', label: 'Médicaments', icon: 'pill', component: DicoView },
+  { path: 'dico/subst', parent: 'dico', module: 'dico', label: 'Substitution', icon: 'swap', component: DicoView },
+  { path: 'dico/patho', parent: 'dico', module: 'dico', label: 'Pathologies', icon: 'steth', component: DicoView },
+  { path: 'dico/cours', parent: 'dico', module: 'dico', label: 'Cours', icon: 'grad', component: DicoView },
+  { path: 'dico/lang', parent: 'dico', module: 'dico', label: 'Dictionnaire des langues', icon: 'globe', component: DicoView },
+  { path: 'dico/anat', parent: 'dico', module: 'dico', label: 'Anatomie', icon: 'body', component: DicoView },
+  { path: 'dico/lib', parent: 'dico', module: 'dico', label: 'Bibliothèque', icon: 'book', component: DicoView },
   // pages ouvertes par un onglet d'une autre (hors menu)
   { path: 'quotes', module: 'quotes', label: 'Proformas (devis)', icon: 'bill', hide: true, component: () => import('./views/QuotesView.vue') },
   { path: 'supply', module: 'purchases', option: 'supply', label: 'Approvisionnement', icon: 'truck', hide: true, component: () => import('./views/SupplyView.vue') },

@@ -114,7 +114,7 @@ public final class SaleDtos {
                                String discountApprovedBy, String notes, String voidReason, String voidedBy,
                                Instant voidedAt, LocalDate validUntil, Instant createdAt, Instant completedAt,
                                List<LineResponse> lines, List<PaymentResponse> payments, String verificationUrl,
-                               @Schema(description = "Corrections faites après la clôture de la caisse") List<java.util.Map<String, Object>> corrections) {
+                               @Schema(description = "Corrections de la vente (caissier tant que sa caisse est ouverte, titulaire ensuite)") List<java.util.Map<String, Object>> corrections) {
     }
 
     /** Nom et téléphone du client inscrits sur la facture d'une vente sans client enregistré. */

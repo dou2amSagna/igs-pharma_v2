@@ -36,7 +36,7 @@
       <div class="field"><label>Vente</label>
         <select v-model="add.mode" :disabled="!add.product"><option value="BOX">Boîte</option><option v-if="add.product && add.product.RetailEnabled === 'YES'" value="UNIT">Détail</option></select></div>
       <div class="field small"><label>Qté</label><input v-model.number="add.quantity" type="number" min="1" step="1"></div>
-      <div class="field small"><label>Prix</label><input v-model.number="add.price" type="number" min="0" step="1" :placeholder="add.product ? String(catalogPrice) : ''"></div>
+      <div class="field small"><label>Prix</label><input v-model.number="add.price" type="number" min="0" step="1" :placeholder="add.product ? String(catalogPrice) : ''" :disabled="!canPrice" :title="canPrice ? '' : 'Prix catalogue : le droit « Modifier les prix » permet de le changer'"></div>
       <button class="btn secondary" :disabled="!add.product || !(add.quantity > 0)" @click="addLine"><AppIcon name="plus" :size="14" />Ajouter</button>
     </div>
 
@@ -63,9 +63,10 @@
 </template>
 
 <script setup>
-// Correction d'une vente encaissée, y compris après la clôture de sa caisse (droit cash:validate) : ligne ajoutée,
-// ligne retirée, quantité changée ; le serveur ajuste le stock, le paiement et l'écart de la session.
-// Ouverte depuis les ventes d'une session de caisse et depuis les crédits clients.
+// Correction d'une vente encaissée : ligne ajoutée, ligne retirée, quantité changée ; le serveur ajuste le stock, le
+// paiement et l'écart de la session. Le caissier corrige les ventes de sa caisse tant qu'elle est ouverte (prix catalogue
+// sans le droit « Modifier les prix ») ; le titulaire (droit cash:validate) toute vente, y compris après la clôture.
+// Ouverte depuis la file de dispensation, le contrôle de stock après caisse, les ventes d'une session et les crédits clients.
 import { ref, reactive, computed } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
@@ -85,6 +86,10 @@ const m = (v) => money(v, session.settings);
 const fix = ref(null);
 const busy = ref(false);
 const add = reactive({ name: '', product: null, mode: 'BOX', quantity: 1, price: null });
+const javaPerms = computed(() => (session.permissions && session.permissions.javaPermissions) || []);
+const hasPerm = (p) => session.isAdmin || javaPerms.value.includes(p);
+/** Prix d'un article ajouté : catalogue, sauf droit « Modifier les prix » (ou titulaire). */
+const canPrice = computed(() => hasPerm('cash:validate') || hasPerm('price:write'));
 
 // ---------- correction
 const productOpts = computed(() => (pos.products || []).filter((p) => p.Status !== 'Inactive')
@@ -129,7 +134,7 @@ function pickProduct(p) { add.product = p; add.mode = 'BOX'; add.price = null; }
 function addLine() {
   const p = add.product;
   if (!p) return;
-  const price = add.price === null || add.price === '' ? catalogPrice.value : Math.round(Number(add.price));
+  const price = !canPrice.value || add.price === null || add.price === '' ? catalogPrice.value : Math.round(Number(add.price));
   fix.value.added.push({ productId: p.ProductID, label: p.ProductName + (add.mode === 'UNIT' ? ' (détail)' : ''), mode: add.mode,
     quantity: Math.max(1, Math.round(Number(add.quantity) || 1)), unitPrice: price, catalog: catalogPrice.value });
   Object.assign(add, { name: '', product: null, mode: 'BOX', quantity: 1, price: null });

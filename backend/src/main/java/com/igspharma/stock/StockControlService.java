@@ -104,8 +104,9 @@ public class StockControlService {
     }
 
     /** Vente d'un produit en écart, pendant la caisse du contrôle (à vérifier, à corriger si elle est mal saisie). */
+    /** Vente d'un produit en écart ; {@code mine} : vente de la caisse de l'utilisateur (qu'il corrige tant qu'elle est ouverte). */
     public record GapSale(UUID saleId, String number, Instant at, String cashierName, String sessionNumber,
-                          String sessionStatus, UUID productId, String mode, int quantity, int returnedQty) {
+                          String sessionStatus, UUID productId, String mode, int quantity, int returnedQty, boolean mine) {
     }
 
     public record ResolveRequest(@NotNull @Pattern(regexp = "ADJUST|KEEP") String action, UUID batchId,
@@ -418,6 +419,7 @@ public class StockControlService {
         if (products.isEmpty()) {
             return List.of();
         }
+        UUID me = com.igspharma.security.CurrentUser.id();
         List<UUID> sessions = java.util.stream.Stream.of(h.get("reference_session_id"), h.get("session_id"), h.get("review_session_id"))
                 .filter(java.util.Objects::nonNull).map(UUID.class::cast).distinct().toList();
         List<Object> args = new ArrayList<>(products);
@@ -433,13 +435,14 @@ public class StockControlService {
         }
         return jdbc.query("""
                 select v.id, v.number, coalesce(v.completed_at, v.created_at) as at, v.cashier_name, s.number as session_number,
-                       s.status as session_status, sl.product_id, sl.mode, sl.quantity, sl.returned_qty
+                       s.status as session_status, sl.product_id, sl.mode, sl.quantity, sl.returned_qty, s.cashier_id
                 from sales v join sale_lines sl on sl.sale_id = v.id left join cash_sessions s on s.id = v.session_id
                 where sl.product_id in (%s) and v.status = 'COMPLETED' and v.kind = 'SALE' and %s
                 order by at desc limit 500
                 """.formatted(String.join(",", java.util.Collections.nCopies(products.size(), "?")), where),
                 (rs, i) -> new GapSale(rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(), rs.getString(4),
-                        rs.getString(5), rs.getString(6), rs.getObject(7, UUID.class), rs.getString(8), rs.getInt(9), rs.getInt(10)),
+                        rs.getString(5), rs.getString(6), rs.getObject(7, UUID.class), rs.getString(8), rs.getInt(9), rs.getInt(10),
+                        me != null && me.equals(rs.getObject(11, UUID.class))),
                 args.toArray());
     }
 
