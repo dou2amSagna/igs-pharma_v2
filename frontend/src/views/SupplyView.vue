@@ -136,9 +136,10 @@
             <td data-label="Ch (détail)"><button type="button" class="chBtn" :class="{ on: l.ch.on }" :disabled="l.ch.locked || !l.productId" :title="l.ch.locked ? 'Déjà vendu au détail (réglé sur la fiche)' : 'Vendu au détail ? Cliquez pour changer'" @click="l.ch.on = !l.ch.on">{{ l.ch.on ? 'Oui' : 'Non' }}</button></td>
           </template>
           <td data-label="Lot"><input v-model="l.lot" type="text" style="width:90px"></td>
-          <td data-label="Péremption"><input v-model="l.expiry" type="date" style="width:140px" :class="{ proposed: l.expiryProposed }" :title="l.expiryProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : ''" @input="l.expiryProposed = false">
+          <td data-label="Péremption"><input v-model="l.expiry" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" style="width:96px" :class="[rec && !l.skip ? 'exp-' + (expiryState(l.expiry) || 'none') : '', { proposed: l.expiryProposed }]" :title="l.expiryProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : expiryTitle(l.expiry, l.expiryIso)" @input="maskExpiry(l, 'expiry'); l.expiryProposed = false">
             <small v-if="l.expiryProposed && !l.skip" class="propTxt">proposée · <button class="linkBtn" @click="l.expiryProposed = false">vérifiée</button></small>
-            <small v-else-if="!l.expiry && !l.skip && imp.mode === 'reception'" class="propTxt">sans date : en attente</small></td>
+            <small v-else-if="!l.expiry && !l.skip && imp.mode === 'reception'" class="propTxt">sans date : en attente</small>
+            <small v-else-if="rec && !l.skip && ['bad', 'past'].includes(expiryState(l.expiry))" class="propTxt bad">{{ expiryState(l.expiry) === 'past' ? 'déjà passée' : 'illisible : MM/AAAA' }}</small></td>
           <td data-label="Livré" v-if="rec"><button type="button" class="chBtn" :class="l.delivered ? 'on' : 'no'" :title="l.delivered ? 'Livré : entre en stock' : 'Facturé mais non livré : hors stock, avoir à réclamer'" @click="l.delivered = !l.delivered">{{ l.delivered ? 'Oui' : 'Non' }}</button></td>
           <td data-label="Total HT" v-if="rec" class="num"><b>{{ m(num(l.qty) * num(l.price)) }}</b><small v-if="!l.delivered" style="display:block;color:var(--warn-ink)">avoir attendu</small></td>
         </tr>
@@ -224,7 +225,7 @@
         <td><b>{{ it.ProductName }}</b><small style="display:block;color:var(--muted)">{{ it.Reason }}</small></td>
         <td class="num"><input v-if="ord.order.Status === 'Brouillon'" v-model.number="it.Qty" type="number" min="0" style="width:70px;text-align:right"><template v-else>{{ it.Qty }}</template></td>
         <td class="num">{{ it.ReceivedQty || 0 }}</td><td class="num">{{ m(it.UnitCost) }}</td><td class="num">{{ m(it.Qty * it.UnitCost) }}</td>
-        <template v-if="receiving"><td class="num"><input v-model.number="it.rq" type="number" min="0" style="width:70px;text-align:right"></td><td><input v-model="it.lot" type="text" style="width:90px"></td><td><input v-model="it.exp" type="date" style="width:140px" :class="{ proposed: it.expProposed }" :title="it.expProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : ''" @input="it.expProposed = false"><small v-if="it.expProposed" class="propTxt">proposée · <button class="linkBtn" @click="it.expProposed = false">vérifiée</button></small></td><td class="num"><input v-model.number="it.rp" type="number" min="0" style="width:90px;text-align:right"></td></template>
+        <template v-if="receiving"><td class="num"><input v-model.number="it.rq" type="number" min="0" style="width:70px;text-align:right"></td><td><input v-model="it.lot" type="text" style="width:90px"></td><td><input v-model="it.exp" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" style="width:96px" :class="['exp-' + (expiryState(it.exp) || 'none'), { proposed: it.expProposed }]" :title="it.expProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : expiryTitle(it.exp, it.expIso)" @input="maskExpiry(it, 'exp'); it.expProposed = false"><small v-if="it.expProposed" class="propTxt">proposée · <button class="linkBtn" @click="it.expProposed = false">vérifiée</button></small></td><td class="num"><input v-model.number="it.rp" type="number" min="0" style="width:90px;text-align:right"></td></template>
       </tr></tbody></table></div>
     <div v-if="receiving" class="fGrid" style="margin-top:10px"><div class="field"><label>N° de facture / BL</label><input v-model="recv.invoiceNo" type="text"></div><StoreModeSelect v-model="recv.storeMode" /><div class="field"><label>Date</label><input v-model="recv.date" type="date"></div></div>
     <template #footer>
@@ -257,7 +258,7 @@ import ProductModal from '../components/ProductModal.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
 import { api, download, fetchBlob } from '../api.js';
-import { money, num, fmtNum, fmtDate, todayStr } from '../utils/format.js';
+import { money, num, fmtNum, fmtDate, todayStr, parseExpiry, expiryState } from '../utils/format.js';
 import { exportObjects, readFirstSheet } from '../utils/excel.js';
 import { printDoc } from '../utils/print.js';
 import { docHead } from '../utils/docDesign.js';
@@ -333,7 +334,7 @@ async function fillCard(l) {
 /** Lignes rattachées à une autre fiche : la dernière péremption enregistrée pour ce produit est proposée (une requête pour toutes). */
 function proposeFor(lines) {
   const todo = lines.filter((l) => l.expOf !== l.productId);
-  todo.forEach((l) => { if (l.expiryProposed) { l.expiry = ''; l.expiryProposed = false; } l.expOf = l.productId; });
+  todo.forEach((l) => { if (l.expiryProposed) { l.expiry = ''; l.expiryIso = ''; l.expiryProposed = false; } l.expOf = l.productId; });
   proposeExpiries(todo.filter((l) => l.productId && !l.created), 'expiry', 'expiryProposed');
 }
 // toute façon de rattacher une ligne (liste, recherche, fiche créée, code du fournisseur) remplit ses champs et sa péremption proposée
@@ -386,7 +387,7 @@ async function setStatus(status) {
   if (ok) { openOrder(ord.value.order.OrderID); loadOrders(); }
 }
 function startReceive() {
-  ord.value.items.forEach((i) => { i.rq = Math.max(0, i.Qty - (i.ReceivedQty || 0)); i.rp = i.UnitCost; i.lot = ''; i.exp = ''; i.expProposed = false; });
+  ord.value.items.forEach((i) => { i.rq = Math.max(0, i.Qty - (i.ReceivedQty || 0)); i.rp = i.UnitCost; i.lot = ''; i.exp = ''; i.expIso = ''; i.expProposed = false; });
   recv.invoiceNo = ''; recv.date = todayStr(); receiving.value = true;
   proposeExpiries(ord.value.items, 'exp', 'expProposed');
 }
@@ -399,8 +400,33 @@ async function proposeExpiries(rows, key, flag) {
   if (!empty.length) return;
   const lx = await api.post('/purchases/last-expiries', { productIds: empty.map((r) => r.productId || r.ProductID) }).catch(() => null);
   if (!lx) return;
-  empty.forEach((r) => { const x = lx.map[r.productId || r.ProductID]; if (x && x.expiry && !r[key]) { r[key] = x.expiry; r[flag] = true; } });
+  empty.forEach((r) => { const x = lx.map[r.productId || r.ProductID]; if (x && x.expiry && !r[key]) { r[key] = isoToMonth(x.expiry); r[key + 'Iso'] = x.expiry; r[flag] = true; } });
 }
+/*
+ * Péremption en mois et année (MM/AAAA), comme la saisie manuelle du BL : « 0628 » ou « 062028 » devient 06/28, 06/2028
+ * (JJ/MM/AAAA reste accepté). Une date lue dans le fichier, ou proposée, garde son jour tant que le mois n'est pas
+ * retouché ; un mois saisi vaut sa fin de mois.
+ */
+const isoToMonth = (d) => (d && /^\d{4}-\d{2}/.test(d) ? d.slice(5, 7) + '/' + d.slice(0, 4) : '');
+function maskExpiry(row, key) {
+  const v = String(row[key] || '');
+  if (/^\d{3,6}$/.test(v)) row[key] = v.slice(0, 2) + '/' + v.slice(2);
+}
+function expiryOut(text, iso) {
+  const p = parseExpiry(text);
+  if (!p) return '';
+  const monthOnly = /^\s*\d{1,2}\s*[/.\-\s]\s*\d{2,4}\s*$/.test(String(text || ''));
+  return monthOnly && iso && String(iso).slice(0, 7) === p.slice(0, 7) ? String(iso).slice(0, 10) : p;
+}
+function expiryTitle(text, iso) {
+  const st = expiryState(text);
+  if (st === 'ok') return 'Péremption : ' + fmtDate(expiryOut(text, iso));
+  if (st === 'past') return 'Péremption déjà passée (' + fmtDate(expiryOut(text, iso)) + ')';
+  if (st === 'bad') return 'Péremption illisible : MM/AAAA';
+  return 'Péremption à renseigner (MM/AAAA)';
+}
+/** Première ligne dont la péremption saisie est illisible (à corriger avant d'enregistrer). */
+const badExpiry = (rows, key) => rows.find((r) => expiryState(r[key]) === 'bad');
 /** Confirmation des dates proposées non retouchées ; false = l'utilisateur veut les vérifier. */
 async function confirmProposed(rows, key, flag, name) {
   const left = rows.filter((r) => r[flag] && r[key]);
@@ -409,8 +435,10 @@ async function confirmProposed(rows, key, flag, name) {
     + left.map((r) => name(r) + ' (' + fmtDate(r[key]) + ')').join(', ') + '. Vérifiez-les sur les boîtes : si elles sont justes, enregistrez ; sinon corrigez-les.', 'Dates vérifiées : enregistrer');
 }
 async function doReceive() {
-  const lines = ord.value.items.filter((i) => num(i.rq) > 0).map((i) => ({ productId: i.ProductID, qty: num(i.rq), price: num(i.rp), factor: i.Factor, lot: i.lot, expiry: i.exp }));
+  const lines = ord.value.items.filter((i) => num(i.rq) > 0).map((i) => ({ productId: i.ProductID, qty: num(i.rq), price: num(i.rp), factor: i.Factor, lot: i.lot, expiry: expiryOut(i.exp, i.expIso) }));
   if (!lines.length) { ui.toast('Saisissez au moins une quantité livrée.', true); return; }
+  const badExp = badExpiry(ord.value.items.filter((i) => num(i.rq) > 0), 'exp');
+  if (badExp) { ui.toast((badExp.ProductName || '') + ' : péremption illisible, saisissez-la en MM/AAAA.', true); return; }
   if (!(await confirmProposed(ord.value.items.filter((i) => num(i.rq) > 0), 'exp', 'expProposed', (i) => i.ProductName || ''))) return;
   const r = await ui.run('Réception...', () => api.post('/supply/orders/' + encodeURIComponent(ord.value.order.OrderID) + '/receive', { invoiceNo: recv.invoiceNo, date: recv.date, storeMode: recv.storeMode, lines }));
   if (r) { ui.toast('Réception ' + r.purchaseId + ' enregistrée : stock mis à jour.'); openOrder(ord.value.order.OrderID); loadOrders(); }
@@ -506,6 +534,7 @@ async function preview() {
   if (!r) return;
   // produit non reconnu : désignation de la future fiche (celle du référentiel si le code y figure), prix de vente proposé
   r.lines.forEach((l) => { l.newName = l.refName || l.name; l.newSale = ''; l.created = false; l.expiryProposed = false; l.expOf = undefined;
+    l.expiryIso = l.expiry || ''; l.expiry = isoToMonth(l.expiry);
     Object.assign(l, { delivered: true, salePrice: '', catalogSale: 0, ch: chOf(null), cardOf: null, vatRead: l.vat !== null, vat: l.vat === null ? 0 : l.vat }); });
   await pos.ensureCatalog().catch(() => {});
   pv.value = r; showText.value = false;
@@ -581,12 +610,14 @@ async function confirm() {
   if (missing) { ui.toast(missing + ' produit(s) non reconnu(s) : créez leur fiche (cadre « Produits non reconnus »), rattachez-les à une fiche existante ou décochez les lignes.', true); toUnknown(); return; }
   const badCh = rec.value ? lines.find((l) => chError(l.ch)) : null;
   if (badCh) { ui.toast((badCh.productName || badCh.name) + ' : ' + chError(badCh.ch) + '.', true); return; }
+  const badExp = rec.value ? badExpiry(lines.filter((l) => l.delivered !== false), 'expiry') : null;
+  if (badExp) { ui.toast((badExp.productName || badExp.name) + ' : péremption illisible, saisissez-la en MM/AAAA (ou videz-la : la ligne reste en attente).', true); return; }
   const newPrices = rec.value && canPrice.value ? lines.filter((l) => l.delivered && num(l.salePrice) > 0 && num(l.salePrice) !== l.catalogSale).length : 0;
   const msg = imp.mode === 'count' ? `Le stock de <b>${lines.length}</b> produit(s) sera mis à la quantité du fichier (écarts tracés).` : `Entrée en stock de <b>${lines.length}</b> ligne(s) pour <b>${m(impTot.value.ht + impTot.value.vat)}</b> TTC.${newPrices ? `<br>Prix public changé sur <b>${newPrices}</b> fiche(s).` : ''}${impTot.value.missing ? `<br>Non livré : ${m(impTot.value.missing)} à réclamer en avoir.` : ''}`;
   if (imp.mode === 'reception' && !(await confirmProposed(lines, 'expiry', 'expiryProposed', (l) => l.productName || l.name))) return;
   if (!(await ui.confirm('Valider l\'import', msg, 'Valider'))) return;
   const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, fileName: imp.fileName, reference: imp.fileName, storeMode: imp.storeMode,
-    lines: lines.map((l) => ({ ...l, salePrice: canPrice.value ? num(l.salePrice) : 0, ch: undefined, ...chBody(l.ch, canPrice.value) })) }));
+    lines: lines.map((l) => ({ ...l, expiry: expiryOut(l.expiry, l.expiryIso), expiryIso: undefined, salePrice: canPrice.value ? num(l.salePrice) : 0, ch: undefined, ...chBody(l.ch, canPrice.value) })) }));
   if (r) { ui.toast(r.mode === 'count' ? `Stock mis à jour : ${r.changed} produit(s) modifié(s).` : `Entrée ${r.purchaseId} enregistrée${r.created ? ', ' + r.created + ' fiche(s) créée(s)' : ''}.`); pv.value = null; pos.invalidate(); }
 }
 
@@ -608,6 +639,10 @@ onMounted(() => { loadSuppliers(); loadAi(); const k = props.hub || route.query.
 input.proposed { background: var(--warn-bg); border-style: dashed; }
 .propTxt { display: block; font-size: 11px; color: var(--warn-ink); }
 .propTxt .linkBtn { font-size: 11px; }
+.propTxt.bad { color: var(--bad-ink, #c62828); }
+input.exp-ok { border-color: var(--ok-ink, #1a7f37); }
+input.exp-past, input.exp-bad { border-color: var(--bad-ink, #c62828); }
+input.exp-none { border-color: var(--warn-ink, #b26a00); }
 /* BL chargé : tous les champs de la saisie manuelle, sur deux rangées par produit (nom et fiche, puis les valeurs) */
 .impTbl.full, .impTbl.full tbody { display: block; }
 .impTbl.full thead { display: none; }

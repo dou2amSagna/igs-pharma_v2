@@ -46,6 +46,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Correction d'une vente après la clôture de sa caisse : quantité changée, article oublié ajouté, ligne retirée ; stock,
  * paiement, attendu et écart de la session suivent. Détail de la page de vente par journée, équipe et caisse.
+ * Le caissier corrige les ventes de sa caisse tant qu'elle est ouverte ; ensuite, le titulaire.
  */
 class SaleCorrectionIT extends IntegrationTest {
 
@@ -99,6 +100,75 @@ class SaleCorrectionIT extends IntegrationTest {
 
     private int units(UUID productId) {
         return as(null, () -> stock.productStock(productId)).totalUnits();
+    }
+
+    /** Vente de boîtes à 4 500, payée en espèces. */
+    private SaleDtos.SaleRequest boxes(UUID productId, int qty) {
+        return new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null,
+                List.of(new SaleDtos.LineRequest(productId, null, SaleMode.BOX, qty, null, null, null)), null, null, null, null, null,
+                null, null, null, List.of(new SaleDtos.PaymentRequest(PaymentMethod.CASH, 4500L * qty, null)), null, null, null,
+                null, null, null);
+    }
+
+    private CashSessionService.SessionResponse till(SellerContext s, String team) {
+        return as(s, () -> {
+            try {
+                return sessions.current(s);
+            } catch (ApiException e) {
+                return sessions.open(new CashSessionService.OpenRequest(team, null, counts(Map.of(5000L, 1))), s);
+            }
+        });
+    }
+
+    @Test
+    void cashierCorrectsTheSalesOfHisOpenTillOnly() {
+        SellerContext owner = seller("titulaire");
+        SellerContext cashier = seller("caissier2");
+        assertThat(cashier.has("cash:validate")).isFalse();
+        assertThat(cashier.has("price:write")).isFalse();
+        String tag = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        UUID p = product("CORR-C-" + tag);
+        UUID q = product("CORR-D-" + tag);
+        var mine = till(cashier, "SOIR");
+        var sale = as(cashier, () -> sales.complete(boxes(p, 2), cashier));
+        var line = sale.lines().getFirst();
+
+        // sa caisse est ouverte : il corrige sa vente (2 → 1 boîte), le stock revient
+        var r1 = as(cashier, () -> corrections.correct(sale.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(line.id(), 1)), List.of(), "Une boîte en trop", null), cashier));
+        assertThat(r1.totalAfter()).isEqualTo(4500);
+        assertThat(r1.sessionStatus()).isEqualTo("OPEN");
+        assertThat(units(p)).isEqualTo(30 - 3);
+
+        // article oublié : au prix catalogue, sans le droit « Modifier les prix »
+        assertThatThrownBy(() -> as(cashier, () -> corrections.correct(sale.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(), List.of(new SaleCorrectionService.LineAdd(q, SaleMode.BOX, 1, 1000L)), "Prix changé", null), cashier)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("Modifier les prix");
+        var r2 = as(cashier, () -> corrections.correct(sale.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(), List.of(new SaleCorrectionService.LineAdd(q, SaleMode.BOX, 1, null)), "Article oublié", null), cashier));
+        assertThat(r2.totalAfter()).isEqualTo(9000);
+        assertThat(units(q)).isEqualTo(30 - 3);
+
+        // vente d'une autre caisse : non
+        till(owner, "MATIN");
+        var other = as(owner, () -> sales.complete(boxes(q, 1), owner));
+        assertThatThrownBy(() -> as(cashier, () -> corrections.correct(other.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(other.lines().getFirst().id(), 2)), List.of(), "Pas ma caisse", null), cashier)))
+                .isInstanceOf(ApiException.class);
+
+        // sa caisse clôturée : la correction revient au titulaire
+        var readings = List.of(new ReadingService.ReadingRequest("TEMP_SALLE", new BigDecimal("24"), null),
+                new ReadingService.ReadingRequest("TEMP_FRIGO", new BigDecimal("5"), null),
+                new ReadingService.ReadingRequest("WOYOFAL", new BigDecimal("100"), null));
+        as(cashier, () -> sessions.close(mine.id(), new CashSessionService.CloseRequest(counts(Map.of(5000L, 1)), readings,
+                "Fin de caisse", null), cashier));
+        assertThatThrownBy(() -> as(cashier, () -> corrections.correct(sale.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(line.id(), 2)), List.of(), "Après clôture", null), cashier)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("titulaire");
+        var r3 = as(owner, () -> corrections.correct(sale.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(line.id(), 2)), List.of(), "Corrigé par le titulaire", null), owner));
+        assertThat(r3.sessionStatus()).isNotEqualTo("OPEN");
+        assertThat(r3.sale().corrections()).hasSize(3);
     }
 
     @Test

@@ -1,5 +1,6 @@
 // File de dispensation : produits vendus dans les caisses en cours (ventes avec leurs lignes, annulations, retours),
 // sans les factures des caisses déjà clôturées. Annulation d'une ligne = retour de l'article (avoir), comme en caisse.
+// Correction d'une vente (quantité, ligne retirée, article oublié) : fenêtre SaleFixModal, route /shifts/sales/:id/correct.
 import { route } from '../registry.js';
 import { java } from '../http.js';
 import { dt, PAY_FROM_JAVA } from '../mappers.js';
@@ -26,7 +27,8 @@ function saleRow(s, notes) {
     subtotal: s.subtotal, discount: s.discountTotal, total: s.total, patient: s.patientAmount, insurer: s.payerAmount,
     mode: pays.length > 1 ? 'Fractionné' : pays.length ? pays[0].mode : '', pays, status,
     voidReason: s.voidReason || '', voidedBy: s.voidedBy || '', voidedAt: s.voidedAt ? dt(s.voidedAt) : '',
-    lines, refunds, refunded: refunds.reduce((a, r) => a + (Number(r.amount) || 0), 0)
+    lines, refunds, refunded: refunds.reduce((a, r) => a + (Number(r.amount) || 0), 0),
+    corrections: (s.corrections || []).map((c) => ({ at: dt(c.at), by: c.by || '', reason: c.reason || '', before: c.totalBefore, after: c.totalAfter }))
   };
 }
 

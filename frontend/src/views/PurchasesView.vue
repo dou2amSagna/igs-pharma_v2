@@ -836,7 +836,7 @@ async function edit(row) {
   editing.value = {
     id: row.PurchaseID, purchase: r.purchase, invoiceNo: r.purchase.InvoiceNo || '', notes: r.purchase.Notes || '',
     lines: pending.map((it, i) => withOrig({ lineId: it.PurchaseItemID, productId: it.ProductID, name: it.ProductName, qty: it.Qty, freeQty: it.FreeQty || 0, rate: num(it.Rate), taxRate: num(it.TaxRate),
-      salePrice: it.SalePrice || (cards[i] && cards[i].salePrice) || '', ch: pendingCh(it, cards[i]), batchNo: it.BatchNo || '', expiryDate: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '', orig: it.ExpiryDate ? fmtDate(it.ExpiryDate) : '', expiryProposed: false }))
+      salePrice: it.SalePrice || (cards[i] && cards[i].salePrice) || '', ch: pendingCh(it, cards[i]), batchNo: it.BatchNo || '', expiryDate: isoToMonth(it.ExpiryDate), orig: isoToMonth(it.ExpiryDate), iso: it.ExpiryDate ? String(it.ExpiryDate).slice(0, 10) : '', expiryProposed: false }))
   };
   // lignes sans péremption : la dernière date enregistrée pour le produit est proposée (à vérifier)
   const empty = editing.value.lines.filter((l) => !l.expiryDate && l.productId);
@@ -865,7 +865,8 @@ async function saveEdit() {
   if (bad.length) { ui.toast(bad[0].name + ' : ' + expiryHint(bad[0].expiryDate) + '. Corrigez-la ou videz le champ pour laisser la ligne en attente.', true); return; }
   const proposed = e.lines.filter((l) => l.expiryProposed && expiryState(l.expiryDate) === 'ok');
   if (proposed.length && !(await ui.confirm('Péremptions proposées à vérifier', proposed.length + ' ligne(s) prennent la dernière péremption enregistrée : ' + proposed.map((l) => l.name + ' (' + l.expiryDate + ')').join(', ') + '. Elles entreront en stock avec cette date. Vérifiez-les sur les boîtes.', 'Dates vérifiées : enregistrer'))) return;
-  const lines = e.lines.filter((l) => expiryState(l.expiryDate) === 'ok').map((l) => ({ lineId: l.lineId, batchNo: (l.batchNo || '').trim(), expiryDate: parseExpiry(l.expiryDate),
+  // mois non retouché : la date enregistrée garde son jour ; un mois saisi vaut sa fin de mois
+  const lines = e.lines.filter((l) => expiryState(l.expiryDate) === 'ok').map((l) => ({ lineId: l.lineId, batchNo: (l.batchNo || '').trim(), expiryDate: l.iso && l.expiryDate === l.orig ? l.iso : parseExpiry(l.expiryDate),
     qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate), salePrice: canPrice.value ? num(l.salePrice) : 0, ...chBody(l.ch, canPrice.value) }));
   const r = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(e.id) + '/update', { invoiceNo: (e.invoiceNo || '').trim(), notes: e.notes, lines }));
   if (!r) return;

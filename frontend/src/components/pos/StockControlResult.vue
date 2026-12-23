@@ -40,9 +40,10 @@
         <tr v-if="shown[l.productId] && salesOf(l).length" class="salesRow"><td :colspan="canRecheck ? 6 : 5">
           <div v-for="s in salesOf(l)" :key="s.saleId + s.mode + s.quantity" class="saleLine">
             <span><b>{{ s.number }}</b> · {{ when(s.at) }} · {{ s.cashierName || '?' }} · {{ saleQty(l.productId, s) }}<template v-if="s.returnedQty"> (dont {{ s.returnedQty }} retourné{{ s.returnedQty > 1 ? 's' : '' }})</template></span>
-            <button v-if="canFix" class="btn secondary sm" type="button" @click="fixSale(s)"><AppIcon name="edit" :size="13" />Corriger la vente</button>
+            <button v-if="canFixSale(s)" class="btn secondary sm" type="button" @click="fixSale(s)"><AppIcon name="edit" :size="13" />Corriger la vente</button>
+            <small v-else class="sub">{{ s.sessionStatus === 'OPEN' ? 'autre caisse' : 'caisse clôturée' }} : correction par le titulaire</small>
           </div>
-          <p v-if="!canFix" class="fHint" style="margin:4px 0 0">Vente mal saisie : le titulaire la corrige (droit « Valider les caisses »), puis revérifiez.</p>
+          <p v-if="salesOf(l).some((s) => !canFixSale(s))" class="fHint" style="margin:4px 0 0">Vous corrigez les ventes de votre caisse tant qu'elle est ouverte ; une vente d'une caisse clôturée (ou d'une autre caisse) mal saisie est corrigée par le titulaire (droit « Valider les caisses »), puis revérifiez.</p>
         </td></tr>
       </template>
     </tbody>
@@ -79,7 +80,8 @@ const has = (p) => session.isAdmin || perms.value.includes(p);
 /** Écarts encore vérifiés par la caisse (caisse ouverte) : pas encore chez le titulaire. */
 const pending = computed(() => c.value.confirmed === false);
 const canRecheck = computed(() => c.value.openGaps > 0 && (pending.value || has('stock:adjust')));
-const canFix = computed(() => has('cash:validate'));
+/** Vente corrigeable ici : celles de sa caisse encore ouverte ; toutes pour le titulaire. */
+const canFixSale = (s) => has('cash:validate') || (s.mine && s.sessionStatus === 'OPEN');
 /** Écart transmis (caisse fermée ou contrôle hors caisse) : qui a le droit de modifier le stock le régularise ou le garde ici. */
 const canAdjust = computed(() => has('stock:adjust'));
 const gapLines = computed(() => (c.value.lines || []).filter((x) => Number(x.diff) || x.resolution === 'CORRECTED'));
@@ -172,7 +174,7 @@ async function resolveAll(action) {
   } finally { busy.value = false; }
 }
 
-// correction d'une vente mal saisie (titulaire)
+// correction d'une vente mal saisie (caissier : sa caisse ouverte ; titulaire : toutes)
 const fix = ref(null);
 async function fixSale(s) {
   const r = await ui.run('Chargement de la vente...', () => api.get('/sales/' + encodeURIComponent(s.saleId) + '/fix'));
