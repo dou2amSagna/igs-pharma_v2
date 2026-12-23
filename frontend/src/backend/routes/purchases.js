@@ -118,6 +118,15 @@ route('GET', '/purchases/last-entry/:productId', async ({ params, query }) => {
   return { ...e, lastExpiry: day(e.lastExpiry), lastDeliveredOn: day(e.lastDeliveredOn), vatRate: Number(e.vatRate) || 0 };
 });
 
+/** Dernière péremption enregistrée de plusieurs articles : { [productId]: { expiry: 'AAAA-MM-JJ', lot } }, proposée à vérifier. */
+export async function lastExpiries(productIds) {
+  const ids = [...new Set((productIds || []).filter(Boolean))];
+  if (!ids.length) return {};
+  const rows = await java.post('/purchasing/products/last-expiries', { productIds: ids });
+  return Object.fromEntries((rows || []).map((r) => [r.productId, { expiry: day(r.lastExpiry), lot: r.lastLot || '' }]));
+}
+route('POST', '/purchases/last-expiries', async ({ body }) => ({ map: await lastExpiries(body.productIds) }));
+
 route('GET', '/purchases/:id', async ({ params }) => {
   const [d, { map }] = await Promise.all([java.get('/purchasing/deliveries/' + params.id), invoicesByDelivery()]);
   return {

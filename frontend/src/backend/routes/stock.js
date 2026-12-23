@@ -80,20 +80,35 @@ const REASON = { Adjustment: 'CORRECTION', Exit: 'OTHER', Breakage: 'DAMAGED', E
 route('POST', '/inventory/adjust', async ({ body }) => {
   const st = await java.get('/stock/products/' + body.productId);
   const upb = st.retailEnabled && st.unitsPerBox > 1 ? st.unitsPerBox : 1;
-  let q = Number(body.qty) || 0;
-  if (!q) throw new Error('Saisissez une quantité non nulle.');
   const comment = [body.reason, body.notes].filter(Boolean).join(' — ').slice(0, 500);
+  // correction de la péremption du lot choisi (avec ou sans quantité)
+  const lotRow = (st.batches || []).find((b) => b.id === body.lotId);
+  let expiryChanged = false;
+  if (lotRow && body.lotExpiry && body.lotExpiry !== day(lotRow.expiryDate)) {
+    await java.put('/stock/batches/' + lotRow.id + '/expiry', { expiryDate: body.lotExpiry, reason: comment || 'Mouvement de stock' });
+    expiryChanged = true;
+  }
+  // quantité : boîtes (décimales possibles) ou, vente au détail, boîtes + unités (plaquettes) de la boîte entamée
+  const hasUnits = body.units !== undefined && body.units !== null && body.units !== '';
+  let total = hasUnits ? Math.round((Number(body.boxes) || 0) * upb + (Number(body.units) || 0)) : Math.round((Number(body.qty) || 0) * upb);
+  if (!total) {
+    if (expiryChanged) {
+      const now = await java.get('/stock/products/' + body.productId);
+      return { newBalance: boxes(now.boxes, now.units, upb), expiryChanged };
+    }
+    throw new Error('Saisissez une quantité non nulle (ou corrigez la péremption du lot).');
+  }
   if (body.type === 'Entry') {
     // entrée : nouveau lot (ou lot existant) avec sa péremption
     const lot = (st.batches || []).find((b) => b.id === body.lotId);
-    const total = Math.round(Math.abs(q) * upb);
+    total = Math.abs(total);
     await java.post('/stock/receipts', {
-      productId: body.productId, lotNumber: lot ? lot.lotNumber : (body.lotNo || null), expiryDate: lot ? lot.expiryDate : (body.expiryDate || null),
+      productId: body.productId, lotNumber: lot ? lot.lotNumber : (body.lotNo || null),
+      expiryDate: lot ? (body.lotExpiry || lot.expiryDate) : (body.expiryDate || null),
       boxes: Math.floor(total / upb), units: total % upb, purchasePriceBox: null, type: 'RECEIPT', comment
     });
   } else {
-    if (['Exit', 'Breakage', 'Expiry'].includes(body.type)) q = -Math.abs(q);
-    const total = Math.round(q * upb);
+    if (['Exit', 'Breakage', 'Expiry'].includes(body.type)) total = -Math.abs(total);
     const sign = total < 0 ? -1 : 1;
     const abs = Math.abs(total);
     await java.post('/stock/adjustments', {
@@ -102,5 +117,13 @@ route('POST', '/inventory/adjust', async ({ body }) => {
     });
   }
   const after = await java.get('/stock/products/' + body.productId);
-  return { newBalance: boxes(after.boxes, after.units, upb) };
+  return { newBalance: boxes(after.boxes, after.units, upb), expiryChanged };
+});
+
+// corriger la péremption (et le n° de lot) d'un lot, sans toucher aux quantités
+route('PUT', '/stock/lots/:id/expiry', async ({ params, body }) => {
+  const b = await java.put('/stock/batches/' + params.id + '/expiry', {
+    expiryDate: body.expiryDate, lotNumber: body.lotNo === undefined ? null : body.lotNo, reason: body.reason || null
+  });
+  return { ok: true, ExpiryDate: day(b.expiryDate), LotNo: b.lotNumber || '' };
 });

@@ -1,6 +1,7 @@
 <template>
   <div>
-    <p class="fHint" style="margin-top:0">Écarts constatés à la caisse (« Contrôle stock ») : quantité comptée différente du stock du logiciel.
+    <p class="fHint" style="margin-top:0">Écarts constatés à la caisse (« Contrôle stock ») : quantité comptée différente du stock du logiciel. Le contrôle ne modifie pas le stock :
+      tant que sa caisse est ouverte, la caisse vérifie l'écart et corrige ses ventes mal saisies (« En vérification à la caisse ») ; l'écart arrive ici à traiter à la fermeture de la caisse.
       <b>Régulariser</b> met le stock à la quantité comptée (avec les ventes et entrées faites depuis le contrôle, mouvement tracé) ; <b>Garder</b> garde le stock du logiciel et classe l'écart.</p>
     <div class="rowFlex" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:end">
       <div class="seg">
@@ -22,6 +23,7 @@
     <div v-if="rows" class="sumChips">
       <div class="sumChip">Écarts<b>{{ rows.length }}</b></div>
       <div class="sumChip">À traiter<b :style="{ color: openN ? 'var(--danger)' : '' }">{{ openN }}</b></div>
+      <div v-if="pendingN" class="sumChip" title="Caisse encore ouverte : elle vérifie ces écarts et corrige ses ventes ; ils arrivent à traiter à sa fermeture">En vérification à la caisse<b style="color:var(--warn-ink)">{{ pendingN }}</b></div>
       <div class="sumChip">Manquants (valeur)<b style="color:var(--danger)">{{ m(lossValue) }}</b></div>
       <div class="sumChip">Surplus (valeur)<b>{{ m(gainValue) }}</b></div>
     </div>
@@ -30,11 +32,12 @@
       <template #cell-productName="{ value }"><b>{{ value }}</b></template>
       <template #cell-diff="{ value }"><b :style="{ color: value < 0 ? 'var(--danger)' : 'var(--price)' }">{{ value > 0 ? '+' : '' }}{{ fmtNum(value) }}</b></template>
       <template #cell-state="{ row }">
-        <span v-if="!row.resolution" class="pill bad">À traiter</span>
-        <span v-else class="pill" :class="row.resolution === 'ADJUSTED' ? 'ok' : ''" :title="row.resolutionNote || ''">{{ row.resolution === 'ADJUSTED' ? 'Stock ajusté' : 'Classé' }} · {{ row.resolvedBy }}</span>
+        <span v-if="!row.resolution && row.pending" class="pill warn" :title="'Vérifié par la ' + (row.reviewSession || 'caisse') + ' : à traiter à sa fermeture'">En vérification à la caisse</span>
+        <span v-else-if="!row.resolution" class="pill bad">À traiter</span>
+        <span v-else class="pill" :class="row.resolution === 'ADJUSTED' || row.resolution === 'CORRECTED' ? 'ok' : ''" :title="row.resolutionNote || ''">{{ suite(row) }} · {{ row.resolvedBy }}</span>
       </template>
       <template v-if="canFix" #actions="{ row }">
-        <template v-if="!row.resolution">
+        <template v-if="!row.resolution && !row.pending">
           <button class="btn primary sm" :disabled="busy" title="Ajuster le stock à la quantité comptée" @click="fix(row)">Régulariser</button>
           <button class="btn ghost sm" :disabled="busy" title="Classer sans modifier le stock" @click="keep(row)">Garder</button>
         </template>
@@ -71,11 +74,18 @@ const cols = [
   { key: 'day', label: 'Date', format: (v, r) => at(r.createdAt) }, { key: 'number', label: 'Contrôle' }, { key: 'userName', label: 'Compté par' },
   { key: 'scopeLabel', label: 'Où', format: (v, r) => (r.referenceSession ? v + ' · après la ' + r.referenceSession : v) }, { key: 'productName', label: 'Produit' },
   { key: 'systemQty', label: 'Logiciel', num: true, format: fmtNum }, { key: 'countedQty', label: 'Compté', num: true, format: fmtNum },
-  { key: 'diff', label: 'Écart', num: true }, { key: 'gapValue', label: 'Valeur', num: true, format: (v) => m(v) }, { key: 'state', label: 'Suite', format: (v, r) => (r.resolution ? (r.resolution === 'ADJUSTED' ? 'Stock ajusté' : 'Classé') : 'À traiter') }
+  { key: 'diff', label: 'Écart', num: true }, { key: 'gapValue', label: 'Valeur', num: true, format: (v) => m(v) }, { key: 'state', label: 'Suite', format: (v, r) => suite(r) }
 ];
-const openN = computed(() => (rows.value || []).filter((r) => !r.resolution).length);
-const lossValue = computed(() => (rows.value || []).filter((r) => r.diff < 0).reduce((a, r) => a + Math.abs(r.gapValue), 0));
-const gainValue = computed(() => (rows.value || []).filter((r) => r.diff > 0).reduce((a, r) => a + Math.abs(r.gapValue), 0));
+/** Suite donnée à un écart. */
+function suite(r) {
+  if (!r.resolution) return r.pending ? 'En vérification à la caisse' : 'À traiter';
+  return { ADJUSTED: 'Stock ajusté', CORRECTED: 'Corrigé à la caisse', KEPT: 'Classé' }[r.resolution] || 'Classé';
+}
+// à traiter : écarts transmis (caisse fermée) ; ceux que la caisse vérifie encore sont comptés à part
+const openN = computed(() => (rows.value || []).filter((r) => !r.resolution && !r.pending).length);
+const pendingN = computed(() => (rows.value || []).filter((r) => !r.resolution && r.pending).length);
+const lossValue = computed(() => (rows.value || []).filter((r) => r.diff < 0 && r.resolution !== 'CORRECTED').reduce((a, r) => a + Math.abs(r.gapValue), 0));
+const gainValue = computed(() => (rows.value || []).filter((r) => r.diff > 0 && r.resolution !== 'CORRECTED').reduce((a, r) => a + Math.abs(r.gapValue), 0));
 
 async function load() {
   const q = open.value ? { open: true } : { open: false, from: from.value || undefined, to: to.value || undefined };
@@ -93,7 +103,7 @@ async function resolve(row, body, msg) {
 function fix(row) {
   resolve(row, { action: 'ADJUST', reason: row.diff < 0 ? 'CORRECTION' : 'FOUND' }, 'Stock de ' + row.productName + ' ajusté.');
 }
-const openRows = () => (rows.value || []).filter((r) => !r.resolution);
+const openRows = () => (rows.value || []).filter((r) => !r.resolution && !r.pending);
 async function many(action, note, msg) {
   const ids = openRows().map((r) => r.lineId);
   if (!ids.length) return;
@@ -122,7 +132,7 @@ function keep(row) {
 function print() {
   printList(open.value ? 'Écarts de stock à traiter' : 'Écarts de stock', rows.value.length + ' écart(s)',
     ['Date', 'Contrôle', 'Produit', 'Logiciel', 'Compté', 'Écart', 'Valeur', 'Suite'],
-    rows.value.map((x) => [at(x.createdAt), x.number, x.productName, fmtNum(x.systemQty), fmtNum(x.countedQty), (x.diff > 0 ? '+' : '') + fmtNum(x.diff), m(x.gapValue), x.resolution ? (x.resolution === 'ADJUSTED' ? 'Stock ajusté' : 'Classé') + ' (' + x.resolvedBy + ')' : 'À traiter']),
+    rows.value.map((x) => [at(x.createdAt), x.number, x.productName, fmtNum(x.systemQty), fmtNum(x.countedQty), (x.diff > 0 ? '+' : '') + fmtNum(x.diff), m(x.gapValue), x.resolution ? suite(x) + ' (' + x.resolvedBy + ')' : suite(x)]),
     session.settings, { landscape: true, num: [3, 4, 5, 6] });
 }
 onMounted(load);

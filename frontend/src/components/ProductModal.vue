@@ -51,7 +51,18 @@
       <template v-if="!p.ProductID && !fromPurchase">
         <div class="field"><label>Péremption du stock initial</label><input v-model="f.ExpiryDate" type="date"></div>
       </template>
-      <div v-else-if="p.ProductID" class="field"><label>Prochaine péremption vendue (FEFO)</label><input :value="p.ExpiryDate || '-'" type="text" readonly></div>
+      <!-- péremption de chaque lot en stock, modifiable (date mal saisie au BL, lue sur les boîtes) : le premier lot est vendu d'abord -->
+      <div v-else-if="p.ProductID" class="field full"><label>Péremption des lots en stock (jj / mm / aaaa)</label>
+        <p v-if="lotRows === null" class="fHint">Chargement des lots...</p>
+        <p v-else-if="!lotRows.length" class="fHint">Aucun lot en stock : la péremption se saisit à la réception du BL (ou par un mouvement d'entrée).</p>
+        <div v-else class="lotExp">
+          <div v-for="(l, i) in lotRows" :key="l.LotID" class="lotExpRow">
+            <span>Lot <b>{{ l.LotNo || 'sans n°' }}</b> · {{ boxesLabel(p, l.SealedBoxes, l.LooseUnits) }}<small v-if="i === 0"> · vendu en premier</small></span>
+            <DateField v-model="l.exp" v-model:incomplete="l.bad" />
+            <small v-if="l.exp !== l.ExpiryDate" class="lotExpOld">avant : {{ l.ExpiryDate ? l.ExpiryDate.split('-').reverse().join('/') : 'sans date' }}</small>
+          </div>
+        </div>
+      </div>
       <div class="field"><label>Liste (ordonnancier)</label><select v-model="f.DrugList"><option value="">Aucune</option><option value="I">Liste I</option><option value="II">Liste II</option><option value="Stupéfiant">Stupéfiant</option></select></div>
       <!-- vente au détail : la boîte se déconditionne automatiquement à la caisse -->
       <div class="field"><label>Vendu au détail ?</label><select v-model="retail"><option :value="false">NON (boîte entière seulement)</option><option :value="true">OUI (boîte ou détail)</option></select></div>
@@ -81,7 +92,8 @@ import { ref, reactive, computed, onMounted, watch } from 'vue';
 import AppModal from './AppModal.vue';
 import AppIcon from './AppIcon.vue';
 import AuthImage from './AuthImage.vue';
-import { packLevels, NO_UNIT_SALE, stockLabel } from '../utils/packaging.js';
+import { packLevels, NO_UNIT_SALE, stockLabel, boxesLabel } from '../utils/packaging.js';
+import DateField from './DateField.vue';
 import ComboBox from './ComboBox.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
@@ -175,8 +187,22 @@ async function pickFile(e) {
   pending.value = await fileToBase64(file);
 }
 
+// lots en stock d'un produit existant : péremption modifiable sur la fiche
+const lotRows = ref(p.ProductID && !fromPurchase ? null : []);
+async function loadLots() {
+  if (!p.ProductID || fromPurchase) return;
+  try {
+    const r = await api.get('/products/' + encodeURIComponent(p.ProductID) + '/lots');
+    lotRows.value = (r.lots || []).filter((l) => l.Deficit !== 'YES' && Number(l.Qty) > 0)
+      .sort((a, b) => (a.ExpiryDate || '9999').localeCompare(b.ExpiryDate || '9999'))
+      .map((l) => ({ ...l, exp: (l.ExpiryDate || '').slice(0, 10), bad: false }));
+  } catch (e) { lotRows.value = []; }
+}
+loadLots();
+
 async function save() {
   if (!f.ProductName.trim()) { ui.toast('Le nom du produit est obligatoire.', true); return; }
+  if ((lotRows.value || []).some((l) => l.bad)) { ui.toast('Péremption d\'un lot incomplète : jour, mois et année.', true); return; }
   if (!(Number(f.SellingPrice) >= 0) || f.SellingPrice === '') { ui.toast('Le prix de vente doit être positif ou nul.', true); return; }
   busy.value = true;
   await ui.run('Enregistrement du produit...', async () => {
@@ -193,6 +219,11 @@ async function save() {
     delete data.SupplierCodes;
     if (supLoaded) data.SupplierCodes = supCodes.value.map((s) => ({ SupplierID: s.SupplierID, Code: String(s.Code || '').trim() }));
     const r = await api.post('/modules/products', data);
+    // péremptions de lots corrigées sur la fiche (quantités inchangées, ancienne date gardée au journal)
+    for (const l of (lotRows.value || []).filter((x) => x.exp && x.exp !== (x.ExpiryDate || '').slice(0, 10))) {
+      try { await api.put('/stock/lots/' + encodeURIComponent(l.LotID) + '/expiry', { expiryDate: l.exp, reason: 'Correction depuis la fiche produit' }); }
+      catch (e) { ui.toast('Péremption du lot ' + (l.LotNo || 'sans n°') + ' non enregistrée : ' + e.message, true); }
+    }
     if (pending.value) {
       try { await api.post('/products/' + encodeURIComponent(r.id) + '/image', { name: pending.value.name, type: pending.value.type, base64: pending.value.base64 }); }
       catch (e) { ui.toast('Produit enregistré mais l\'envoi de l\'image a échoué : ' + e.message, true); }
@@ -207,6 +238,11 @@ async function save() {
 </script>
 
 <style scoped>
+.lotExp { display: flex; flex-direction: column; gap: 6px; }
+.lotExpRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lotExpRow > span { flex: 1; min-width: 180px; font-size: 13px; }
+.lotExpRow small { color: var(--muted); }
+.lotExpOld { color: var(--warnc) !important; }
 .refSearch { margin-bottom: 12px; position: relative; } .refSearch label { font-size: 12px; font-weight: 700; color: var(--muted); display: block; margin-bottom: 4px; }
 .refList { position: absolute; left: 0; right: 0; z-index: 5; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: 260px; overflow: auto; }
 .refList button { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; cursor: pointer; color: inherit; } .refList button:hover { background: var(--soft); } .refList span { color: var(--muted); font-size: 12px; }

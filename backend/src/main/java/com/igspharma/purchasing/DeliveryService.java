@@ -92,6 +92,7 @@ public class DeliveryService {
     private final com.igspharma.catalog.ProductSupplierCodeService supplierCodes;
     private final com.igspharma.stock.domain.BatchRepository batches;
     private final com.igspharma.stock.ProductAlertService productAlerts;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     // ============================================================ création
 
@@ -975,6 +976,33 @@ public class DeliveryService {
 
     private static String unitLabel(String v) {
         return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    /**
+     * Dernière péremption enregistrée de plusieurs articles (même règle que {@link #lastEntry} : dernier lot reçu daté,
+     * sinon dernière ligne de BL datée), pour proposer la date au chargement d'un BL ou à la réception d'une commande.
+     */
+    @Transactional(readOnly = true)
+    public List<PurchasingDtos.LastExpiry> lastExpiries(List<UUID> productIds) {
+        List<UUID> ids = productIds == null ? List.of() : productIds.stream().filter(Objects::nonNull).distinct().limit(1000).toList();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        String in = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        List<Object> args = new ArrayList<>(ids);
+        args.addAll(ids);
+        return jdbc.query("""
+                select coalesce(b.product_id, l.product_id), coalesce(b.expiry_date, l.expiry_date),
+                       case when b.product_id is not null then b.lot_number else l.lot_number end
+                from (select distinct on (product_id) product_id, expiry_date, lot_number from batches
+                      where product_id in (%1$s) and expiry_date is not null and not deficit
+                      order by product_id, received_at desc) b
+                full join (select distinct on (dl.product_id) dl.product_id, dl.expiry_date, dl.lot_number
+                           from delivery_lines dl join deliveries d on d.id = dl.delivery_id
+                           where dl.product_id in (%1$s) and dl.expiry_date is not null and d.deleted_at is null
+                           order by dl.product_id, d.created_at desc, dl.line_no desc) l on l.product_id = b.product_id
+                """.formatted(in), (rs, i) -> new PurchasingDtos.LastExpiry(rs.getObject(1, UUID.class),
+                rs.getDate(2).toLocalDate(), rs.getString(3)), args.toArray());
     }
 
     @Transactional(readOnly = true)

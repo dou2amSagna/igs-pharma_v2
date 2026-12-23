@@ -15,6 +15,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -57,6 +58,13 @@ public class StockController {
     @PostMapping("/batches/{id}/block")
     public StockDtos.BatchResponse block(@PathVariable UUID id, @Valid @RequestBody StockDtos.BlockRequest req) {
         return stock.block(id, req);
+    }
+
+    @Operation(summary = "Corriger la date de péremption (et le n° de lot) d'un lot, sans toucher aux quantités")
+    @PreAuthorize("hasAnyAuthority('PERM_stock:adjust','PERM_catalog:write')")
+    @PutMapping("/batches/{id}/expiry")
+    public StockDtos.BatchResponse changeExpiry(@PathVariable UUID id, @Valid @RequestBody StockDtos.ExpiryRequest req) {
+        return stock.changeExpiry(id, req);
     }
 
     @Operation(summary = "Ventes d'un lot : clients et quantités (traçabilité inverse, rappel de lot)")

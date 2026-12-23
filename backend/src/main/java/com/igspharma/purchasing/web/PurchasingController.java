@@ -93,6 +93,12 @@ public class PurchasingController {
         return deliveries.lastEntry(productId, supplierId);
     }
 
+    @Operation(summary = "Dernière péremption enregistrée de plusieurs articles (proposée au chargement d'un BL, à vérifier)")
+    @PostMapping("/products/last-expiries")
+    public List<PurchasingDtos.LastExpiry> lastExpiries(@Valid @RequestBody PurchasingDtos.LastExpiriesRequest req) {
+        return deliveries.lastExpiries(req.productIds());
+    }
+
     // -------------------------------------------------------------- commandes
 
     @Operation(summary = "Articles à commander (seuils, ventes récentes, stock, quantités déjà en commande)")

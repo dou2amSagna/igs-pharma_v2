@@ -672,6 +672,44 @@ public class StockService {
         return toBatch(b, p, LocalDate.now());
     }
 
+    /**
+     * Corrige la date de péremption d'un lot (date mal saisie au BL, lue sur les boîtes au rayon) : les quantités ne
+     * bougent pas ; l'ancienne date est gardée dans le journal d'audit. Le prochain lot vendu (FEFO) suit la nouvelle date.
+     */
+    @Transactional
+    public BatchResponse changeExpiry(UUID batchId, StockDtos.ExpiryRequest req) {
+        Batch b = batches.findById(batchId).orElseThrow(() -> ApiException.notFound("Lot"));
+        Product p = catalog.load(b.getProductId());
+        if (b.isDeficit()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Stock à régulariser : il n'a pas de date de péremption");
+        }
+        LocalDate d = req.expiryDate();
+        if (d.getYear() < 2000 || d.getYear() > 2100) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Date de péremption invalide : " + d);
+        }
+        LocalDate before = b.getExpiryDate();
+        String lot = req.lotNumber() == null ? b.getLotNumber() : blank(req.lotNumber());
+        if (!d.equals(before) || !Objects.equals(lot, b.getLotNumber())) {
+            String lotBefore = b.getLotNumber();
+            b.setExpiryDate(d);
+            b.setLotNumber(lot);
+            batches.save(b);
+            Map<String, Object> details = new java.util.LinkedHashMap<>();
+            details.put("product", p.getName());
+            details.put("lot", lot == null ? "" : lot);
+            details.put("before", before == null ? "" : before.toString());
+            details.put("after", d.toString());
+            if (!Objects.equals(lot, lotBefore)) {
+                details.put("lotBefore", lotBefore == null ? "" : lotBefore);
+            }
+            if (blank(req.reason()) != null) {
+                details.put("reason", req.reason().trim());
+            }
+            audit.record("BATCH_EXPIRY_CHANGED", "Batch", b.getId(), details);
+        }
+        return toBatch(b, p, LocalDate.now());
+    }
+
     /** Ventes qui ont pris des boîtes ou des unités de ce lot (traçabilité inverse pour un rappel). */
     @Transactional(readOnly = true)
     public StockDtos.LotTrace lotSales(UUID batchId) {

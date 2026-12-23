@@ -125,15 +125,26 @@
     </div>
     <div class="fGrid">
       <div class="field"><label>Type *</label><select v-model="adj.type" @change="typeChanged"><option v-for="(l, k) in TYPES" :key="k" :value="k">{{ l }}</option></select></div>
-      <div class="field"><label>Quantité *</label><input v-model.number="adj.qty" type="number" step="any" :placeholder="adj.type === 'Adjustment' ? '+ ajouter / - retirer' : 'quantité'"></div>
-      <div class="field"><label>Lot</label><select v-model="adj.lotId"><option value="">{{ adj.type === 'Entry' ? 'Nouveau lot / le plus récent' : 'Automatique (FEFO)' }}</option><option v-for="l in adj.lots" :key="l.LotID" :value="l.LotID">{{ l.LotNo }} · {{ l.ExpiryDate || 'sans date' }} · {{ fmtNum(l.Qty) }}</option></select></div>
+      <!-- vente au détail (CH) : boîtes + plaquettes de la boîte entamée -->
+      <template v-if="adjUpb > 1">
+        <div v-if="adj.type === 'Adjustment'" class="field"><label>Sens *</label><select v-model="adj.sign"><option value="1">Ajouter au stock (+)</option><option value="-1">Retirer du stock (−)</option></select></div>
+        <div class="field"><label>Boîtes</label><input v-model.number="adj.boxes" type="number" min="0" step="1" placeholder="0"></div>
+        <div class="field"><label>{{ cap(plural(adjUnit, 2)) }} (boîte entamée)</label><input v-model.number="adj.units" type="number" min="0" step="1" placeholder="0"></div>
+      </template>
+      <div v-else class="field"><label>Quantité *</label><input v-model.number="adj.qty" type="number" step="any" :placeholder="adj.type === 'Adjustment' ? '+ ajouter / - retirer' : 'quantité'"></div>
+      <div class="field"><label>Lot</label><select v-model="adj.lotId" @change="lotPicked"><option value="">{{ adj.type === 'Entry' ? 'Nouveau lot / le plus récent' : 'Automatique (FEFO)' }}</option><option v-for="l in adj.lots" :key="l.LotID" :value="l.LotID">{{ l.LotNo || 'sans n°' }} · {{ l.ExpiryDate ? fmtDate(l.ExpiryDate) : 'sans date' }} · {{ boxesLabel(adj.product, l.SealedBoxes, l.LooseUnits) }}</option></select></div>
+      <!-- péremption du lot choisi : affichée, corrigeable (appliquée avec le mouvement, ou seule sans quantité) -->
+      <div v-if="adjLot && adjLot.Deficit !== 'YES'" class="field"><label>Péremption du lot</label><DateField v-model="adj.lotExpiry" v-model:incomplete="adj.lotExpiryBad" />
+        <small v-if="adj.lotExpiry && adj.lotExpiry !== adjLot.ExpiryDate" class="fHint" style="color:var(--warnc)">Corrigée à l'application (avant : {{ adjLot.ExpiryDate ? fmtDate(adjLot.ExpiryDate) : 'sans date' }})</small></div>
       <template v-if="adj.type === 'Entry' && !adj.lotId">
         <div class="field"><label>N° de lot</label><input v-model="adj.lotNo" type="text"></div>
-        <div class="field"><label>Péremption</label><input v-model="adj.expiryDate" type="date"></div>
+        <div class="field"><label>Péremption</label><DateField v-model="adj.expiryDate" v-model:incomplete="adj.expiryBad" /></div>
       </template>
       <div class="field"><label>Motif *</label><ComboBox v-model="adj.reason" :options="reasonsFor(adj.type)" placeholder="Choisir un motif ou le saisir..." /></div>
     </div>
     <div class="field"><label>Notes</label><input v-model="adj.notes" type="text"></div>
+    <p v-if="adjLot || adjMoveTxt" class="fHint"><template v-if="adjLot">Lot choisi : <b>{{ boxesLabel(adj.product, adjLot.SealedBoxes, adjLot.LooseUnits) }}</b></template><template v-if="adjLot && adjMoveTxt"> · </template><template v-if="adjMoveTxt">mouvement : <b>{{ adjMoveTxt }}</b></template></p>
+    <p v-if="adj.product && !adj.lotId && adj.type !== 'Entry'" class="fHint">Pour voir ou corriger une date de péremption, choisissez le lot.</p>
     <template #footer><button class="btn primary" @click="saveAdjust"><AppIcon name="check" :size="15" />Appliquer</button></template>
   </AppModal>
 
@@ -152,6 +163,7 @@
         <td class="num">{{ boxesLabel(lots.product, l.SealedBoxes, l.LooseUnits) }}</td><td class="num">{{ m(l.UnitCost) }}</td><td>{{ fmtDate(l.ReceivedAt) }}</td>
         <td><span v-if="l.Blocked === 'YES'" class="pill bad" :title="l.BlockReason">Bloqué</span><span v-else-if="l.Expired === 'YES'" class="pill bad">Périmé</span><span v-else class="pill ok">Vendable</span></td>
         <td style="white-space:nowrap"><button v-if="canOpenBox(l)" class="btn secondary sm" title="1 boîte en moins, ses unités vendues au détail" @click="openBox(l)">Ouvrir une boîte</button>
+          <button v-if="session.canWrite('inventory') && l.Deficit !== 'YES'" class="btn ghost sm" title="Corriger la date de péremption ou le n° de lot (quantités inchangées)" @click="fixLotExpiry(l)">Péremption</button>
           <button v-if="session.canWrite('inventory')" class="btn ghost sm" @click="toggleBlock(l)">{{ l.Blocked === 'YES' ? 'Débloquer' : 'Bloquer (rappel)' }}</button>
           <button class="rowBtn" title="Clients qui ont acheté ce lot" @click="recall(l)"><AppIcon name="users" :size="14" /></button></td></tr></tbody>
     </table></div>
@@ -184,6 +196,7 @@ import ReserveModal from '../components/pos/ReserveModal.vue';
 import ShelfReserveTab from '../components/stock/ShelfReserveTab.vue';
 import TransfersTab from '../components/stock/TransfersTab.vue';
 import StockGapsTab from '../components/stock/StockGapsTab.vue';
+import DateField from '../components/DateField.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -406,21 +419,59 @@ function onReserveChanged(p) { const o = pos.product(p.ProductID); if (o) Object
 async function loadMoves() { const r = await ui.run('Chargement...', () => api.get('/modules/stockledger?limit=1500')); if (r) rows.value = r.rows; }
 async function loadOos() { const r = await ui.run('Chargement...', () => api.get('/stock/out-of-stock-sales')); if (r) oos.value = r.rows; }
 
+/** Mouvement de stock : unités par boîte (vente au détail), lot choisi, résumé du mouvement saisi. */
+const adjUpb = computed(() => (adj.value && adj.value.product ? Math.max(1, Math.round(num(adj.value.product.UnitsPerBox))) : 1));
+const adjUnit = computed(() => (adj.value && adj.value.product && adj.value.product.UnitName) || 'unité');
+const adjLot = computed(() => (adj.value && adj.value.lotId ? adj.value.lots.find((l) => l.LotID === adj.value.lotId) || null : null));
+const cap = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
+/** Total du mouvement en unités (signé) ; boîtes décimales hors détail. */
+function adjUnits(a) {
+  const upb = adjUpb.value;
+  if (upb > 1) {
+    const t = Math.round(num(a.boxes)) * upb + Math.round(num(a.units));
+    const sign = a.type === 'Adjustment' ? Number(a.sign) || 1 : ['Exit', 'Breakage', 'Expiry'].includes(a.type) ? -1 : 1;
+    return sign * t;
+  }
+  const q = num(a.qty);
+  return Math.round((['Exit', 'Breakage', 'Expiry'].includes(a.type) ? -Math.abs(q) : a.type === 'Entry' ? Math.abs(q) : q) * upb);
+}
+const adjMoveTxt = computed(() => {
+  const a = adj.value;
+  if (!a || !a.product || adjUpb.value <= 1) return '';
+  const t = adjUnits(a);
+  if (!t) return '';
+  const abs = Math.abs(t);
+  return (t < 0 ? '−' : '+') + boxesLabel(a.product, Math.floor(abs / adjUpb.value), abs % adjUpb.value);
+});
+function lotPicked() { const l = adjLot.value; adj.value.lotExpiry = l && l.ExpiryDate ? l.ExpiryDate.slice(0, 10) : ''; adj.value.lotExpiryBad = false; }
 async function pickAdj(o) {
   adj.value.product = o.row;
+  adj.value.lotId = '';
+  lotPicked();
   try { adj.value.lots = (await api.get('/products/' + encodeURIComponent(o.row.ProductID) + '/lots')).lots.filter((l) => num(l.Qty) > 0 || adj.value.type === 'Entry'); } catch (e) { adj.value.lots = []; }
 }
 function openAdjust(p) {
-  adj.value = { label: p ? p.ProductName : '', product: null, type: 'Adjustment', qty: '', reason: ADJ_REASONS.Adjustment[0], notes: '', lotId: '', lotNo: '', expiryDate: '', lots: [] };
+  adj.value = { label: p ? p.ProductName : '', product: null, type: 'Adjustment', qty: '', boxes: '', units: '', sign: '1', reason: ADJ_REASONS.Adjustment[0], notes: '', lotId: '', lotNo: '', expiryDate: '', expiryBad: false, lotExpiry: '', lotExpiryBad: false, lots: [] };
   if (p) pickAdj({ row: p });
 }
 async function saveAdjust() {
   const a = adj.value;
   if (!a.product) { ui.toast('Choisissez un produit dans la liste.', true); return; }
-  if (!num(a.qty)) { ui.toast('Saisissez une quantité non nulle.', true); return; }
+  const lot = adjLot.value;
+  if (a.lotExpiryBad || a.expiryBad) { ui.toast('Date de péremption incomplète : jour, mois et année.', true); return; }
+  const expiryFix = lot && lot.Deficit !== 'YES' && a.lotExpiry && a.lotExpiry !== (lot.ExpiryDate || '').slice(0, 10);
+  const units = adjUnits(a);
+  if (!units && !expiryFix) { ui.toast('Saisissez une quantité non nulle (ou corrigez la péremption du lot).', true); return; }
   if (!a.reason) { ui.toast('Un motif est obligatoire.', true); return; }
-  const r = await ui.run('Mouvement...', () => api.post('/inventory/adjust', { productId: a.product.ProductID, qty: num(a.qty), type: a.type, reason: a.reason, notes: a.notes, lotId: a.lotId, lotNo: a.lotNo, expiryDate: a.expiryDate }));
-  if (r) { ui.toast('Stock mis à jour. Nouveau solde : ' + fmtNum(r.newBalance) + '.'); adj.value = null; load(true); }
+  const body = { productId: a.product.ProductID, type: a.type, reason: a.reason, notes: a.notes, lotId: a.lotId, lotNo: a.lotNo, expiryDate: a.expiryDate, lotExpiry: expiryFix ? a.lotExpiry : '' };
+  // détail : boîtes + unités (signées par le type) ; sinon boîtes décimales
+  if (adjUpb.value > 1) { const abs = Math.abs(units); const sg = units < 0 ? -1 : 1; Object.assign(body, { boxes: sg * Math.floor(abs / adjUpb.value), units: sg * (abs % adjUpb.value), qty: units / adjUpb.value }); }
+  else body.qty = num(a.qty);
+  const r = await ui.run('Mouvement...', () => api.post('/inventory/adjust', body));
+  if (r) {
+    ui.toast(units ? 'Stock mis à jour. Nouveau solde : ' + fmtNum(r.newBalance) + '.' + (expiryFix ? ' Péremption du lot corrigée.' : '') : 'Péremption du lot corrigée.');
+    adj.value = null; load(true);
+  }
 }
 async function openLots(p) { recallRows.value = null; const r = await ui.run('Chargement...', () => api.get('/products/' + encodeURIComponent(p.ProductID) + '/lots')); if (r) lots.value = r; }
 async function toggleBlock(l) {
@@ -434,6 +485,19 @@ async function toggleBlock(l) {
   if (r.recall && r.recall.length) { recallRows.value = r.recall; recallLot.value = l.LotNo; }
   await openLots(lots.value.product);
   if (r.recall) { recallRows.value = r.recall; recallLot.value = l.LotNo; }
+  pos.invalidate();
+}
+/** Corrige la péremption (et le n° de lot) d'un lot, sans toucher aux quantités ; l'ancienne date reste au journal. */
+async function fixLotExpiry(l) {
+  const f = await ui.form({ title: 'Lot ' + (l.LotNo || 'sans n°'), icon: 'layers', okLabel: 'Enregistrer',
+    message: 'Date lue sur les boîtes. Les quantités ne changent pas ; l\'ancienne date reste dans le journal.',
+    fields: [{ key: 'exp', label: 'Péremption', type: 'date', value: (l.ExpiryDate || '').slice(0, 10) }, { key: 'lotNo', label: 'N° de lot', type: 'text', value: l.LotNo || '' }] });
+  if (!f) return;
+  if (!f.exp) { ui.toast('Saisissez la date de péremption.', true); return; }
+  const r = await ui.run('Enregistrement...', () => api.put('/stock/lots/' + encodeURIComponent(l.LotID) + '/expiry', { expiryDate: f.exp, lotNo: f.lotNo, reason: 'Correction depuis la fiche des lots' }));
+  if (!r) return;
+  ui.toast('Péremption du lot corrigée : ' + fmtDate(r.ExpiryDate) + '.');
+  await openLots(lots.value.product);
   pos.invalidate();
 }
 async function recall(l) { const r = await ui.run('Recherche...', () => api.get('/lots/' + encodeURIComponent(l.LotID) + '/customers')); if (r) { recallRows.value = r.rows; recallLot.value = l.LotNo; } }
