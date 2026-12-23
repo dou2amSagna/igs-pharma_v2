@@ -4,6 +4,8 @@ export const num = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').rep
 export const big = (v) => { const n = Number(v) || 0; return n >= 1e6 ? (n / 1e6).toFixed(2).replace('.', ',') + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : num(n); };
 export const fd = (s) => { if (!s) return '—'; const [d, t] = String(s).split(/[ T]/); const [y, m, j] = d.split('-'); return `${j}/${m}/${y}${t ? ' ' + t.slice(0, 5) : ''}`; };
 export const fdate = (s) => (s ? fd(String(s).slice(0, 10)) : '—');
+/** Date et heure à la seconde (journal d'audit) : 24/12/2026 09:41:07. */
+export const fdt = (s) => { if (!s) return '—'; const [d, t] = String(s).split(/[ T]/); const [y, m, j] = d.split('-'); return `${j}/${m}/${y}${t ? ' ' + t.slice(0, 8) : ''}`; };
 export const size = (b) => { b = Number(b) || 0; return b > 1073741824 ? (b / 1073741824).toFixed(1).replace('.', ',') + ' Go' : b > 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' Mo' : Math.max(1, Math.round(b / 1024)) + ' Ko'; };
 export function ago(t) {
   if (!t) return '—';

@@ -182,7 +182,19 @@ route('GET', '/tenants', async () => {
       users: rows.reduce((a, r) => a + (r.M.users || 0), 0), withSales: real.filter((r) => r.M.sales30 > 0).length }
   };
 });
-route('GET', '/tenants/suggest-code', async ({ query }) => ({ code: 'PH-' + String(query.name || '').normalize('NFD').replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 10) }));
+// identifiant proposé d'après le nom : « Pharmacie Serigne Saliou » -> PH-SERIGNE-SALIOU (30 caractères au plus,
+// mots entiers, suffixe -2, -3… si l'identifiant est déjà pris)
+const CODE_STOP = new Set(['PHARMACIE', 'PHARMA', 'OFFICINE', 'DE', 'DU', 'DES', 'LA', 'LE', 'LES', 'L', 'D', 'ET']);
+route('GET', '/tenants/suggest-code', async ({ query }) => {
+  const words = String(query.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w && !CODE_STOP.has(w));
+  let base = 'PH';
+  for (const w of words) { if ((base + '-' + w).length > 27) break; base += '-' + w; }
+  if (base === 'PH') base = 'PH-' + (words[0] || 'PHARMACIE').slice(0, 24);
+  const taken = new Set((tenantsCache.length ? tenantsCache : await tenants().catch(() => [])).map((t) => t.code));
+  let code = base;
+  for (let i = 2; taken.has(code) && i < 100; i++) code = base + '-' + i;
+  return { code };
+});
 
 async function tenantDetail(id) {
   const [t, usage] = await Promise.all([c.get('/tenants/' + id), c.get('/tenants-overview', { tenantId: id }).catch(() => [])]);
@@ -194,13 +206,14 @@ route('GET', '/tenants/:code', async ({ params }) => tenantDetail(await tenantId
 const split = (n) => { const p = String(n || '').trim().split(/\s+/); return { firstName: p.length > 1 ? p.slice(0, -1).join(' ') : p[0] || 'Titulaire', lastName: p.length > 1 ? p[p.length - 1] : p[0] || 'Titulaire' }; };
 route('POST', '/tenants', async ({ body }) => {
   const o = (body.Owners || []).find((x) => x.username) || {};
-  const months = Number(body.TrialMonths) || 1;
+  // période d'essai : 0 = abonnement sans échéance (non suivi)
+  const months = body.TrialMonths === undefined || body.TrialMonths === '' ? 1 : Number(body.TrialMonths) || 0;
   const end = new Date(); end.setMonth(end.getMonth() + months);
   const r = await c.post('/tenants', {
     code: body.Code ? String(body.Code).toUpperCase() : null,
     info: { name: body.Name, address: body.Address || null, city: body.City || null, phone: body.Phone || null, email: body.Email || null, ninea: body.Ninea || null, rcNumber: body.Rc || null },
     defaultLanguage: 'fr', currencyCode: 'XOF', timezone: 'Africa/Dakar',
-    subscription: { plan: body.IsDemo || body.Demo ? 'DEMO' : body.Plan || 'Standard', start: new Date().toISOString().slice(0, 10), end: end.toISOString().slice(0, 10), amount: Number(body.MonthlyFee) || 0, notes: null },
+    subscription: { plan: body.IsDemo || body.Demo ? 'DEMO' : body.Plan || 'Standard', start: new Date().toISOString().slice(0, 10), end: months ? end.toISOString().slice(0, 10) : null, amount: Number(body.MonthlyFee) || 0, notes: null },
     owner: { username: o.username, ...split(o.name), email: o.email || null, phone: o.phone || null }
   });
   // mots de passe provisoires générés par le serveur (à changer à la première connexion)
@@ -279,7 +292,26 @@ route('POST', '/tenants/:code/payments', async ({ params, body }) => {
 });
 
 /* ---------------------------------------------------------- journal et statistiques */
-route('GET', '/journal', async () => ({ rows: (await pages('/audit')).map((a) => ({ Date: dt(a.createdAt), Dev: a.actorName || '', Action: a.action, Target: [a.entityType, a.entityId].filter(Boolean).join(' '), Details: a.details ? JSON.stringify(a.details) : '' })) }));
+// journal d'audit de toutes les pharmacies et de la console : date et heure, auteur, pharmacie, détail ; période filtrée
+// par le serveur (du … au … inclus, heure du poste), recherche dans les lignes reçues (4 000 au plus)
+const ACTOR_FR = { PLATFORM_USER: 'Console', USER: 'Pharmacie', SYSTEM: 'Système', ANONYMOUS: 'Sans compte' };
+const dayStart = (d, plus = 0) => { if (!d) return undefined; const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() + plus); return x.toISOString(); };
+const detailValue = (v) => (v === true ? 'oui' : v === false ? 'non' : v && typeof v === 'object' ? JSON.stringify(v) : String(v));
+const detailText = (o) => (o && typeof o === 'object'
+  ? Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => k + ' : ' + detailValue(v)).join(' · ')
+  : String(o || ''));
+route('GET', '/journal', async ({ query }) => {
+  const [list, ts] = await Promise.all([pages('/audit', { from: dayStart(query.from), to: dayStart(query.to, 1) }), tenantsCache.length ? tenantsCache : tenants().catch(() => [])]);
+  const names = Object.fromEntries(ts.map((t) => [t.id, t.name + ' (' + t.code + ')']));
+  const rows = list.map((a) => ({
+    LogID: a.id, At: dt(a.createdAt), Dev: a.actorName || '', Kind: ACTOR_FR[a.actorType] || a.actorType || '', Action: a.action,
+    TenantName: a.tenantId ? names[a.tenantId] || a.tenantId : '', Target: [a.entityType, a.entityId].filter(Boolean).join(' '),
+    Detail: detailText(a.details), Ip: a.ipAddress || ''
+  }));
+  const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const q = fold(query.q).trim();
+  return { rows: q ? rows.filter((r) => fold([r.Dev, r.Kind, r.Action, r.TenantName, r.Target, r.Detail, r.Ip].join(' ')).includes(q)) : rows };
+});
 route('GET', '/stats', async () => {
   const [d, list, usage] = await Promise.all([c.get('/dashboard'), tenants(), c.get('/tenants-overview').catch(() => [])]);
   const demoIds = new Set(list.filter((t) => t.subscriptionPlan === 'DEMO').map((t) => t.id));

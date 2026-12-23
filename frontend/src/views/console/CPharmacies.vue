@@ -18,7 +18,7 @@
     <div v-if="tdTab === 'info'" class="cxCard"><h2>Informations</h2>
       <div class="cxForm">
         <div class="field"><label>Nom</label><input v-model="f.Name"></div>
-        <div class="field"><label>Identifiant de connexion</label><input v-model="f.NewCode" :disabled="td.tenant.Code === 'main'"><small v-if="f.NewCode !== td.tenant.Code" class="fHint">Les postes de la pharmacie devront utiliser le nouvel identifiant.</small></div>
+        <div class="field"><label>Identifiant de connexion</label><input :value="td.tenant.Code" readonly><small class="fHint">Fixé à la création : il sert à la connexion, aux sauvegardes et aux migrations.</small></div>
         <div class="field"><label>Adresse</label><input v-model="f.Address"></div>
         <div class="field"><label>Téléphone</label><input v-model="f.Phone"></div>
         <div class="field"><label>Ville</label><input v-model="f.City"></div>
@@ -27,7 +27,7 @@
         <div class="field"><label>RC</label><input v-model="f.Rc"></div>
         <label class="cxChk full"><input v-model="f.IsDemo" type="checkbox"> Pharmacie de démonstration (exclue des statistiques et des finances)</label>
       </div>
-      <div class="cxModalFoot" style="justify-content:flex-start"><button class="cxBtn primary" @click="save(['Name', 'NewCode', 'Address', 'Phone', 'City', 'Email', 'Ninea', 'Rc', 'IsDemo'])">Enregistrer</button>
+      <div class="cxModalFoot" style="justify-content:flex-start"><button class="cxBtn primary" @click="save(['Name', 'Address', 'Phone', 'City', 'Email', 'Ninea', 'Rc', 'IsDemo'])">Enregistrer</button>
         <button v-if="td.tenant.Code !== 'main'" class="cxBtn" :class="td.tenant.Status === 'Suspended' ? '' : 'danger'" @click="toggleSuspend">{{ td.tenant.Status === 'Suspended' ? 'Réactiver la pharmacie' : 'Suspendre l\'accès' }}</button>
         <a class="cxBtn" :href="'/login?pharmacie=' + td.tenant.Code" target="_blank" rel="noopener">Lien de connexion</a></div>
     </div>
@@ -118,7 +118,7 @@
     <h2>Nouvelle pharmacie</h2>
     <div class="cxForm">
       <div class="field"><label>Nom de la pharmacie *</label><input v-model="nt.Name" placeholder="Pharmacie Serigne Saliou" @change="suggest"></div>
-      <div class="field"><label>Identifiant de connexion *</label><input v-model="nt.Code" placeholder="serigne-saliou"><small class="fHint">Saisi à la connexion (lettres minuscules, chiffres, tirets).</small></div>
+      <div class="field"><label>Identifiant de connexion</label><input v-model="nt.Code" placeholder="PH-SERIGNE-SALIOU" autocapitalize="characters" maxlength="30" @input="nt.Code = nt.Code.toUpperCase()"><small class="fHint">Saisi à la connexion : majuscules, chiffres, tirets (3 à 30). Vide : donné par le serveur. Ne se change plus ensuite.</small></div>
       <div class="field"><label>Adresse</label><input v-model="nt.Address"></div><div class="field"><label>Téléphone</label><input v-model="nt.Phone"></div>
       <div class="field"><label>Ville</label><input v-model="nt.City"></div><div class="field"><label>E-mail</label><input v-model="nt.Email"></div>
       <div class="field"><label>NINEA</label><input v-model="nt.Ninea"></div><div class="field"><label>RC</label><input v-model="nt.Rc"></div>
@@ -128,10 +128,10 @@
       <div class="field"><label>Formule</label><select v-model="nt.Plan"><option v-for="p in (page ? page.plans : ['Standard'])" :key="p">{{ p }}</option></select></div>
       <div class="field"><label>Prix mensuel (FCFA)</label><input v-model.number="nt.MonthlyFee" type="number" min="0"></div>
       <div class="field"><label>Période d'essai</label><select v-model.number="nt.TrialMonths"><option :value="0">Aucune (abonnement non suivi)</option><option :value="1">1 mois</option><option :value="2">2 mois</option><option :value="3">3 mois</option></select></div>
-      <div class="field"><label>Données de départ</label><select v-model="nt.Demo"><option :value="false">Base vide (migration ensuite)</option><option :value="true">Données de démonstration</option></select></div>
       <label class="cxChk full"><input v-model="nt.IsDemo" type="checkbox"> Pharmacie de démonstration (badge « Démo », hors statistiques)</label>
     </div>
-    <p class="cxSub" style="margin-top:10px">La pharmacie reçoit sa propre base. L'accès du support est ouvert 30 jours pour la migration ; le propriétaire peut le retirer.</p>
+    <p class="cxSub" style="margin-top:10px">La pharmacie démarre avec les profils types, les fournisseurs du référentiel, la caisse et la trésorerie ; son catalogue est vide (migration ou saisie ensuite).
+      Chaque propriétaire reçoit un mot de passe provisoire, à changer à la première connexion.</p>
     <div class="cxModalFoot"><button class="cxBtn" @click="nt = null">Annuler</button><button class="cxBtn primary" @click="create">Créer la pharmacie</button></div>
   </div></div>
 </template>
@@ -176,7 +176,7 @@ async function load() { try { page.value = await capi.get('/tenants'); } catch (
 function fill(r) {
   td.value = r;
   const t = r.tenant;
-  f.value = { Name: t.Name, NewCode: t.Code, Address: t.Address, Phone: t.Phone, City: t.City, Email: t.Email, Ninea: t.Ninea, Rc: t.Rc, IsDemo: t.IsDemo === 'YES',
+  f.value = { Name: t.Name, Address: t.Address, Phone: t.Phone, City: t.City, Email: t.Email, Ninea: t.Ninea, Rc: t.Rc, IsDemo: t.IsDemo === 'YES',
     Plan: t.Plan, MonthlyFee: t.MonthlyFee, ExpiresAt: t.ExpiresAt, AutoSuspend: t.AutoSuspend === 'YES', Notes: t.Notes, Disabled: [...t.Disabled],
     AiConfig: { provider: 'default', model: '', filterModel: '', dailyQuestions: '', monthlyTokens: '', ...t.AiConfig } };
   pay.value = { Amount: t.MonthlyFee || '', Months: 1, Method: 'Wave', Ref: '', PaidAt: new Date().toISOString().slice(0, 10) };
@@ -189,8 +189,6 @@ async function save(keys) {
   keys.forEach((k) => { body[k] = f.value[k]; });
   if ('IsDemo' in body) body.IsDemo = body.IsDemo ? 'YES' : 'NO';
   if ('AutoSuspend' in body) body.AutoSuspend = body.AutoSuspend ? 'YES' : 'NO';
-  if ('NewCode' in body && body.NewCode === td.value.tenant.Code) delete body.NewCode;
-  if (body.NewCode && !(await ui.confirm('Changer l\'identifiant', `Les postes de la pharmacie devront se connecter avec « ${body.NewCode} ». Continuer ?`, 'Changer'))) return;
   const r = await ui.run('Enregistrement…', () => capi.put('/tenants/' + encodeURIComponent(td.value.tenant.Code), body));
   if (r) { const tab = tdTab.value; fill(r); tdTab.value = tab; ui.toast('Pharmacie enregistrée.'); emit('changed'); }
 }
@@ -214,10 +212,13 @@ async function addOwner() {
   if (r && await ui.run('…', () => capi.post(`/tenants/${td.value.tenant.Code}/accounts`, r))) { ui.toast(`Propriétaire ajouté : ${r.Username} / ${r.Password}`); reload(); }
 }
 async function addPay() { const r = await ui.run('…', () => capi.post(`/tenants/${td.value.tenant.Code}/payments`, pay.value)); if (r) { ui.toast(`Paiement enregistré (${r.invoice}) : payé jusqu'au ${fdate(r.expiresAt)}.`); reload(); } }
-function openNew() { nt.value = { Name: '', Code: '', Address: '', Phone: '', City: '', Email: '', Ninea: '', Rc: '', Owners: [{ name: '', username: '', email: '', phone: '' }], Plan: 'Standard', MonthlyFee: 25000, TrialMonths: 1, Demo: false, IsDemo: false }; }
+function openNew() { nt.value = { Name: '', Code: '', Address: '', Phone: '', City: '', Email: '', Ninea: '', Rc: '', Owners: [{ name: '', username: '', email: '', phone: '' }], Plan: 'Standard', MonthlyFee: 25000, TrialMonths: 1, IsDemo: false }; }
 async function suggest() { if (nt.value.Code || !nt.value.Name) return; try { nt.value.Code = (await capi.get('/tenants/suggest-code', { name: nt.value.Name })).code; } catch (e) { /* facultatif */ } }
 async function create() {
-  const body = { ...nt.value };
+  const body = { ...nt.value, Code: String(nt.value.Code || '').trim().toUpperCase() };
+  if (!String(body.Name || '').trim()) { ui.toast('Le nom de la pharmacie est obligatoire.', true); return; }
+  if (body.Code && !/^[A-Z0-9-]{3,30}$/.test(body.Code)) { ui.toast('Identifiant : majuscules, chiffres et tirets seulement, de 3 à 30 caractères (ex. PH-SERIGNE-SALIOU).', true); return; }
+  if (!body.Owners.some((o) => String(o.username || '').trim())) { ui.toast('Indiquez au moins un propriétaire avec son identifiant.', true); return; }
   const r = await ui.run('Création de la pharmacie…', () => capi.post('/tenants', body));
   if (!r) return;
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -228,7 +229,7 @@ async function create() {
   const accounts = (r.accounts || []).filter((a) => a.password && !a.password.startsWith('('));
   for (;;) {
     const v = await ui.ask({ title: 'Pharmacie créée', icon: 'check',
-      message: `Identifiant : <b>${esc(r.code)}</b><br>Lien de connexion : ${esc(link)}<br>Comptes :<br>${owners}<br><br>Prochaine étape : l'onglet <b>Migration</b> pour reprendre les données de l'ancien logiciel.`,
+      message: `Identifiant : <b>${esc(r.code)}</b><br>Lien de connexion : ${esc(link)}<br>Comptes :<br>${owners}<br><br>Prochaine étape : l'onglet <b>Migration IGS v1</b> de la pharmacie pour reprendre les données de l'ancien logiciel.`,
       buttons: [...accounts.map((a, i) => ({ label: 'WhatsApp ' + a.username, value: 'wa' + i, cls: 'secondary' })), { label: 'Ouvrir la fiche', value: 'open', cls: 'primary' }] });
     if (!String(v || '').startsWith('wa')) break;
     const a = accounts[Number(String(v).slice(2))];

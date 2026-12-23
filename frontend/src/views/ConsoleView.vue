@@ -71,6 +71,7 @@
         <CAnnonces v-else-if="tab === 'annonces'" />
         <CConditions v-else-if="tab === 'conditions'" />
         <CCatalogue v-else-if="tab === 'catalogue'" />
+        <CDico v-else-if="tab === 'dico'" :me="dev" />
         <CDevs v-else-if="tab === 'devs'" :me="dev" @me="dev = { ...dev, ...$event }" />
         <CJournal v-else-if="tab === 'journal'" />
         <CSettings v-else-if="tab === 'settings'" @brand="brand = $event" />
@@ -97,17 +98,20 @@ import CCatalogue from './console/CCatalogue.vue';
 import CTotpEnroll from './console/CTotpEnroll.vue';
 import CDevs from './console/CDevs.vue';
 import CJournal from './console/CJournal.vue';
+import CDico from './console/CDico.vue';
 import CSettings from './console/CSettings.vue';
 
 const TABS = [
   { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'profils', l: 'Profils types', i: 'shield' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' },
-  { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'mail', l: 'Messagerie', i: 'mail' }, { k: 'whatsapp', l: 'WhatsApp', i: 'whatsapp' }, { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
+  { k: 'dico', l: 'IGS Dico', i: 'book' }, { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'mail', l: 'Messagerie', i: 'mail' }, { k: 'whatsapp', l: 'WhatsApp', i: 'whatsapp' },
+  { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
 ];
 const dev = ref(null), err = ref(''), busy = ref(false), needCode = ref(false), brand = ref('IGS Pharma');
 const lf = ref({ email: '', password: '', code: '' }), pw = ref({ old: '', n1: '', n2: '' });
 const savedTab = sessionStorage.getItem('igs-console-tab');
 const tab = ref(TABS.some((t) => t.k === savedTab) ? savedTab : 'pharmacies'), badges = ref({}), openCode = ref(''), nonce = ref(0);
-const badge = (k) => (k === 'supervision' ? badges.value.supervision : k === 'support' ? badges.value.support : 0) || 0;
+// pastille d'un onglet : abonnements échus (Pharmacies), conflits de synchronisation (Supervision), demandes (Support)
+const badge = (k) => (['pharmacies', 'supervision', 'support'].includes(k) ? badges.value[k] : 0) || 0;
 
 async function login() {
   busy.value = true; err.value = '';

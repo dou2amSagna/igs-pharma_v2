@@ -69,7 +69,9 @@ class EndpointSecurityIT extends IntegrationTest {
             "GET /api/v1/duties", "GET /api/v1/duties/upcoming",
             "GET /api/v1/settings/cash-denominations", "GET /api/v1/settings/pharmacy",
             // outils de l'officine : position et documents partagés (signature et Pharma ML contrôlés par le service)
-            "GET /api/v1/office/documents/{kind}", "GET /api/v1/geo/route", "GET /api/v1/geo/search", "GET /api/v1/geo/reverse");
+            "GET /api/v1/office/documents/{kind}", "GET /api/v1/geo/route", "GET /api/v1/geo/search", "GET /api/v1/geo/reverse",
+            // IGS Dico : chaque utilisateur lit son propre accès (réglé par la console)
+            "GET /api/v1/dico/access");
 
     private static final Pattern AUTHORITY = Pattern.compile("'((?:PERM|PLATFORM)_[A-Za-z_:]+)'");
 
