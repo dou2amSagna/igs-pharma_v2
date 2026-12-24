@@ -9,7 +9,7 @@
       </div>
     </div>
   </nav>
-  <p v-if="tab === 'purchases'" class="fHint mb14">Erreur sur un BL enregistré (article, code, quantité, gratuites, prix, lot, péremption) : ouvrez l'achat (œil) puis « Corriger » sur la ligne ; le stock suit et le titulaire est prévenu. BL saisi deux fois : bouton corbeille (restaurable depuis l'onglet Corbeille). Saisie interrompue : « Mettre en brouillon ».</p>
+  <p v-if="tab === 'purchases'" class="fHint mb14">Erreur sur un BL enregistré (article, code, quantité, gratuites, prix, lot, péremption) : ouvrez l'achat (œil) puis « Corriger » sur la ligne ; le stock suit et le titulaire est prévenu. Produit livré mais oublié sur le BL : bouton Modifier (crayon) › « Produits oubliés ». BL saisi deux fois : bouton corbeille (restaurable depuis l'onglet Corbeille). Saisie interrompue : « Mettre en brouillon ».</p>
   <SupplyView v-if="SUPPLY_TABS[tab]" :hub="SUPPLY_TABS[tab]" />
   <PurchasesView v-else-if="tab === 'purchases' || tab === 'invoices' || tab === 'trash'" :hub="tab === 'invoices' ? 'inv' : tab === 'trash' ? 'trash' : 'in'" />
   <SupplierReturns v-else-if="tab === 'returns'" @cancel-bl="cancelBl" />

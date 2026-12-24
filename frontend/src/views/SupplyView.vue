@@ -91,6 +91,7 @@
           <div v-if="pv.stats.format" class="sumChip">Format reconnu<b style="font-size:13px">{{ pv.stats.format }}</b></div>
           <div v-if="pv.stats.missing" class="sumChip" title="Lignes du document livrées à 0 (manquants) : non reprises">Non livrées<b>{{ pv.stats.missing }}</b></div>
           <div v-if="pv.stats.credit" class="sumChip" title="Quantités négatives : avoir du grossiste, à saisir en retour fournisseur">Lignes d'avoir<b>{{ pv.stats.credit }}</b></div>
+          <div v-if="handCount" class="sumChip" title="Produits absents du fichier, ajoutés à la main au chargement">Ajoutées à la main<b>{{ handCount }}</b></div>
           <div class="sumChip">Produits reconnus<b :style="{ color: unmatched ? 'var(--warn-ink)' : 'var(--price)' }">{{ pv.lines.filter((l) => l.productId).length }} / {{ pv.lines.length }}</b>
             <button v-if="unmatched" class="linkBtn" @click="toUnknown">{{ unmatched }} non reconnu(s) : voir</button></div>
           <div class="sumChip">{{ rec ? 'Total HT' : 'Montant' }}<b>{{ m(impTot.ht) }}</b></div>
@@ -99,7 +100,7 @@
           <div v-if="pv.aiUsed" class="sumChip">Lecture<b>IA</b></div></div>
         <div v-if="pv.columns.length" class="fGrid" style="margin-top:10px">
           <div v-for="k in ['code', 'barcode', 'name', 'qty', 'free', 'price', 'vat', 'sale', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
-          <div class="field" style="align-self:end"><button class="btn secondary sm" @click="preview">Relire avec ces colonnes</button></div>
+          <div class="field" style="align-self:end"><button class="btn secondary sm" @click="preview(true)">Relire avec ces colonnes</button></div>
         </div>
         <div v-if="imp.mode === 'reception'" class="fGrid" style="margin-top:10px">
           <div class="field"><label>Fournisseur *<small v-if="pv.head.supplierGuess" style="color:var(--muted)"> (lu : {{ pv.head.supplierGuess }})</small></label><select v-model="imp.supplierId"><option value="">Choisir…</option><option v-for="s in suppliers" :key="s.SupplierID" :value="s.SupplierID">{{ s.SupplierName }}</option></select></div>
@@ -114,7 +115,10 @@
           <template v-if="rec"><th>TVA</th><th class="num">P. public</th><th title="Vendu au détail">Ch (détail)</th></template><th>Lot</th><th>Péremption</th><th v-if="rec">Livré</th><th v-if="rec" class="num">Total HT</th></tr></thead>
         <tbody><template v-for="(l, i) in pv.lines" :key="i"><tr class="lnRow" :style="{ opacity: l.skip ? .4 : 1 }">
           <td class="ck"><input type="checkbox" :checked="!l.skip" style="width:auto" @change="l.skip = !$event.target.checked"></td>
-          <td class="nm"><b>{{ l.name }}</b><small style="display:block;color:var(--muted)">{{ [l.code, l.barcode && 'EAN ' + l.barcode].filter(Boolean).join(' · ') }}</small></td>
+          <td class="nm"><b>{{ l.name }}</b><small v-if="!l.manual" style="display:block;color:var(--muted)">{{ [l.code, l.barcode && 'EAN ' + l.barcode].filter(Boolean).join(' · ') }}</small>
+            <div v-else class="handRow"><span class="pill handPill" title="Absente du fichier : ajoutée à la main au chargement">ajoutée à la main</span>
+              <input v-model="l.code" type="text" maxlength="60" class="codeIn" :placeholder="'code ' + (supName || 'fournisseur') + ' (facultatif)'" title="Code de l'article chez le fournisseur : retenu pour reconnaître les prochains BL">
+              <button class="linkBtn" title="Retirer cette ligne ajoutée à la main" @click="removeHand(l)">Retirer</button></div></td>
           <td class="pr" style="min-width:220px"><select v-model="l.productId" :class="{ warnSel: !l.productId }" @change="onPick(l)">
             <option value="">— non reconnu —</option>
             <option v-for="s in l.suggestions" :key="s.productId" :value="s.productId">{{ s.name }} ({{ Math.round(s.score * 100) }} %)</option>
@@ -125,7 +129,7 @@
               <small v-else-if="l.productId && l.score === 1" style="color:var(--price)">code reconnu</small>
               <small v-else-if="l.productId && l.score > 0" style="color:var(--muted)">reconnu par le nom</small></div>
             <small v-if="l.productId && l.lastCost && l.price && Math.abs(l.price - l.lastCost) / l.lastCost > .1" style="display:block;color:var(--warn-ink)">dernier prix {{ m(l.lastCost) }}</small></td>
-          <td data-label="Qté" class="num"><input v-model.number="l.qty" type="number" min="0" style="width:64px;text-align:right"></td>
+          <td data-label="Qté" class="num"><input v-model.number="l.qty" type="number" min="0" style="width:64px;text-align:right" :data-imp-qty="i"></td>
           <td data-label="UG" v-if="rec" class="num"><input v-model.number="l.free" type="number" min="0" step="1" style="width:54px;text-align:right" title="Boîtes gratuites : elles entrent en stock sans être facturées"></td>
           <td data-label="P. cession HT" class="num"><input v-model.number="l.price" type="number" min="0" style="width:90px;text-align:right"></td>
           <template v-if="rec">
@@ -144,6 +148,31 @@
           <td data-label="Total HT" v-if="rec" class="num"><b>{{ m(num(l.qty) * num(l.price)) }}</b><small v-if="!l.delivered" style="display:block;color:var(--warn-ink)">avoir attendu</small></td>
         </tr>
           <tr v-if="rec && l.ch.on && !l.skip" class="chRow"><td colspan="13"><LineRetail :ch="l.ch" :sale="l.salePrice" :can-price="canPrice" /></td></tr></template></tbody></table></div></div>
+
+      <!-- produits livrés absents du fichier (ligne non lue, produit non remonté, livré en plus) : ajoutés à la main au chargement -->
+      <div class="card addCard" style="margin-top:14px"><div class="cardBody">
+        <div class="addHead"><AppIcon name="plus" :size="18" />
+          <div><b>Produit absent du fichier ?</b>
+            <small>Ligne que la lecture n'a pas remontée, ou produit {{ rec ? 'livré' : 'compté' }} en plus : cherchez-le dans votre catalogue et ajoutez-le au chargement.
+              Introuvable : ajoutez-le sous le nom (ou le code) lu sur le BL, il rejoint les produits non reconnus{{ canCreateProduct ? ' : fiche créée en un clic ou rattachée à une fiche existante' : ' : rattachez-le à une fiche existante' }}.</small></div></div>
+        <div class="scanBar">
+          <AppIcon name="search" :size="15" />
+          <input ref="addEl" v-model="addQ" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" :aria-expanded="addOpen" aria-controls="impSug"
+            placeholder="Nom, DCI, code, CIP ou code-barres (↑ ↓ puis Entrée)" @keydown="onAddKey" @focus="addOpen = true" @blur="addOpen = false" @input="addOpen = true; addHi = 0">
+          <button class="btn secondary sm" :disabled="!addQ.trim()" @click="addPick"><AppIcon name="plus" :size="13" />Ajouter</button>
+          <div v-if="addOpen && addQ.trim()" id="impSug" class="sugList" role="listbox">
+            <div v-for="(p, i) in addSug" :key="p.ProductID" class="sugOpt" :class="{ hl: i === addHi }" role="option" :aria-selected="i === addHi" @mousedown.prevent="addFromCatalog(p)" @mouseenter="addHi = i">
+              <span class="sName">{{ p.ProductName }}<small v-if="p.DCI"> · {{ p.DCI }}</small><span v-if="inImport(p.ProductID)" class="pill" style="margin-left:4px">déjà sur ce BL</span></span>
+              <span class="sMeta">{{ [p.ProductCode, p.Barcode].filter(Boolean).join(' · ') }} · stock {{ stockLabel(p, p.CurrentStock) }} · cession {{ m(p.PurchasePrice) }} · public {{ m(p.SellingPrice) }}</span>
+            </div>
+            <div v-if="!addSug.length" class="sugEmpty">Aucun produit de votre catalogue ne correspond à « {{ addQ.trim() }} ».</div>
+            <div class="sugOpt create" :class="{ hl: addHi === addSug.length }" role="option" :aria-selected="addHi === addSug.length" @mousedown.prevent="addUnknown" @mouseenter="addHi = addSug.length">
+              <span class="sName"><AppIcon name="plus" :size="13" /> Ajouter « {{ addQ.trim() }} » : produit absent du catalogue</span>
+              <span class="sMeta">reconnu par son code chez le fournisseur s'il est connu, sinon listé dans « Produits non reconnus »</span>
+            </div>
+          </div>
+        </div>
+      </div></div>
 
       <!-- produits absents du catalogue : listés à la fin du chargement, fiches créées en un clic -->
       <div v-if="missingLines.length" id="blUnknown" class="card unkCard" style="margin-top:14px"><div class="cardBody">
@@ -248,7 +277,9 @@ import LineRetail from '../components/purchasing/LineRetail.vue';
 import { chOf, chBody, chError } from '../utils/blLine.js';
 import { usePos } from '../stores/pos.js';
 import { lastStoreMode } from '../utils/storeMode.js';
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, watch, nextTick, toRaw } from 'vue';
+import { fold, searchWords, matchesAll } from '../utils/search.js';
+import { stockLabel } from '../utils/packaging.js';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
@@ -527,7 +558,9 @@ async function readFile(file) {
   }
   preview();
 }
-async function preview() {
+/** Lecture du fichier ; keepHand (« Relire avec ces colonnes ») : les lignes ajoutées à la main sont gardées. */
+async function preview(keepHand) {
+  const hand = keepHand === true && pv.value ? pv.value.lines.filter((l) => l.manual) : [];
   const body = imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi, supplierId: imp.supplierId || null }
     : { kind: 'csv', rows: imp.rows, mapping: imp.mapping, supplierId: imp.supplierId || null, base64: imp.base64, fileName: imp.fileName };
   const r = await ui.run(imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
@@ -537,7 +570,8 @@ async function preview() {
     l.expiryIso = l.expiry || ''; l.expiry = isoToMonth(l.expiry);
     Object.assign(l, { delivered: true, salePrice: '', catalogSale: 0, ch: chOf(null), cardOf: null, vatRead: l.vat !== null, vat: l.vat === null ? 0 : l.vat }); });
   await pos.ensureCatalog().catch(() => {});
-  pv.value = r; showText.value = false;
+  r.lines.push(...hand);
+  pv.value = r; showText.value = false; addQ.value = '';
   pv.value.lines.forEach(fillCard);
   proposeFor(pv.value.lines);
   if (r.mapping && Object.keys(r.mapping).length) imp.mapping = { ...r.mapping };
@@ -556,6 +590,98 @@ async function searchProduct(l) {
   l.suggestions = [...(x.productId && !x.suggestions.some((s) => s.productId === x.productId) ? [{ productId: x.productId, name: x.productName, score: x.score }] : []), ...x.suggestions];
   if (l.suggestions.length) { l.productId = l.suggestions[0].productId; l.productName = l.suggestions[0].name; } else ui.toast('Aucun produit trouvé.', true);
 }
+/* ---- produits absents du fichier : ajoutés à la main au chargement ---- */
+const addQ = ref('');
+const addEl = ref(null);
+const addOpen = ref(false);
+const addHi = ref(0);
+watch(addQ, () => { addHi.value = 0; });
+const handCount = computed(() => (pv.value ? pv.value.lines.filter((l) => l.manual && !l.skip).length : 0));
+const supName = computed(() => { const s = suppliers.value.find((x) => x.SupplierID === imp.supplierId); return s ? s.SupplierName.split(/\s+/)[0] : ''; });
+// recherche dans le catalogue : texte replié calculé une fois par article (nom, DCI, codes, marque, dosage)
+const SEARCH_FIELDS = ['ProductName', 'DCI', 'ProductCode', 'Barcode', 'Brand', 'SizeVolume'];
+const addIndex = computed(() => pos.products.map((p) => { const r = toRaw(p); return { p, hay: fold(SEARCH_FIELDS.map((k) => r[k] || '').join(' ')), codes: [r.Barcode, r.ProductCode].filter(Boolean).map((c) => String(c).toLowerCase()) }; }));
+const addSug = computed(() => {
+  const t = addQ.value.trim();
+  const words = searchWords(t);
+  if (!words.length) return [];
+  const low = t.toLowerCase();
+  const exact = [];
+  const out = [];
+  for (const x of addIndex.value) {
+    if (x.codes.includes(low)) exact.push(x.p);
+    else if (out.length < 40 && matchesAll(x.hay, words)) out.push(x.p);
+  }
+  // noms qui commencent par la saisie, puis articles en stock, d'abord
+  const first = words[0];
+  const rank = (p) => (fold(p.ProductName).startsWith(first) ? 0 : 2) + (num(p.CurrentStock) > 0 ? 0 : 1);
+  return [...exact, ...out.sort((a, b) => rank(a) - rank(b))].slice(0, 30);
+});
+/** Produit déjà sur une ligne retenue du chargement. */
+const inImport = (pid) => !!(pv.value && pid && pv.value.lines.some((l) => !l.skip && l.productId === pid));
+/** Ligne ajoutée à la main : même forme qu'une ligne lue dans le fichier (quantité 1, péremption proposée ensuite). */
+function handLine(x) {
+  const l = { code: '', barcode: '', name: '', qty: 1, price: 0, lot: '', expiry: '', raw: '', productId: '', productName: '', score: 0, factor: 1, lastCost: 0,
+    suggestions: [], refId: '', refName: '', refPrice: 0, free: 0, filePublic: 0, ...x };
+  return Object.assign(l, { manual: true, skip: false, newName: l.refName || l.name, newSale: '', created: false, expiryProposed: false, expOf: undefined, expiry: '', expiryIso: '',
+    delivered: true, salePrice: '', catalogSale: 0, ch: chOf(null), cardOf: null, vatRead: false, vat: 0 });
+}
+/** Ajoute la ligne au chargement et place le curseur sur sa quantité. */
+function pushHand(line) {
+  pv.value.lines.push(line);
+  const i = pv.value.lines.length - 1;
+  addQ.value = ''; addOpen.value = false;
+  nextTick(() => { const el = document.querySelector('[data-imp-qty="' + i + '"]'); if (el) { el.focus(); el.select(); el.scrollIntoView({ block: 'center' }); } });
+  return pv.value.lines[i]; // ligne réactive (préremplissage asynchrone)
+}
+/** Produit du catalogue absent du fichier : prix d'achat de la fiche, code chez le fournisseur repris s'il est connu. */
+async function addFromCatalog(p) {
+  if (!pv.value || !p) return;
+  if (inImport(p.ProductID)) ui.toast(p.ProductName + ' est déjà sur ce BL : une ligne de plus est ajoutée (autre lot ?). Sinon, corrigez la quantité de la ligne existante.');
+  const l = pushHand(handLine({ name: p.ProductName, productId: p.ProductID, productName: p.ProductName, score: 1, price: num(p.PurchasePrice), lastCost: num(p.PurchasePrice),
+    suggestions: [{ productId: p.ProductID, name: p.ProductName, score: 1 }] }));
+  if (!imp.supplierId) return;
+  const e = await api.get('/purchases/last-entry/' + encodeURIComponent(p.ProductID) + '?supplierId=' + encodeURIComponent(imp.supplierId)).catch(() => null);
+  if (e && e.supplierCode && !String(l.code || '').trim() && l.productId === p.ProductID) l.code = e.supplierCode;
+}
+/**
+ * Produit introuvable dans le catalogue : rapproché par le serveur (code chez le fournisseur, CIP, catalogue de
+ * référence) ; sinon il rejoint les produits non reconnus (fiche créée en un clic, ou rattachée).
+ */
+async function addUnknown() {
+  const t = addQ.value.trim();
+  if (!t || !pv.value) return;
+  const digits = /^\d{6,14}$/.test(t);
+  const r = await api.post('/supply/match', { supplierId: imp.supplierId || null, lines: [{ code: digits ? t : '', name: t, qty: 1 }] }).catch(() => null);
+  const x = r && r.lines && r.lines[0];
+  const known = !!(x && x.productId && x.score === 1);
+  const l = pushHand(handLine({ name: t, code: digits ? t : '', ...(x ? { refId: x.refId, refName: x.refName, refPrice: x.refPrice, lastCost: x.lastCost || 0,
+    suggestions: x.suggestions || [], ...(known ? { productId: x.productId, productName: x.productName, score: 1, price: x.lastCost || 0 } : {}) } : {}) }));
+  if (digits && !l.refName) l.newName = '';
+  if (known) ui.toast('« ' + t + ' » reconnu : ' + x.productName + '. Renseignez la quantité et le prix.');
+  else ui.toast('« ' + t + ' » ajouté aux produits non reconnus : renseignez quantité et prix sur la ligne, puis ' + (canCreateProduct.value ? 'créez sa fiche ou rattachez-le' : 'rattachez-le à une fiche existante') + ' (cadre « Produits non reconnus »).');
+}
+/** Entrée : code exact du catalogue, sinon produit surligné, sinon « absent du catalogue ». */
+function addPick() {
+  const t = addQ.value.trim();
+  if (!t) return;
+  const low = t.toLowerCase();
+  const byCode = pos.products.find((p) => [p.Barcode, p.ProductCode].some((c) => c && String(c).toLowerCase() === low));
+  if (byCode) { addFromCatalog(byCode); return; }
+  const list = addSug.value;
+  if (addHi.value < list.length && list[addHi.value]) { addFromCatalog(list[addHi.value]); return; }
+  addUnknown();
+}
+function onAddKey(e) {
+  const n = addSug.value.length + 1;
+  if (e.key === 'ArrowDown') { e.preventDefault(); addOpen.value = true; addHi.value = (addHi.value + 1) % n; scrollAddSug(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); addOpen.value = true; addHi.value = (addHi.value - 1 + n) % n; scrollAddSug(); }
+  else if (e.key === 'Escape') { if (addOpen.value && addQ.value.trim()) { e.preventDefault(); e.stopPropagation(); addOpen.value = false; } }
+  else if (e.key === 'Enter') { e.preventDefault(); addPick(); }
+}
+function scrollAddSug() { nextTick(() => { const el = document.querySelector('#impSug .sugOpt.hl'); if (el) el.scrollIntoView({ block: 'nearest' }); }); }
+function removeHand(l) { const i = pv.value.lines.indexOf(l); if (i >= 0) pv.value.lines.splice(i, 1); }
+
 /* ---- produits non reconnus ---- */
 function toUnknown() { const el = document.getElementById('blUnknown'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 /** Ligne rattachée à sa fiche (créée ou existante). */
@@ -592,6 +718,11 @@ function productSaved(r) {
 }
 // fournisseur choisi après la lecture : ses codes article reconnaissent les lignes restantes
 watch(() => imp.supplierId, async (sid) => {
+  // lignes du catalogue ajoutées à la main sans code : code de l'article chez ce fournisseur, s'il est connu
+  (sid && pv.value ? pv.value.lines.filter((l) => l.manual && l.productId && !String(l.code || '').trim()) : []).forEach(async (l) => {
+    const e = await api.get('/purchases/last-entry/' + encodeURIComponent(l.productId) + '?supplierId=' + encodeURIComponent(sid)).catch(() => null);
+    if (e && e.supplierCode && !String(l.code || '').trim() && imp.supplierId === sid) l.code = e.supplierCode;
+  });
   const todo = sid && pv.value ? pv.value.lines.filter((l) => !l.productId && l.code) : [];
   if (!todo.length) return;
   const r = await api.post('/supply/match', { supplierId: sid, lines: todo.map((l) => ({ code: l.code, name: l.name, qty: l.qty })) }).catch(() => null);
@@ -617,6 +748,7 @@ async function confirm() {
   if (imp.mode === 'reception' && !(await confirmProposed(lines, 'expiry', 'expiryProposed', (l) => l.productName || l.name))) return;
   if (!(await ui.confirm('Valider l\'import', msg, 'Valider'))) return;
   const r = await ui.run('Enregistrement...', () => api.post('/supply/import/confirm', { mode: imp.mode, supplierId: imp.supplierId, invoiceNo: imp.invoiceNo, date: imp.date, orderId: imp.orderId, fileName: imp.fileName, reference: imp.fileName, storeMode: imp.storeMode,
+    handAdded: lines.filter((l) => l.manual).length,
     lines: lines.map((l) => ({ ...l, expiry: expiryOut(l.expiry, l.expiryIso), expiryIso: undefined, salePrice: canPrice.value ? num(l.salePrice) : 0, ch: undefined, ...chBody(l.ch, canPrice.value) })) }));
   if (r) { ui.toast(r.mode === 'count' ? `Stock mis à jour : ${r.changed} produit(s) modifié(s).` : `Entrée ${r.purchaseId} enregistrée${r.created ? ', ' + r.created + ' fiche(s) créée(s)' : ''}.`); pv.value = null; pos.invalidate(); }
 }
@@ -682,5 +814,23 @@ input.exp-none { border-color: var(--warn-ink, #b26a00); }
 .nearCell > span:first-child { margin-bottom: 4px; font-size: 12.5px; }
 .unkHead { display: flex; gap: 10px; align-items: flex-start; color: var(--warn-ink); }
 .unkHead small { display: block; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+/* produits absents du fichier, ajoutés à la main (même recherche que la saisie manuelle du BL) */
+.addCard { border-style: dashed; }
+.addHead { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; color: var(--brand); }
+.addHead small { display: block; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+.scanBar { position: relative; display: flex; gap: 8px; align-items: center; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); }
+.scanBar:focus-within { border-color: var(--brand); }
+.scanBar input { flex: 1; border: 0; background: transparent; outline: none; min-width: 0; padding: 4px 0; }
+.sugList { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; max-height: 340px; overflow: auto; background: var(--card); border: 1px solid var(--line2); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; }
+.sugOpt { display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+.sugOpt.hl { background: var(--softer); box-shadow: inset 3px 0 0 var(--brand); }
+.sugOpt .sName { font-weight: 700; display: flex; align-items: center; gap: 4px; }
+.sugOpt .sName small { font-weight: 500; color: var(--muted); }
+.sugOpt .sMeta { font-size: 11.5px; color: var(--muted); }
+.sugOpt.create { border-top: 1px dashed var(--line2); margin-top: 4px; color: var(--brand); }
+.sugEmpty { padding: 8px 10px; color: var(--muted); font-size: 12.5px; }
+.handRow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.handPill { background: var(--warn-bg); color: var(--warn-ink); }
+.codeIn { width: 150px; padding: 5px 6px; font-size: 12px; }
 .pdfText { max-height: 300px; overflow: auto; background: var(--softer); padding: 10px; border-radius: 10px; font-size: 11.5px; white-space: pre-wrap; margin-top: 10px; }
 </style>

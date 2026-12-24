@@ -98,6 +98,15 @@ public class PurchaseEntryService {
         return new PurchasingDtos.CorrectedLine(d, note);
     }
 
+    /** Produits oubliés ajoutés à un BL enregistré, puis facture du fournisseur alignée sur les nouveaux totaux. */
+    @Transactional
+    public PurchasingDtos.CorrectedLine addLines(UUID deliveryId, PurchasingDtos.AddLinesRequest req) {
+        long before = deliveries.get(deliveryId).totalTtc();
+        DeliveryResponse d = deliveries.addRecordedLines(deliveryId, req);
+        String note = payables.syncDeliveryTotals(deliveryId, before, d.totalHt(), d.totalVat());
+        return new PurchasingDtos.CorrectedLine(d, note);
+    }
+
     /**
      * Complète les lignes en attente d'un BL enregistré. Quantités, prix cession ou TVA changés : la ligne est d'abord
      * corrigée (totaux, facture non réglée, titulaire prévenu), puis elle entre en stock ; tout ou rien.

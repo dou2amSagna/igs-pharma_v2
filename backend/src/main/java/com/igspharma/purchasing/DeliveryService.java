@@ -858,6 +858,112 @@ public class DeliveryService {
         return get(deliveryId);
     }
 
+    /**
+     * Ajoute à un BL enregistré les produits oubliés à la saisie (ou que la lecture du fichier n'a pas remontés). Chaque
+     * ligne suit la règle de l'enregistrement : péremption valide = entrée en stock (lot, prix d'achat, prix public,
+     * détail CH, code du fournisseur retenu) ; sans péremption valide = en attente de complétion, hors stock ; non livrée =
+     * comptée dans la facture, hors stock. La commande rattachée suit, les totaux sont recalculés ; tracé dans le journal,
+     * le titulaire est prévenu (même alerte qu'une correction).
+     */
+    @Transactional
+    public DeliveryResponse addRecordedLines(UUID deliveryId, PurchasingDtos.AddLinesRequest req) {
+        Delivery d = load(deliveryId);
+        if (d.getStatus() != DeliveryStatus.VALIDATED) {
+            throw new ApiException(ErrorCode.PURCHASE_STATE, d.getStatus() == DeliveryStatus.DRAFT
+                    ? "BL " + d.getNumber() + " pas encore enregistré : ajoutez la ligne à sa saisie"
+                    : "Achat " + d.getNumber() + " dans la corbeille : restaurez-le avant de le compléter");
+        }
+        Supplier s = supplierService.load(d.getSupplierId());
+        String why = req.reason() == null || req.reason().isBlank() ? "Produit oublié à la saisie du BL" : req.reason().trim();
+        int no = lines.findByDeliveryIdOrderByLineNo(deliveryId).stream().mapToInt(DeliveryLine::getLineNo).max().orElse(0);
+        PurchaseOrder order = d.getOrderId() == null ? null : orders.findById(d.getOrderId())
+                .filter(o -> o.getStatus() != OrderStatus.CANCELLED).orElse(null);
+        Map<UUID, PurchaseOrderLine> ordered = order == null ? Map.of() : orderLines.findByOrderIdOrderByLineNo(order.getId())
+                .stream().collect(Collectors.toMap(PurchaseOrderLine::getProductId, Function.identity(), (a, b) -> a));
+        List<DeliveryLine> added = new ArrayList<>();
+        for (DeliveryLineRequest r : req.lines()) {
+            if (r.productId() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Choisissez l'article de chaque ligne ajoutée (ou créez sa fiche)"
+                        + (r.rawLabel() == null ? "" : " : " + r.rawLabel()));
+            }
+            DeliveryLine l = newLine(d, ++no);
+            apply(l, r, s);
+            if (l.getQuantity() + l.getFreeQuantity() <= 0) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, labelOf(l) + " : quantité à renseigner");
+            }
+            l.setIgnored(false);
+            PurchaseOrderLine ol = ordered.get(l.getProductId());
+            if (ol != null) {
+                l.setOrderLineId(ol.getId());
+                l.setOrderedQty(Math.max(0, ol.getQuantity() - ol.getReceivedQty()));
+            }
+            if (l.getRawLabel() == null) {
+                l.setRawLabel(products.findById(l.getProductId()).map(Product::getName).orElse(null));
+            }
+            lines.save(l);
+            added.add(l);
+        }
+        LocalDate today = LocalDate.now();
+        Map<UUID, Product> prods = productsById(added.stream().map(DeliveryLine::getProductId).collect(Collectors.toSet()));
+        List<DeliveryLine> delivered = added.stream().filter(l -> !l.isNotDelivered()).toList();
+        List<DeliveryLine> toReceive = delivered.stream().filter(l -> !incomplete(l, prods, today)).toList();
+        List<DeliveryLine> pending = delivered.stream().filter(l -> incomplete(l, prods, today)).toList();
+        Set<UUID> wasDormant = productAlerts.dormantAmong(toReceive.stream().map(DeliveryLine::getProductId).toList());
+        List<Map<String, Object>> priceChanges = new ArrayList<>();
+        for (DeliveryLine l : toReceive) {
+            receive(d, s, l, prods.get(l.getProductId()), priceChanges);
+        }
+        if (req.storeMode() != null && !"shelf".equals(req.storeMode())) {
+            Map<UUID, Integer> received = new LinkedHashMap<>();
+            for (DeliveryLine l : toReceive) {
+                if (prods.get(l.getProductId()).isTrackStock()) {
+                    received.merge(l.getProductId(), l.getQuantity() + l.getFreeQuantity(), Integer::sum);
+                }
+            }
+            received.forEach((pid, boxes) -> shelfReserve.storeReceipt(pid, boxes, req.storeMode(), "BL " + d.getNumber()));
+        }
+        for (DeliveryLine l : pending) {
+            l.setAwaitingCompletion(true);
+            lines.save(l);
+        }
+        learnSupplierCodes(s, delivered);
+        if (order != null) {
+            updateOrder(d, toReceive);
+        }
+        long ttcBefore = d.getTotalTtc();
+        recompute(d);
+        String what = added.stream().map(l -> prods.get(l.getProductId()).getName() + " ×" + l.getQuantity()
+                        + (l.getFreeQuantity() > 0 ? "+" + l.getFreeQuantity() + " UG" : "")
+                        + (l.isNotDelivered() ? " (non livré)" : pending.contains(l) ? " (en attente de péremption)" : ""))
+                .collect(Collectors.joining(", "));
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("number", d.getNumber());
+        details.put("supplier", s.getName());
+        details.put("added", what);
+        details.put("lines", added.size());
+        details.put("inStock", toReceive.size());
+        details.put("pendingLines", pending.size());
+        details.put("notDelivered", added.size() - delivered.size());
+        details.put("reason", why);
+        details.put("totalTtcBefore", ttcBefore);
+        details.put("totalTtc", d.getTotalTtc());
+        details.put("priceChanges", priceChanges);
+        audit.record("DELIVERY_LINES_ADDED", "Delivery", d.getId(), details);
+        productAlerts.onDeliveryValidated(d.getId(), d.getNumber(), s.getName(), toReceive.stream()
+                .filter(l -> prods.get(l.getProductId()).isTrackStock())
+                .map(l -> new com.igspharma.stock.ProductAlertService.ReceivedLine(l.getProductId(), l.getLotNumber(),
+                        l.getExpiryDate(), l.getQuantity() + l.getFreeQuantity()))
+                .toList(), wasDormant);
+        String by = TenantContext.actorName();
+        ownerAlerts.alert("DELIVERY_CORRECTED", "BL complété · " + d.getNumber() + (d.getSupplierReference() == null ? "" : " (" + d.getSupplierReference() + ")"),
+                by + " · ajouté : " + what + " · total " + ttcBefore + " → " + d.getTotalTtc() + " F · motif : " + why,
+                "/purchasing?tab=purchases",
+                "📦 " + ownerAlerts.pharmacyName() + "\nBL " + d.getNumber() + " (" + s.getName() + ") complété par " + by
+                        + "\nAjouté : " + what + "\nTotal : " + ttcBefore + " → " + d.getTotalTtc() + " F\nMotif : " + why,
+                TenantContext.actorId(), "Delivery", d.getId().toString());
+        return get(deliveryId);
+    }
+
     // ================================================================ corbeille
 
     /** Achats dans la corbeille : supprimés après enregistrement, ou brouillons annulés (les plus récents d'abord). */

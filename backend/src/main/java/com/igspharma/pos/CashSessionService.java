@@ -40,6 +40,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,6 +58,7 @@ import java.util.stream.Collectors;
  * Sessions de caisse : ouverture avec comptage des billets et pièces, entrées / sorties d'espèces,
  * clôture (comptage, relevés obligatoires, montant théorique, écart), validation par le titulaire.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CashSessionService {
@@ -317,11 +319,37 @@ public class CashSessionService {
         return toResponse(s);
     }
 
-    /** Écarts des contrôles de stock vérifiés par cette caisse, non corrigés : transmis au titulaire (Écarts de stock). */
+    /**
+     * Écarts des contrôles de stock vérifiés par cette caisse, non corrigés : transmis au titulaire (Écarts de stock).
+     * <p>Étape annexe : elle passe après l'enregistrement de la fermeture, dans sa propre transaction, et une erreur y est
+     * seulement journalisée. La fermeture d'une caisse ne dépend jamais d'elle (24/12/2026 : la production, sans la
+     * migration V56, refusait toutes les clôtures à cette étape). Un contrôle resté en attente est repris à la fermeture
+     * suivante d'une caisse de la pharmacie ; le titulaire voit déjà ses écarts dans Gestion des stocks.</p>
+     */
     private void confirmStockControls(UUID sessionId) {
         com.igspharma.stock.StockControlService c = stockControls.getIfAvailable();
-        if (c != null) {
+        if (c == null) {
+            return;
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            confirmQuietly(c, sessionId);
+                        }
+                    });
+        } else {
+            confirmQuietly(c, sessionId);
+        }
+    }
+
+    private static void confirmQuietly(com.igspharma.stock.StockControlService c, UUID sessionId) {
+        try {
             c.confirmForSession(sessionId);
+        } catch (RuntimeException e) {
+            log.error("Caisse {} fermée, mais écarts de stock non transmis au titulaire (repris à la prochaine fermeture)",
+                    sessionId, e);
         }
     }
 

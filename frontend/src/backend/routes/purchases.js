@@ -85,22 +85,25 @@ route('GET', '/modules/purchases', async () => {
  * Achat saisi à la main : un seul appel au serveur, qui enregistre tout ou rien (BL, entrée en stock, facture, paiement).
  * Les lignes sans péremption valide sont enregistrées en attente de complétion : elles n'entrent pas en stock.
  */
+/** Ligne de BL saisie à la main (écran Achats) au format du serveur : quantités et prix ramenés à la boîte de stock. */
+function entryLine(it) {
+  const p = knownProducts()[it.productId] || {};
+  const f = Number(it.conversionFactor) || 1;
+  return {
+    productId: it.productId, rawLabel: p.ProductName || it.productName || null, rawCode: String(it.supplierCode || '').trim().slice(0, 60) || null,
+    quantity: Math.round(Number(it.qty) * f), freeQuantity: Math.max(0, Math.round((Number(it.freeQty) || 0) * f)),
+    lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0,
+    // prix public : nouveau prix de vente de la fiche (droit « Modifier les prix ») ; ligne non livrée : hors stock, avoir à réclamer
+    salePrice: Number(it.salePrice) > 0 ? Math.round(Number(it.salePrice)) : null, notDelivered: it.delivered === false,
+    // détail (CH) : reporté sur la fiche à l'entrée en stock
+    forRetail: it.forRetail || false, retailPrice: it.retailPrice || null, unitsPerBox: it.unitsPerBox || null, retailUnitLabel: it.retailUnitLabel || null
+  };
+}
+
 route('POST', '/purchases', async ({ body }) => {
   const items = body.items || [];
   if (!items.length) throw new Error('Ajoutez au moins une ligne.');
-  const lines = items.map((it) => {
-    const p = knownProducts()[it.productId] || {};
-    const f = Number(it.conversionFactor) || 1;
-    return {
-      productId: it.productId, rawLabel: p.ProductName || it.productName || null, rawCode: String(it.supplierCode || '').trim().slice(0, 60) || null,
-      quantity: Math.round(Number(it.qty) * f), freeQuantity: Math.max(0, Math.round((Number(it.freeQty) || 0) * f)),
-      lotNumber: it.batchNo || null, expiryDate: it.expiryDate || null, unitPrice: Math.round(Number(it.rate) / f), vatRate: Number(it.taxRate) || 0,
-      // prix public : nouveau prix de vente de la fiche (droit « Modifier les prix ») ; ligne non livrée : hors stock, avoir à réclamer
-      salePrice: Number(it.salePrice) > 0 ? Math.round(Number(it.salePrice)) : null, notDelivered: it.delivered === false,
-      // détail (CH) : reporté sur la fiche à l'entrée en stock
-      forRetail: it.forRetail || false, retailPrice: it.retailPrice || null, unitsPerBox: it.unitsPerBox || null, retailUnitLabel: it.retailUnitLabel || null
-    };
-  });
+  const lines = items.map(entryLine);
   const paid = Math.round(Number(body.paidAmount) || 0);
   const d = await java.post('/purchasing/purchases', {
     supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines,
@@ -153,6 +156,21 @@ route('POST', '/purchases/:id/lines/:lineId/correct', async ({ params, body }) =
   });
   const d = r.delivery || r;
   return { ok: true, totalTtc: d.totalTtc, invoiceNote: r.invoiceNote || '' };
+});
+
+/**
+ * BL enregistré : produits oubliés à la saisie ajoutés après coup. Ligne avec une péremption valide : entrée en stock ;
+ * sinon en attente de complétion. Facture non réglée alignée, titulaire prévenu.
+ */
+route('POST', '/purchases/:id/lines', async ({ params, body }) => {
+  const items = body.items || [];
+  if (!items.length) throw new Error('Ajoutez au moins un produit.');
+  const r = await java.post('/purchasing/purchases/' + params.id + '/lines', { lines: items.map(entryLine),
+    reason: String(body.reason || '').trim().slice(0, 300) || null, storeMode: body.storeMode || null });
+  const d = r.delivery || r;
+  // lignes ajoutées : les dernières du BL (numérotées à la suite)
+  const added = (d.lines || []).slice(-items.length);
+  return { totalTtc: d.totalTtc, added: items.length, pendingLines: added.filter((l) => l.awaitingCompletion).length, invoiceNote: r.invoiceNote || '' };
 });
 
 /* ------------------------------------------------------------------ corbeille (achats supprimés, brouillons annulés) */
@@ -345,7 +363,8 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
   if (!body.supplierId) throw new Error('Choisissez le fournisseur.');
   let d = await java.post('/purchasing/deliveries', {
     supplierId: body.supplierId, orderId: body.orderId || null, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(),
-    notes: ('Import ' + (body.fileName || '')).trim(),
+    // lignes absentes du fichier, ajoutées à la main au chargement : signalées dans les notes du BL
+    notes: (('Import ' + (body.fileName || '')).trim() + (Number(body.handAdded) > 0 ? ' · ' + Number(body.handAdded) + ' ligne(s) ajoutée(s) à la main' : '')).slice(0, 1000),
     lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: Math.max(0, Math.round(Number(l.free) || 0)),
       lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0),
       vatRate: l.vat !== null && l.vat !== undefined && l.vat !== '' ? Number(l.vat) : Number(l.taxRate) || 0,
