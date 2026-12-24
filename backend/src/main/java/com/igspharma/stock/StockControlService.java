@@ -14,6 +14,7 @@ import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -274,23 +275,32 @@ public class StockControlService {
 
     /**
      * Fermeture d'une caisse : les contrôles qu'elle vérifiait sont transmis au titulaire avec leurs écarts restants
-     * (ceux que la caisse n'a pas corrigés). Appelé par la clôture et par la fermeture forcée de la caisse.
+     * (ceux que la caisse n'a pas corrigés). Appelé après l'enregistrement de la clôture et de la fermeture forcée, dans
+     * une transaction à part (une erreur ici ne défait pas la fermeture). Reprend aussi les contrôles restés en attente
+     * d'une caisse déjà fermée (transmission échouée lors de sa fermeture), chacun avec le nom de sa propre caisse.
      *
      * @return nombre de contrôles transmis avec au moins un écart
      */
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int confirmForSession(UUID sessionId) {
         List<Map<String, Object>> ctls = jdbc.queryForList("""
-                select id, number, scope, reference_session_id, coalesce(closed_by, user_name) as who
-                from stock_controls where review_session_id = ? and confirmed_at is null for update
+                select c.id, c.number, c.scope, c.reference_session_id, c.review_session_id,
+                       coalesce(c.closed_by, c.user_name) as who
+                from stock_controls c
+                where c.confirmed_at is null and c.review_session_id is not null
+                  and (c.review_session_id = ?
+                       or exists (select 1 from cash_sessions rv where rv.id = c.review_session_id and rv.status <> 'OPEN'))
+                order by c.created_at
+                for update of c
                 """, sessionId);
         if (ctls.isEmpty()) {
             return 0;
         }
-        String closed = sessionLabel(sessionId);
         int sent = 0;
         for (Map<String, Object> h : ctls) {
             UUID id = (UUID) h.get("id");
+            UUID review = (UUID) h.get("review_session_id");
+            String closed = sessionLabel(review);
             jdbc.update("update stock_controls set confirmed_at = now() where id = ?", id);
             List<Map<String, Object>> open = jdbc.queryForList("""
                     select product_name, system_qty, counted_qty, diff, gap_value from stock_control_lines
@@ -306,7 +316,7 @@ public class StockControlService {
             alertOwner(id, (String) h.get("number"), Scope.valueOf((String) h.get("scope")), (UUID) h.get("reference_session_id"),
                     text, value, h.get("who") == null ? "La caisse" : (String) h.get("who"), closed == null ? "caisse" : closed);
             audit.record("STOCK_CONTROL_CONFIRMED", "StockControl", id, Map.of("number", h.get("number"), "gaps", open.size(),
-                    "session", sessionId.toString()));
+                    "session", review.toString()));
             sent++;
         }
         return sent;

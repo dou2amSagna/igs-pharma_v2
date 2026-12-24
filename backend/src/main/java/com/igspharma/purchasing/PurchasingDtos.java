@@ -189,6 +189,13 @@ public final class PurchasingDtos {
     public record CorrectedLine(DeliveryResponse delivery, String invoiceNote) {
     }
 
+    @Schema(description = "Produits oubliés ajoutés à un BL enregistré (ou absents du fichier chargé) : ils entrent en "
+            + "stock comme à l'enregistrement ; sans péremption valide, en attente de complétion")
+    public record AddLinesRequest(@NotEmpty @Size(max = 200) List<@Valid DeliveryLineRequest> lines,
+                                  @Schema(description = "Motif (par défaut : produit oublié à la saisie du BL)") @Size(max = 300) String reason,
+                                  @Pattern(regexp = "shelf|reserve|fill") String storeMode) {
+    }
+
     public record RestoreRequest(@Schema(description = "Sans le droit purchase:delete : jeton de validation (identifiant + PIN)") String approvalToken) {
     }
 
