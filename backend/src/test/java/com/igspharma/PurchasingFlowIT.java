@@ -327,6 +327,74 @@ class PurchasingFlowIT extends IntegrationTest {
                 .isInstanceOf(ApiException.class);
     }
 
+    /**
+     * Produits oubliés ajoutés à un BL enregistré : la ligne datée entre en stock, celle sans péremption attend sa
+     * complétion, la non livrée compte dans la facture sans entrer en stock ; facture alignée, titulaire prévenu.
+     */
+    @Test
+    void forgottenProductsAreAddedToRecordedDeliveryWithStockAndInvoice() {
+        var sup = laborex();
+        UUID first = product("ACHAT Oubli ligne 1", null, 0, 0);
+        UUID forgot = product("ACHAT Oubli produit", null, 0, 0);
+        UUID noDate = product("ACHAT Oubli sans date", null, 0, 0);
+        UUID billed = product("ACHAT Oubli non livré", null, 0, 0);
+        LocalDate exp = LocalDate.now().plusYears(2);
+        var d = asDemo(() -> purchases.record(new PurchasingDtos.PurchaseEntryRequest(sup.id(), null, "FAC-OUBLI-1", null,
+                List.of(entryLine(first, exp)), null)));
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id())).orElseThrow().getTotalTtc()).isEqualTo(4000);
+        long alertsBefore = asDemo(() -> jdbc.queryForObject(
+                "select count(*) from notifications where message_type = 'DELIVERY_CORRECTED'", Long.class));
+
+        var notDelivered = new PurchasingDtos.DeliveryLineRequest(billed, "LBX-OUBLI-3", null, 1, 0, null, exp, 500L, null, null,
+                null, null, null, true, null, null);
+        var r = asDemo(() -> purchases.addLines(d.id(), new PurchasingDtos.AddLinesRequest(List.of(
+                new PurchasingDtos.DeliveryLineRequest(forgot, "LBX-OUBLI-1", null, 3, 1, "LOT-OUBLI", exp, 2000L, null, null, null, null),
+                new PurchasingDtos.DeliveryLineRequest(noDate, null, null, 2, 0, null, null, 1000L, null, null, null, null),
+                notDelivered), null, null)));
+
+        // produit daté : 3 + 1 UG en stock ; sans date : en attente ; non livré : hors stock
+        assertThat(asDemo(() -> stock.productStock(forgot)).boxes()).isEqualTo(4);
+        assertThat(asDemo(() -> stock.productStock(noDate)).boxes()).isZero();
+        assertThat(asDemo(() -> stock.productStock(billed)).boxes()).isZero();
+        assertThat(asDemo(() -> stock.productStock(first)).boxes()).isEqualTo(4);
+        assertThat(r.delivery().lines()).hasSize(4);
+        assertThat(r.delivery().pendingLines()).isEqualTo(1);
+        assertThat(r.delivery().lines().get(1).rawLabel()).isEqualTo("ACHAT Oubli produit");
+        // totaux : 4×1000 + 3×2000 + 2×1000 + 1×500 (les UG ne sont pas facturées), facture alignée
+        assertThat(r.delivery().totalHt()).isEqualTo(12_500);
+        assertThat(asDemo(() -> payables.invoiceOfDelivery(d.id())).orElseThrow().getTotalTtc()).isEqualTo(r.delivery().totalTtc());
+        assertThat(r.invoiceNote()).isNotBlank();
+        // code du fournisseur retenu pour les prochains BL, titulaire prévenu, ajout tracé
+        assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from product_supplier_codes where product_id = ? and code = ?",
+                Long.class, forgot, "LBX-OUBLI-1"))).isEqualTo(1);
+        assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from notifications where message_type = 'DELIVERY_CORRECTED'",
+                Long.class))).isGreaterThan(alertsBefore);
+        assertThat(asDemo(() -> jdbc.queryForObject("select count(*) from audit_log where action = 'DELIVERY_LINES_ADDED' and entity_id = ?",
+                Long.class, d.id().toString()))).isEqualTo(1);
+
+        // la ligne en attente se complète ensuite comme les autres
+        UUID pendingLine = r.delivery().lines().stream().filter(PurchasingDtos.DeliveryLineResponse::awaitingCompletion)
+                .findFirst().orElseThrow().id();
+        asDemo(() -> deliveries.complete(d.id(), new PurchasingDtos.CompleteRequest(List.of(
+                new PurchasingDtos.CompleteLineRequest(pendingLine, "L-OUBLI", exp)))));
+        assertThat(asDemo(() -> stock.productStock(noDate)).boxes()).isEqualTo(2);
+
+        // article manquant ou quantité nulle : refusé, rien n'est ajouté
+        assertThatThrownBy(() -> asDemo(() -> purchases.addLines(d.id(), new PurchasingDtos.AddLinesRequest(List.of(
+                new PurchasingDtos.DeliveryLineRequest(null, null, "Inconnu", 1, 0, null, exp, 100L, null, null, null, null)), null, null))))
+                .extracting("code").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThatThrownBy(() -> asDemo(() -> purchases.addLines(d.id(), new PurchasingDtos.AddLinesRequest(List.of(
+                new PurchasingDtos.DeliveryLineRequest(forgot, null, null, 0, 0, null, exp, 100L, null, null, null, null)), null, null))))
+                .extracting("code").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(asDemo(() -> deliveries.get(d.id())).lines()).hasSize(4);
+
+        // achat dans la corbeille : à restaurer d'abord
+        withAuthority("PERM_purchase:delete", () -> asDemo(() -> purchases.delete(d.id(), "Test oubli", null)));
+        assertThatThrownBy(() -> asDemo(() -> purchases.addLines(d.id(), new PurchasingDtos.AddLinesRequest(List.of(
+                entryLine(forgot, exp)), null, null))))
+                .extracting("code").isEqualTo(ErrorCode.PURCHASE_STATE);
+    }
+
     /** Achat supprimé : dans la corbeille, puis restauré (stock remis, facture rouverte). */
     @Test
     void deletedDeliveryGoesToTrashAndIsRestored() {

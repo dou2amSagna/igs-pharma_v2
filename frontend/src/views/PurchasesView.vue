@@ -61,7 +61,7 @@
     <template #cell-Status="{ row }"><span v-if="row.PendingLines" class="pill warn" title="Lignes enregistrées sans péremption valide : hors stock jusqu'à leur complétion">À compléter ({{ row.PendingLines }})</span><span v-else class="pill ok">En stock</span></template>
     <template #actions="{ row }">
       <button class="rowBtn" title="Détail" @click="view(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
-      <button v-if="session.canWrite('purchases')" class="rowBtn" :title="row.PendingLines ? 'Modifier / compléter les lignes en attente' : 'Modifier (n° de facture, notes)'" @click="edit(row)"><AppIcon name="edit" :size="14" /></button>
+      <button v-if="session.canWrite('purchases')" class="rowBtn" :title="row.PendingLines ? 'Modifier / compléter les lignes en attente, ajouter un produit oublié' : 'Modifier (n° de facture, notes, produit oublié)'" @click="edit(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="row.PaymentStatus !== 'Paid' && session.canWrite('purchases')" class="rowBtn" title="Enregistrer un paiement" @click="pay(row)"><AppIcon name="wallet" :size="14" /></button>
       <button v-if="session.canWrite('purchases')" class="rowBtn del" :title="canDelete ? 'Mettre cet achat à la corbeille' : 'Mettre cet achat à la corbeille (validation du titulaire)'" :aria-label="'Supprimer l\'achat ' + row.PurchaseID" @click="askDelete(row)"><AppIcon name="trash" :size="14" /></button>
     </template>
@@ -134,7 +134,7 @@
       <div class="sumChip">N° facture<b>{{ detail.purchase.InvoiceNo || '—' }}</b></div>
     </div>
     <p v-if="detail.purchase.PendingLines" class="fHint" style="margin:8px 0">{{ detail.purchase.PendingLines }} ligne(s) en attente de complétion : elles n'entreront en stock qu'une fois la péremption renseignée (bouton Modifier).</p>
-    <p v-if="session.canWrite('purchases') && detail.purchase.Validated" class="fHint" style="margin:8px 0">Erreur sur une ligne (article, code, quantité, gratuites, prix cession, TVA, prix public, lot, péremption) ? Bouton « Corriger » : le stock est ajusté, la facture non réglée suit, le titulaire est prévenu.</p>
+    <p v-if="session.canWrite('purchases') && detail.purchase.Validated" class="fHint" style="margin:8px 0">Erreur sur une ligne (article, code, quantité, gratuites, prix cession, TVA, prix public, lot, péremption) ? Bouton « Corriger » : le stock est ajusté, la facture non réglée suit, le titulaire est prévenu. Produit livré mais absent du BL : « Ajouter un produit oublié ».</p>
     <p v-else-if="detail.purchase.Status === 'Cancelled'" class="fHint" style="margin:8px 0">Achat dans la corbeille : restaurez-le pour le corriger.</p>
     <div class="tScroll"><table class="dt compact">
       <thead><tr><th>Médicament</th><th class="num">Qté</th><th class="num">P. cession</th><th class="num">TVA</th><th class="num">P. public</th><th>Lot · péremption</th><th class="num">Total HT</th><th></th></tr></thead>
@@ -142,6 +142,9 @@
         <td class="num">{{ it.Qty }}<small v-if="it.FreeQty" class="sub"> + {{ it.FreeQty }} UG</small><br><small class="sub">stock {{ it.NotDelivered ? 0 : it.StockQty }}</small></td><td class="num">{{ m(it.Rate) }}</td><td class="num">{{ it.TaxRate }} %</td><td class="num">{{ it.SalePrice ? m(it.SalePrice) : '—' }}</td><td>{{ it.BatchNo || '—' }}<br><small class="sub">{{ fmtDate(it.ExpiryDate) || 'sans péremption' }}</small></td><td class="num"><b>{{ m(it.LineTotal) }}</b></td>
         <td><button v-if="session.canWrite('purchases') && detail.purchase.Validated" class="btn ghost sm" @click="startFix(it)"><AppIcon name="edit" :size="13" />Corriger</button></td></tr></tbody>
     </table></div>
+    <template v-if="session.canWrite('purchases') && detail.purchase.Validated" #footer>
+      <button class="btn secondary" title="Produit livré mais oublié à la saisie (ou absent du fichier chargé) : il est ajouté au BL et entre en stock" @click="forgotFromDetail"><AppIcon name="plus" :size="15" />Ajouter un produit oublié</button>
+    </template>
   </AppModal>
 
   <!-- correction d'une ligne d'un BL enregistré : article, code, quantités, prix, TVA, prix public, lot, péremption -->
@@ -268,7 +271,7 @@
   <!-- fiche d'un produit absent du catalogue, créée par-dessus le BL en cours de saisie -->
   <ProductModal v-if="newProd" :prefill="newProd.prefill" @close="newProd = null" @saved="productCreated" />
 
-  <AppModal v-if="editing" :title="'Modifier l\'achat ' + editing.purchase.PurchaseID" icon="edit" size="xl" @close="editing = null">
+  <AppModal v-if="editing" :title="'Modifier l\'achat ' + editing.purchase.PurchaseID" icon="edit" size="xl" sticky @close="closeEdit">
     <div class="sumChips">
       <div class="sumChip">Fournisseur<b>{{ editing.purchase.SupplierName }}</b></div><div class="sumChip">Date<b>{{ fmtDate(editing.purchase.Date) }}</b></div>
       <div class="sumChip">Total<b>{{ m(editing.purchase.Total) }}</b></div>
@@ -297,6 +300,75 @@
         <div v-if="ln.expiryProposed" class="hint propHint">Péremption proposée : dernière date enregistrée pour ce produit. Vérifiez-la sur les boîtes ; videz le champ pour laisser la ligne en attente. <button class="btn ghost sm" @click="ln.expiryProposed = false">Date vérifiée</button></div>
         <div v-if="ln.expiryDate && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint">{{ expiryHint(ln.expiryDate) }}</div>
       </div>
+    </template>
+    <!-- produits livrés mais oubliés à la saisie (ou absents du fichier chargé) : ajoutés au BL enregistré -->
+    <template v-if="editing.purchase.Validated">
+      <h4 id="blForgot" style="margin:16px 0 4px">Produits oubliés sur ce BL</h4>
+      <p class="fHint" style="margin:0 0 8px">Produit livré mais oublié à la saisie, ou que la lecture du fichier n'a pas remonté : ajoutez-le ici. Avec une péremption valide, il entre en stock à l'enregistrement ; sans péremption, il reste en attente de complétion. La facture non réglée suit le nouveau total et le titulaire est prévenu.</p>
+      <div class="scanBar">
+        <AppIcon name="search" :size="15" />
+        <input ref="scanEl" v-model="scan" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" :aria-expanded="sugOpen" aria-controls="blSug"
+          :placeholder="'Produit oublié : nom, DCI, code ' + supLabel + ', CIP ou code-barres (↑ ↓ puis Entrée)'" @keydown="onScanKey" @focus="sugOpen = true" @blur="sugOpen = false" @input="sugOpen = true; sugHi = 0">
+        <button class="btn secondary sm" :disabled="!String(scan).trim()" @click="scanAdd"><AppIcon name="plus" :size="13" />Ajouter</button>
+        <div v-if="sugOpen && String(scan).trim()" id="blSug" class="sugList" role="listbox">
+          <div v-for="(p, i) in suggestions" :key="p.ProductID" class="sugOpt" :class="{ hl: i === sugHi }" role="option" :aria-selected="i === sugHi" @mousedown.prevent="addProduct(p)" @mouseenter="sugHi = i">
+            <span class="sName">{{ p.ProductName }}<small v-if="p.DCI"> · {{ p.DCI }}</small><span v-if="onBl(p.ProductID)" class="pill" style="margin-left:4px">déjà sur ce BL</span></span>
+            <span class="sMeta">{{ [p.ProductCode, p.Barcode].filter(Boolean).join(' · ') }} · stock {{ stockLabel(p, p.CurrentStock) }} · cession {{ m(p.PurchasePrice) }} · public {{ m(p.SellingPrice) }}</span>
+          </div>
+          <div v-if="!suggestions.length" class="sugEmpty">Aucun produit ne correspond à « {{ String(scan).trim() }} ».</div>
+          <div v-if="canCreateProduct" class="sugOpt create" :class="{ hl: sugHi === suggestions.length }" role="option" :aria-selected="sugHi === suggestions.length" @mousedown.prevent="createFromScan" @mouseenter="sugHi = suggestions.length">
+            <span class="sName"><AppIcon name="plus" :size="13" /> Ajouter « {{ String(scan).trim() }} » comme nouveau produit</span><span class="sMeta">fiche créée par-dessus l'achat, la saisie continue ensuite</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="editing.added.length" class="tScroll blWrap"><div class="blGrid blHead">
+        <span>Médicament</span><span :title="'Code de l\'article chez ' + supLabel">Code {{ supLabel }}</span><span class="r">Qté</span><span class="r" title="Unités gratuites">UG</span><span class="r" title="Prix cession HT">P. cession</span><span>TVA</span>
+        <span class="r" title="Prix public">P. public</span><span title="Ch : vendu au détail">Ch</span><span>Lot</span><span title="Péremption">Péremp.</span><span>Livré</span><span class="r">Total HT</span><span></span>
+      </div>
+      <template v-for="(ln, i) in editing.added" :key="'a' + i">
+        <div class="blGrid" :class="{ off: ln.delivered === false }">
+          <ComboBox v-model="ln.name" :options="productOpts" :free="false" :create="canCreateProduct ? 'Créer la fiche' : ''" placeholder="Nom, DCI, CIP..."
+            @update:model-value="(v) => { if (ln.productId && v !== ln.pickedName) ln.productId = ''; }" @pick="(o) => pickProduct(ln, o.row)" @create="(t) => askNewProduct(ln, t)" />
+          <input v-model="ln.supplierCode" type="text" maxlength="60" :placeholder="'code ' + supLabel" title="Code de l'article chez le fournisseur (retenu pour les prochains BL)">
+          <input v-model.number="ln.qty" class="r" type="number" step="any" min="0" title="Quantité facturée (Entrée : retour à la recherche)" :data-bl-qty="i" @keydown.enter.prevent="backToScan">
+          <input v-model.number="ln.freeQty" class="r" type="number" step="1" min="0" title="Boîtes gratuites données en plus par le fournisseur (UG) : elles entrent en stock sans être facturées">
+          <input v-model.number="ln.rate" class="r" type="number" step="any" min="0" title="Prix cession HT (prix d'achat d'une boîte)">
+          <select v-model.number="ln.taxRate" title="TVA de la ligne"><option v-for="t in vatOptions(ln)" :key="t" :value="t">{{ t }} %</option></select>
+          <input v-model.number="ln.salePrice" class="r" type="number" step="any" min="0" :readonly="!canPrice"
+            :title="canPrice ? 'Prix public (prix de vente) : la fiche article est mise à jour à l\'entrée en stock' : 'Prix de vente de la fiche ; le changer demande le droit « Modifier les prix »'">
+          <button type="button" class="chBtn" :class="{ on: ln.ch.on }" :disabled="ln.ch.locked || !ln.productId" :title="ln.ch.locked ? 'Déjà vendu au détail (réglé sur la fiche)' : 'Vendu au détail ? Cliquez pour changer'" @click="ln.ch.on = !ln.ch.on">{{ ln.ch.on ? 'Oui' : 'Non' }}</button>
+          <input v-model="ln.batchNo" type="text" maxlength="60" :placeholder="ln.lastLot ? 'dernier : ' + ln.lastLot : 'n° de lot'">
+          <input v-model="ln.expiryDate" type="text" inputmode="numeric" placeholder="MM/AAAA" maxlength="10" :class="[ln.delivered === false ? '' : 'exp-' + (expiryState(ln.expiryDate) || 'none'), { proposed: ln.expiryProposed && ln.delivered !== false }]"
+            :title="ln.expiryProposed ? 'Dernière péremption enregistrée pour ce produit : vérifiez-la sur les boîtes' : expiryHint(ln.expiryDate)" @input="maskExpiry(ln); ln.expiryProposed = false">
+          <button class="livre" :class="ln.delivered === false ? 'no' : 'yes'" :title="ln.delivered === false ? 'Facturé mais non livré : hors stock, avoir à réclamer' : 'Livré : entre en stock'" @click="ln.delivered = ln.delivered === false">{{ ln.delivered === false ? 'Non' : 'Oui' }}</button>
+          <span class="r tot">{{ m(lineHt(ln)) }}<small v-if="ln.delivered === false">avoir attendu</small></span>
+          <button class="rowBtn del" title="Retirer la ligne" @click="editing.added.splice(i, 1)"><AppIcon name="trash" :size="14" /></button>
+        </div>
+        <LineRetail v-if="ln.ch.on" :ch="ln.ch" :sale="ln.salePrice" :can-price="canPrice" />
+        <div v-if="ln.productId && ln.delivered !== false && ln.expiryProposed && expiryState(ln.expiryDate) === 'ok'" class="hint propHint blHint">Péremption proposée : dernière date enregistrée pour ce produit ({{ ln.expiryDate }}). Vérifiez-la sur les boîtes et corrigez-la si besoin. <button class="btn ghost sm" @click="ln.expiryProposed = false">Date vérifiée</button></div>
+        <div v-if="ln.productId && ln.delivered !== false && expiryState(ln.expiryDate) !== 'ok'" class="hint expHint blHint">{{ expiryHint(ln.expiryDate) }} — la ligne sera enregistrée en attente de complétion, hors stock.</div>
+        <div v-if="ln.factor > 1" class="hint blHint">→ {{ fmtNum((num(ln.qty) + num(ln.freeQty)) * ln.factor) }} unités de vente ajoutées au stock (facteur {{ ln.factor }})</div>
+        <div v-if="ln.productId && canPrice && num(ln.salePrice) > 0 && ln.catalogSale && num(ln.salePrice) !== ln.catalogSale" class="hint blHint" style="color:var(--price)">Prix public : {{ m(ln.catalogSale) }} → {{ m(ln.salePrice) }} sur la fiche à l'entrée en stock.</div>
+        <div v-if="ln.created" class="hint blHint" style="color:var(--price)">Fiche créée pour cet achat.</div>
+        <div v-if="onRecorded(ln.productId)" class="hint blHint" style="color:var(--warn-ink)">Déjà sur ce BL : s'il s'agit d'une erreur de quantité, corrigez plutôt la ligne existante (œil › Corriger).</div>
+      </template></div>
+      <div class="rowFlex" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        <button class="btn secondary sm" @click="editing.added.push(blankLine())"><AppIcon name="plus" :size="13" />Ajouter une ligne</button>
+        <button v-if="canCreateProduct" class="btn ghost sm" @click="askNewProduct(null, '')"><AppIcon name="box" :size="13" />Nouveau produit (absent du catalogue)</button>
+      </div>
+      <template v-if="editing.added.length">
+        <div class="fGrid" style="margin-top:10px">
+          <div class="field"><label>Motif de l'ajout *</label><ComboBox v-model="editing.reason" :options="ADD_REASONS" placeholder="ex. Produit oublié à la saisie" /></div>
+          <StoreModeSelect v-model="editing.storeMode" />
+        </div>
+        <div class="sumChips">
+          <div class="sumChip">Boîtes ajoutées<b>{{ fmtNum(addedTotals.boxes) }}</b></div>
+          <div class="sumChip">Ajout HT<b>{{ m(addedTotals.ht) }}</b></div>
+          <div class="sumChip">Ajout TTC<b>{{ m(addedTotals.ttc) }}</b></div>
+          <div class="sumChip">Nouveau total TTC<b>{{ m(num(editing.purchase.Total) + addedTotals.ttc) }}</b></div>
+          <div v-if="addedTotals.missing" class="sumChip warn">Non livré (avoir à réclamer)<b>{{ m(addedTotals.missing) }}</b></div>
+        </div>
+      </template>
     </template>
     <template #footer><button class="btn primary" @click="saveEdit"><AppIcon name="check" :size="15" />Enregistrer</button></template>
   </AppModal>
@@ -377,28 +449,37 @@ const canDelete = computed(() => ((session.permissions && session.permissions.ja
 /** Droit « Créer et modifier les articles » : fiche d'un produit absent du catalogue créée depuis le BL. */
 const canCreateProduct = computed(() => session.isAdmin || ((session.permissions && session.permissions.javaPermissions) || []).includes('catalog:write'));
 const newProd = ref(null);
+/*
+ * Lignes saisies à la main : celles du nouveau BL (form) ou les produits oubliés ajoutés à un achat enregistré
+ * (editing.added). Une seule des deux fenêtres est ouverte à la fois : recherche, fiche créée et préremplissage
+ * travaillent sur celle-là, avec son fournisseur.
+ */
+const blLines = () => (form.value ? form.value.lines : editing.value ? editing.value.added : null);
+const blSupplier = computed(() => (form.value ? { id: form.value.supplierId || '', name: form.value.supplierName || '' }
+  : editing.value ? { id: editing.value.purchase.SupplierID || '', name: editing.value.purchase.SupplierName || '' } : { id: '', name: '' }));
 /** Fiche d'un produit absent du catalogue : nom tapé (ou code-barres scanné), code fournisseur retenu pour le fournisseur du BL. */
 function askNewProduct(ln, text) {
   const t = String(text || '').trim();
   const code = /^\d{8,14}$/.test(t) ? t : '';
-  newProd.value = { line: ln, prefill: { ProductName: code ? '' : t, Barcode: code, refQuery: t, PurchasePrice: ln && num(ln.rate) > 0 ? r2(num(ln.rate) / (ln.factor || 1)) : '', supplierId: form.value.supplierId || '' } };
+  newProd.value = { line: ln, prefill: { ProductName: code ? '' : t, Barcode: code, refQuery: t, PurchasePrice: ln && num(ln.rate) > 0 ? r2(num(ln.rate) / (ln.factor || 1)) : '', supplierId: blSupplier.value.id } };
 }
 /** Fiche créée : ajoutée à la liste des produits et choisie sur la ligne (ou sur une nouvelle ligne). */
 function productCreated(r) {
   const p = r && r.product;
   const target = newProd.value && newProd.value.line;
   newProd.value = null;
-  if (!p || !p.ProductID || !form.value) return;
+  const lines = blLines();
+  if (!p || !p.ProductID || !lines) return;
   if (!pos.products.some((x) => x.ProductID === p.ProductID)) pos.products.push(p);
-  let ln = target && form.value.lines.includes(target) ? target : form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
-  if (!ln) { form.value.lines.push(blankLine()); ln = form.value.lines[form.value.lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
+  let ln = target && lines.includes(target) ? target : lines.find((l) => !l.productId && !String(l.name || '').trim());
+  if (!ln) { lines.push(blankLine()); ln = lines[lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
   const rate = num(ln.rate);
   ln.name = p.ProductName;
   pickProduct(ln, p);
   if (rate > 0) ln.rate = rate;
   ln.created = true;
   if (!num(ln.qty)) ln.qty = 1;
-  focusQty(form.value.lines.indexOf(ln));
+  focusQty(lines.indexOf(ln));
 }
 const invCols = [
   { key: 'InvoiceNo', label: 'Facture' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
@@ -428,9 +509,9 @@ const productOpts = computed(() => pos.products.map((p) => ({ label: p.ProductNa
 const blankLine = () => ({ productId: '', name: '', supplierCode: '', qty: '', freeQty: '', rate: '', taxRate: 0, salePrice: '', catalogSale: 0, factor: 1, batchNo: '', lastLot: '', expiryDate: '', expiryProposed: false, delivered: true, ch: chOf(null) });
 /** Total HT d'une ligne : quantité facturée × prix cession (les gratuites ne sont pas facturées). */
 const lineHt = (ln) => r2(num(ln.qty) * num(ln.rate));
-const totals = computed(() => {
+function linesTotals(lines) {
   const t = { boxes: 0, ht: 0, vat: 0, ttc: 0, missing: 0 };
-  (form.value ? form.value.lines : []).forEach((ln) => {
+  lines.forEach((ln) => {
     const ht = lineHt(ln);
     t.ht += ht;
     t.vat += ht * num(ln.taxRate) / 100;
@@ -439,12 +520,16 @@ const totals = computed(() => {
   });
   t.ht = r2(t.ht); t.vat = Math.round(t.vat); t.ttc = r2(t.ht + t.vat); t.missing = Math.round(t.missing);
   return t;
-});
+}
+const totals = computed(() => linesTotals(form.value ? form.value.lines : []));
+/** Produits oubliés ajoutés à l'achat en cours de modification (lignes rattachées à une fiche). */
+const addedTotals = computed(() => linesTotals(editing.value ? editing.value.added.filter((l) => l.productId) : []));
+const ADD_REASONS = ['Produit oublié à la saisie', 'Ligne non lue dans le fichier du fournisseur', 'Livraison complémentaire du fournisseur'];
 /** TVA au Sénégal : 0 % (médicaments) ou 18 % (parapharmacie) ; un autre taux déjà sur la fiche reste proposé. */
 const vatOptions = (ln) => [...new Set([0, 18, num(ln.taxRate)])].sort((a, b) => a - b);
 /** Droit « Modifier les prix » : le prix public saisi met à jour la fiche article. */
 const canPrice = computed(() => session.isAdmin || ((session.permissions && session.permissions.javaPermissions) || []).includes('price:write'));
-const supLabel = computed(() => (form.value && form.value.supplierName ? form.value.supplierName.split(/\s+/)[0] : 'fournisseur'));
+const supLabel = computed(() => (blSupplier.value.name ? blSupplier.value.name.split(/\s+/)[0] : 'fournisseur'));
 /** Péremption tapée en chiffres seuls : « 0628 » ou « 062028 » devient 06/28, 06/2028 (JJ/MM/AAAA reste accepté). */
 function maskExpiry(ln) {
   const v = String(ln.expiryDate || '');
@@ -492,23 +577,28 @@ function createFromScan() {
 }
 /** Article choisi (liste, code scanné) : nouvelle ligne, ou +1 sur la ligne du même article ; le curseur va sur sa quantité. */
 function addProduct(p) {
-  if (!form.value || !p) return;
-  let ln = form.value.lines.find((l) => l.productId === p.ProductID && l.delivered !== false);
+  const lines = blLines();
+  if (!lines || !p) return;
+  let ln = lines.find((l) => l.productId === p.ProductID && l.delivered !== false);
   // BL d'une commande : le scan pointe la ligne de la commande (sa quantité est déjà celle commandée)
-  if (ln && form.value.orderId && ln.fromOrder) {
+  if (ln && form.value && form.value.orderId && ln.fromOrder) {
     if (ln.checked) ui.toast(p.ProductName + ' déjà pointé : corrigez la quantité si besoin.');
     ln.checked = true;
   } else if (ln) ln.qty = num(ln.qty) + 1;
   else {
-    ln = form.value.lines.find((l) => !l.productId && !String(l.name || '').trim());
-    if (!ln) { form.value.lines.push(blankLine()); ln = form.value.lines[form.value.lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
+    ln = lines.find((l) => !l.productId && !String(l.name || '').trim());
+    if (!ln) { lines.push(blankLine()); ln = lines[lines.length - 1]; } // ligne réactive (préremplissage asynchrone)
     ln.name = p.ProductName;
     pickProduct(ln, p);
     ln.qty = 1;
   }
   scan.value = ''; sugOpen.value = false;
-  focusQty(form.value.lines.indexOf(ln));
+  focusQty(lines.indexOf(ln));
 }
+/** Produit déjà sur une ligne enregistrée de l'achat modifié. */
+const onRecorded = (pid) => !!(editing.value && pid && (editing.value.items || []).some((it) => it.ProductID === pid));
+/** Produit déjà sur l'achat modifié : ligne enregistrée ou produit oublié déjà ajouté. */
+const onBl = (pid) => onRecorded(pid) || !!(editing.value && pid && editing.value.added.some((l) => l.productId === pid));
 function focusQty(i) {
   nextTick(() => { const el = document.querySelector('[data-bl-qty="' + i + '"]'); if (el) { el.focus(); el.select(); el.scrollIntoView({ block: 'nearest' }); } });
 }
@@ -519,7 +609,7 @@ function backToScan() { if (scanEl.value) { scanEl.value.focus(); scanEl.value.s
  */
 function scanAdd() {
   const t = String(scan.value || '').trim();
-  if (!t || !form.value) return;
+  if (!t || !blLines()) return;
   const low = t.toLowerCase();
   const byCode = pos.products.find((p) => [p.Barcode, p.ProductCode].some((c) => c && String(c).toLowerCase() === low));
   if (byCode) { addProduct(byCode); return; }
@@ -590,7 +680,7 @@ async function closeForm() {
   }
 }
 async function resumeDraft(d) {
-  if (form.value) { ui.toast('Une saisie de BL est déjà ouverte.', true); return; }
+  if (form.value || editing.value) { ui.toast(form.value ? 'Une saisie de BL est déjà ouverte.' : 'Terminez d\'abord la modification de l\'achat en cours.', true); return; }
   const r = await ui.run('Ouverture du brouillon...', async () => {
     const x = await api.get('/purchase-drafts/' + encodeURIComponent(d.id));
     await pos.ensureCatalog();
@@ -748,6 +838,7 @@ function detachOrder() {
 }
 async function openNew() {
   if (form.value) return;
+  if (editing.value) { ui.toast('Terminez d\'abord la modification de l\'achat en cours.', true); return; }
   const ok = await ui.run('Préparation...', async () => {
     await pos.ensureCatalog();
     suppliers.value = (await api.get('/modules/suppliers')).rows;
@@ -770,7 +861,7 @@ function pickProduct(ln, p) {
 }
 /** Dernières valeurs de la fiche : prix public, TVA, dernière péremption, dernier lot, code chez ce fournisseur. */
 async function prefill(ln, productId) {
-  const sid = form.value && form.value.supplierId;
+  const sid = blSupplier.value.id;
   const e = await api.get('/purchases/last-entry/' + encodeURIComponent(productId) + (sid ? '?supplierId=' + encodeURIComponent(sid) : '')).catch(() => null);
   if (!e || ln.productId !== productId) return;
   ln.catalogSale = num(e.salePrice);
@@ -827,14 +918,19 @@ async function save() {
     form.value = null; pos.invalidate(); pos.products = []; load();
   }
 }
-async function edit(row) {
-  const r = await ui.run('Chargement...', () => api.get('/purchases/' + encodeURIComponent(row.PurchaseID)));
+async function edit(row, forgot) {
+  if (form.value) { ui.toast('Une saisie de BL est ouverte : enregistrez-la ou mettez-la en brouillon d\'abord.', true); return; }
+  // catalogue chargé pour la recherche des produits oubliés
+  const r = await ui.run('Chargement...', async () => { const x = await api.get('/purchases/' + encodeURIComponent(row.PurchaseID)); await pos.ensureCatalog().catch(() => {}); return x; });
   if (!r) return;
   const pending = r.items.filter((it) => it.Pending);
   // valeurs de la fiche pour ce que la ligne ne donne pas (prix public, détail)
   const cards = await Promise.all(pending.map((it) => api.get('/purchases/last-entry/' + encodeURIComponent(it.ProductID)).catch(() => null)));
+  scan.value = ''; sugOpen.value = false;
   editing.value = {
-    id: row.PurchaseID, purchase: r.purchase, invoiceNo: r.purchase.InvoiceNo || '', notes: r.purchase.Notes || '',
+    id: row.PurchaseID, purchase: r.purchase, items: r.items, invoiceNo: r.purchase.InvoiceNo || '', notes: r.purchase.Notes || '',
+    // produits oubliés ajoutés à l'achat enregistré
+    added: [], reason: ADD_REASONS[0], storeMode: lastStoreMode(),
     lines: pending.map((it, i) => withOrig({ lineId: it.PurchaseItemID, productId: it.ProductID, name: it.ProductName, qty: it.Qty, freeQty: it.FreeQty || 0, rate: num(it.Rate), taxRate: num(it.TaxRate),
       salePrice: it.SalePrice || (cards[i] && cards[i].salePrice) || '', ch: pendingCh(it, cards[i]), batchNo: it.BatchNo || '', expiryDate: isoToMonth(it.ExpiryDate), orig: isoToMonth(it.ExpiryDate), iso: it.ExpiryDate ? String(it.ExpiryDate).slice(0, 10) : '', expiryProposed: false }))
   };
@@ -844,6 +940,22 @@ async function edit(row) {
     const lx = await api.post('/purchases/last-expiries', { productIds: empty.map((l) => l.productId) }).catch(() => null);
     empty.forEach((l) => { const x = lx && lx.map[l.productId]; if (x && x.expiry && !l.expiryDate) { l.expiryDate = isoToMonth(x.expiry); l.expiryProposed = true; } });
   }
+  // ouvert par « Ajouter un produit oublié » : la recherche des produits oubliés prend la main
+  if (forgot) nextTick(() => { const h = document.getElementById('blForgot'); if (h) h.scrollIntoView({ block: 'start' }); backToScan(); });
+}
+/** Fermeture de la modification : les produits oubliés saisis mais pas encore enregistrés sont signalés. */
+async function closeEdit() {
+  const e = editing.value;
+  if (e && e.added.some((l) => l.productId || String(l.name || '').trim())
+    && !(await ui.confirm('Fermer sans enregistrer', 'Les produits oubliés saisis ne sont pas encore ajoutés au BL : ils seront perdus. Fermer quand même ?', 'Fermer sans enregistrer', true))) return;
+  editing.value = null;
+}
+/** Fenêtre « Détail » : « Ajouter un produit oublié » ouvre la modification de l'achat, sur les produits oubliés. */
+function forgotFromDetail() {
+  const p = detail.value && detail.value.purchase;
+  if (!p) return;
+  detail.value = null;
+  edit(p, true);
 }
 /** Détail d'une ligne en attente : celui de la fiche, sinon celui saisi sur le BL. */
 function pendingCh(it, card) {
@@ -865,15 +977,57 @@ async function saveEdit() {
   if (bad.length) { ui.toast(bad[0].name + ' : ' + expiryHint(bad[0].expiryDate) + '. Corrigez-la ou videz le champ pour laisser la ligne en attente.', true); return; }
   const proposed = e.lines.filter((l) => l.expiryProposed && expiryState(l.expiryDate) === 'ok');
   if (proposed.length && !(await ui.confirm('Péremptions proposées à vérifier', proposed.length + ' ligne(s) prennent la dernière péremption enregistrée : ' + proposed.map((l) => l.name + ' (' + l.expiryDate + ')').join(', ') + '. Elles entreront en stock avec cette date. Vérifiez-les sur les boîtes.', 'Dates vérifiées : enregistrer'))) return;
+  const items = await checkAdded(e);
+  if (!items) return;
   // mois non retouché : la date enregistrée garde son jour ; un mois saisi vaut sa fin de mois
   const lines = e.lines.filter((l) => expiryState(l.expiryDate) === 'ok').map((l) => ({ lineId: l.lineId, batchNo: (l.batchNo || '').trim(), expiryDate: l.iso && l.expiryDate === l.orig ? l.iso : parseExpiry(l.expiryDate),
     qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate), salePrice: canPrice.value ? num(l.salePrice) : 0, ...chBody(l.ch, canPrice.value) }));
   const r = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(e.id) + '/update', { invoiceNo: (e.invoiceNo || '').trim(), notes: e.notes, lines }));
   if (!r) return;
-  ui.toast(r.completed ? r.completed + ' ligne(s) validée(s), stock mis à jour.' + (r.pendingLines ? ' ' + r.pendingLines + ' ligne(s) encore en attente.' : '') : 'Achat modifié.');
+  // lignes en attente complétées : retirées de la fenêtre (un nouvel essai ne les renverrait pas)
+  e.lines = e.lines.filter((l) => !lines.some((x) => x.lineId === l.lineId));
+  let a = null;
+  if (items.length) {
+    a = await ui.run('Ajout des produits oubliés...', () => api.post('/purchases/' + encodeURIComponent(e.id) + '/lines', { items, reason: String(e.reason || '').trim(), storeMode: e.storeMode || lastStoreMode() }));
+    if (!a) { if (r.completed) { pos.invalidate(); pos.products = []; } load(); return; } // la fenêtre reste ouverte sur les produits oubliés
+  }
+  const msg = [];
+  if (r.completed) msg.push(r.completed + ' ligne(s) validée(s), stock mis à jour.' + (r.pendingLines ? ' ' + r.pendingLines + ' ligne(s) encore en attente.' : ''));
+  if (a) msg.push(a.added + ' produit(s) oublié(s) ajouté(s) au BL' + (a.added - a.pendingLines > 0 ? ', ' + (a.added - a.pendingLines) + ' entré(s) en stock' : '')
+    + (a.pendingLines ? ', ' + a.pendingLines + ' en attente de péremption' : '') + ' ; nouveau total ' + m(a.totalTtc) + ', titulaire prévenu.' + (a.invoiceNote ? ' ' + a.invoiceNote + '.' : ''));
+  ui.toast(msg.length ? msg.join(' ') : 'Achat modifié.');
   editing.value = null;
-  if (r.completed) { pos.invalidate(); pos.products = []; }
+  if (r.completed || a) { pos.invalidate(); pos.products = []; }
   load();
+}
+/**
+ * Produits oubliés de l'achat modifié, contrôlés comme une saisie de BL : fiche choisie, quantité, détail, péremption
+ * (proposée à confirmer, absente = en attente), lignes non livrées. Renvoie les lignes à envoyer ([] : aucune), ou
+ * null si l'enregistrement est arrêté (erreur ou retour à la saisie).
+ */
+async function checkAdded(e) {
+  const typed = e.added.filter((l) => String(l.name || '').trim() || l.productId || num(l.qty) > 0);
+  if (!typed.length) return [];
+  const unpicked = typed.find((l) => !l.productId);
+  if (unpicked) { ui.toast('Produits oubliés : choisissez le produit dans la liste pour la ligne « ' + (unpicked.name || 'sans produit') + ' »' + (canCreateProduct.value ? ' ou créez sa fiche (option « Créer la fiche » de la liste).' : '.'), true); return null; }
+  const noQty = typed.find((l) => num(l.qty) + num(l.freeQty) <= 0);
+  if (noQty) { ui.toast(noQty.name + ' : quantité à renseigner (ou retirez la ligne).', true); return null; }
+  const badCh = typed.find((l) => chError(l.ch));
+  if (badCh) { ui.toast(badCh.name + ' : ' + chError(badCh.ch) + '.', true); return null; }
+  const bad = typed.find((l) => l.delivered !== false && String(l.expiryDate || '').trim() && expiryState(l.expiryDate) === 'bad');
+  if (bad) { ui.toast(bad.name + ' : ' + expiryHint(bad.expiryDate) + '.', true); return null; }
+  if (!String(e.reason || '').trim()) { ui.toast('Indiquez le motif de l\'ajout des produits oubliés.', true); return null; }
+  const proposed = typed.filter((l) => l.delivered !== false && l.expiryProposed && expiryState(l.expiryDate) === 'ok');
+  if (proposed.length && !(await ui.confirm('Péremptions proposées à vérifier', proposed.length + ' produit(s) oublié(s) gardent la dernière péremption enregistrée, sans retouche : ' + proposed.map((l) => l.name + ' (' + l.expiryDate + ')').join(', ') + '. Vérifiez-les sur les boîtes : si elles sont justes, enregistrez ; sinon corrigez-les.', 'Dates vérifiées : enregistrer'))) return null;
+  const waiting = typed.filter((l) => l.delivered !== false && expiryState(l.expiryDate) !== 'ok');
+  if (waiting.length && !(await ui.confirm('Produits oubliés sans péremption valide', waiting.length + ' produit(s) sans date de péremption valide (' + waiting.map((l) => l.name).join(', ') + ') : ajoutés au BL en attente de complétion, ils n\'entreront en stock qu\'une fois la date renseignée (bouton Modifier).', 'Ajouter quand même'))) return null;
+  const missing = typed.filter((l) => l.delivered === false);
+  if (missing.length && !(await ui.confirm('Produits non livrés', missing.length + ' produit(s) ajouté(s) facturé(s) mais non livré(s) (' + missing.map((l) => l.name).join(', ') + ') : comptés dans la facture, ils n\'entrent pas en stock. Montant à réclamer en avoir au fournisseur : ' + m(linesTotals(missing).missing) + '.', 'Ajouter'))) return null;
+  return typed.map((l) => ({
+    productId: l.productId, productName: l.name, supplierCode: (l.supplierCode || '').trim(), qty: num(l.qty), freeQty: num(l.freeQty), rate: num(l.rate), taxRate: num(l.taxRate),
+    salePrice: canPrice.value ? num(l.salePrice) : 0, delivered: l.delivered !== false, conversionFactor: l.factor, batchNo: (l.batchNo || '').trim(),
+    expiryDate: expiryState(l.expiryDate) === 'ok' ? parseExpiry(l.expiryDate) : null, ...chBody(l.ch, canPrice.value)
+  }));
 }
 async function pay(p) {
   await loadAccounts();

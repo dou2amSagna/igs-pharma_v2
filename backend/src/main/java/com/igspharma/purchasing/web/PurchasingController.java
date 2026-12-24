@@ -296,6 +296,13 @@ public class PurchasingController {
         return purchases.update(id, req);
     }
 
+    @Operation(summary = "Ajouter à un achat enregistré les produits oubliés (ou absents du fichier chargé) : entrée en stock "
+            + "(sans péremption valide : en attente de complétion), facture non réglée alignée, titulaire prévenu")
+    @PostMapping("/purchases/{id}/lines")
+    public PurchasingDtos.CorrectedLine addPurchaseLines(@PathVariable UUID id, @Valid @RequestBody PurchasingDtos.AddLinesRequest req) {
+        return purchases.addLines(id, req);
+    }
+
     @Operation(summary = "Récapitulatif d'un achat avant suppression : lignes, stock avant / après, facture, paiements, blocages")
     @PreAuthorize("hasAuthority('PERM_purchase:manage')")
     @GetMapping("/purchases/{id}/deletion-preview")
