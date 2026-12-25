@@ -61,6 +61,7 @@
       </header>
       <main class="cxMain">
         <CPharmacies v-if="tab === 'pharmacies'" :key="'ph' + nonce" :open="openCode" @changed="refreshBadges" />
+        <CCommercial v-else-if="tab === 'commercial'" :me="dev" />
         <CProfiles v-else-if="tab === 'profils'" :me="dev" />
         <CStats v-else-if="tab === 'stats'" />
         <CMail v-else-if="tab === 'mail'" />
@@ -99,10 +100,11 @@ import CTotpEnroll from './console/CTotpEnroll.vue';
 import CDevs from './console/CDevs.vue';
 import CJournal from './console/CJournal.vue';
 import CDico from './console/CDico.vue';
+import CCommercial from './console/CCommercial.vue';
 import CSettings from './console/CSettings.vue';
 
 const TABS = [
-  { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'profils', l: 'Profils types', i: 'shield' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' },
+  { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'commercial', l: 'Commercial', i: 'brief' }, { k: 'profils', l: 'Profils types', i: 'shield' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' },
   { k: 'dico', l: 'IGS Dico', i: 'book' }, { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'mail', l: 'Messagerie', i: 'mail' }, { k: 'whatsapp', l: 'WhatsApp', i: 'whatsapp' },
   { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
 ];

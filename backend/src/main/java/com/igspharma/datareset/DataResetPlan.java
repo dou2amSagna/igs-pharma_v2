@@ -187,7 +187,7 @@ public final class DataResetPlan {
     public static final Set<String> KEPT_TABLES = Set.of(
             "accounting_settings", "attendance_records", "audit_log", "bank_accounts", "business_cards",
             "catalog_contributions", "categories", "chart_accounts", "chat_members", "chat_messages", "chat_threads",
-            "cheque_books", "counters", "custom_field_definitions", "data_reset_rows", "data_resets", "depot_users", "depots",
+            "cheque_books", "commercial_documents", "commercial_payments", "commercial_sends", "counters", "custom_field_definitions", "data_reset_rows", "data_resets", "depot_users", "depots",
             "device_enrollments", "devices", "dico_tenant_access", "dico_user_access", "document_sequences",
             "email_attachments", "email_outbox", "employee_contracts", "employees", "expense_categories", "holidays",
             "hr_advances", "hr_leaves", "hr_punch_marks", "hr_savings", "hr_settings", "import_jobs", "legacy_records",

@@ -55,6 +55,7 @@
   <SettingsView v-else-if="tab === 'readings'" section="readings" />
   <SettingsView v-else-if="tab === 'whatsapp'" section="whatsapp" />
   <AuditView v-else-if="tab === 'journal'" embedded />
+  <SubscriptionDocsTab v-else-if="tab === 'subscription'" />
   <DataResetTab v-else-if="tab === 'reset'" />
 
   <p v-if="!tabs.length" class="fHint">Aucune page d'administration n'est ouverte à votre rôle.</p>
@@ -72,6 +73,7 @@ import DocDesignTab from '../components/DocDesignTab.vue';
 import UsersView from './UsersView.vue';
 import AuditView from './AuditView.vue';
 import DataResetTab from '../components/DataResetTab.vue';
+import SubscriptionDocsTab from '../components/SubscriptionDocsTab.vue';
 import { NAV } from '../nav.js';
 import { getTenant } from '../api.js';
 import { useSession } from '../stores/session.js';
@@ -94,6 +96,7 @@ const tabs = computed(() => [
   settings.value && { k: 'readings', label: 'Relevés et commandes', icon: 'list' },
   settings.value && { k: 'whatsapp', label: 'WhatsApp', icon: 'whatsapp' },
   session.has('audit') && { k: 'journal', label: 'Journal d\'activité', icon: 'search' },
+  settings.value && { k: 'subscription', label: 'Abonnement IGS Pharma', icon: 'doc' },
   session.isAdmin && { k: 'reset', label: 'Réinitialiser les données', icon: 'trashrestore' }
 ].filter(Boolean));
 const tab = computed(() => (tabs.value.some((t) => t.k === route.query.tab) ? route.query.tab : 'org'));
