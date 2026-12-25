@@ -2,8 +2,9 @@ import { defineStore } from 'pinia';
 import { api } from '../api.js';
 
 const KEY = 'pharmpos_session';
-// une session hors ligne (code PIN) n'est jamais restaurée : ses clés ne vivent qu'en mémoire
-const load = () => { try { const s = JSON.parse(sessionStorage.getItem(KEY) || 'null'); return s && s.token !== 'offline' ? s : null; } catch (e) { return null; } };
+// une session hors ligne (coupure) survit au rechargement de la page pendant 12 h au plus : la caisse rouvre sans réseau
+const OFFLINE_SESSION_MS = 12 * 3600 * 1000;
+const load = () => { try { const s = JSON.parse(sessionStorage.getItem(KEY) || 'null'); return s && (s.token !== 'offline' || Number(s.offlineUntil) > Date.now()) ? s : null; } catch (e) { return null; } };
 
 export const useSession = defineStore('session', {
   state: () => {
@@ -28,7 +29,14 @@ export const useSession = defineStore('session', {
     sees(n) { return this.has(n.module) && !(n.option && this.off(n.option)); },
     has(m) { if (this.off(m)) return false; if (m === 'hrspace') return this.has('hr') || this.has('hrstaff') || this.has('payview'); return this.permissions.admin || (this.permissions.modules || []).includes(m); },
     canWrite(m) { const w = this.permissions.writes || []; return this.permissions.admin || w.includes('*') || w.includes(m); },
-    persist() { if (this.token === 'offline') return; sessionStorage.setItem(KEY, JSON.stringify({ token: this.token, user: this.user, permissions: this.permissions, settings: this.settings })); },
+    persist() {
+      const s = { token: this.token, user: this.user, permissions: this.permissions, settings: this.settings };
+      if (this.token === 'offline') {
+        try { s.offlineUntil = Number((JSON.parse(sessionStorage.getItem(KEY) || 'null') || {}).offlineUntil) || 0; } catch (e) { s.offlineUntil = 0; }
+        if (s.offlineUntil <= Date.now()) s.offlineUntil = Date.now() + OFFLINE_SESSION_MS;
+      }
+      try { sessionStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* stockage indisponible */ }
+    },
     /** Connexion IGS v2 : identifiant pharmacie (code donné par IGS) + identifiant + mot de passe. */
     async login(tenantCode, username, password) {
       const r = await api.post('/auth/login', { tenantCode, username, password });

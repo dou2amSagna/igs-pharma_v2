@@ -207,8 +207,8 @@ async function confirm() {
   if (acc.value && av > acc.value.balances.avoir + 0.001) { ui.toast('Avoir du client insuffisant : ' + m(acc.value.balances.avoir) + '.', true); return; }
   // vente à crédit : client enregistré obligatoire ; au-delà du crédit accordé, le serveur demande le PIN d'un responsable
   if (creditAmount.value > 0 && !pos.customerId) { ui.toast('Vente à crédit : choisissez d\'abord le client enregistré dans le panier.', true); return; }
-  // vente en ligne sans caisse ouverte : la vente serait refusée, on propose d'ouvrir la caisse
-  if (!pos.openShift && off.online) {
+  // vente sans caisse ouverte (en ligne comme pendant une coupure) : la vente serait refusée, on propose d'ouvrir la caisse
+  if (!pos.openShift) {
     const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
       buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir ma caisse', value: 'open', cls: 'primary' }] });
     // ouverture sur place : la page de vente rouvre l'encaissement une fois la caisse ouverte

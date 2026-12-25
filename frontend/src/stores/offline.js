@@ -1,56 +1,82 @@
 // Caisse hors ligne côté navigateur : détection de coupure, copie chiffrée, journal signé, envoi au retour du réseau.
+// Le poste est prêt tout seul : chaque connexion en ligne d'une personne de la caisse met à jour la copie des données
+// et garde 30 jours l'empreinte de son mot de passe (connexion pendant une coupure). Pendant la coupure : ventes,
+// ouverture et clôture de caisse ; au retour du réseau, le journal part dans l'ordre (ouverture, ventes, clôture).
 import { unitInfo } from '../utils/packaging.js';
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import { api, health } from '../api.js';
+import { currentDeviceId } from '../backend/http.js';
 import { useSession } from './session.js';
 import { useUi } from './ui.js';
 import { idbGet, idbSet, idbDel } from '../offline/idb.js';
 import { pinKey, newSalt, aesKey, hmacKey, encryptJson, decryptJson, sign } from '../offline/crypto.js';
 import { computeTotals } from '../utils/calc.js';
+import { denomTotal } from '../utils/cash.js';
 import { num, yes, roundTo, COUNTER_ORDER_TYPE, CASH_MODE } from '../utils/format.js';
 
 const H72 = 72 * 3600 * 1000;
+const D30 = 30 * 86400000;
 const CHECK_MS = 15000;
 const SNAPSHOT_MS = 5 * 60 * 1000;
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const stamp = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 const DEV_KEY = 'pharmpos_device_id';
+/** Empreintes de connexion hors ligne : une par pharmacie et identifiant. */
+const loginKey = (tenant, username) => String(tenant || '').trim().toUpperCase() + '|' + String(username || '').trim().toLowerCase();
+const uuid = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : null);
+/** Caisse de la personne connectée (copie du poste ou caisse ouverte pendant la coupure). */
+const mine = (sh, user) => !!sh && !!user && (sh.CashierID ? sh.CashierID === user.id : sh.Username === user.username || sh.Username === user.name);
 
 let checkTimer = null;
 let snapTimer = null;
+let unlocking = null;
+let watching = false;
 
 export const useOffline = defineStore('offline', {
   state: () => ({
     online: true, since: null, syncing: false, ready: false, canSign: false, offlineSession: false,
-    deviceId: '', deviceName: '', users: [], pending: 0, journal: [], lastSync: null, snapshotAt: '',
+    deviceId: '', deviceName: '', users: [], logins: [], pending: 0, others: 0, journal: [], lastSync: null, snapshotAt: '',
     meta: { lastServerContact: 0, maxClientTime: 0, failedPins: 0 }, status: null, reviewCount: 0,
     _keys: null, _snap: null
   }),
   getters: {
     /** Le poste peut répondre à la place du serveur (copie + clés en mémoire). */
     available: (st) => st.ready && !!st._snap && !!st._keys && st.canSign,
-    active: (st) => !st.online && st.ready && !!st._snap,
+    /** Requêtes servies par le poste : pendant la coupure, et jusqu'à la reconnexion d'une session ouverte hors ligne
+     *  (son jeton local n'est pas reconnu par le serveur). */
+    active: (st) => (!st.online || st.offlineSession) && st.ready && !!st._snap,
     isPrepared: (st) => (userId) => st.users.some((u) => u.id === userId),
     displayJournal: (st) => st.journal.slice().sort((a, b) => b.seq - a.seq)
   },
   actions: {
     /* ================= démarrage et surveillance du réseau ================= */
     async init() {
-      try {
-        this.deviceId = localStorage.getItem(DEV_KEY) || '';
-      } catch (e) { /* stockage indisponible */ }
+      // identifiant du poste : celui déclaré par le titulaire, sinon celui du navigateur (aucune déclaration requise)
+      try { this.deviceId = localStorage.getItem(DEV_KEY) || currentDeviceId(); } catch (e) { this.deviceId = currentDeviceId(); }
       try {
         const dev = await idbGet('device');
-        if (dev && dev.id) { this.deviceId = this.deviceId || dev.id; this.deviceName = dev.name; }
+        if (dev && dev.id && dev.id === this.deviceId) this.deviceName = dev.name;
         this.users = ((await idbGet('users')) || []).map(({ id, name, role, username }) => ({ id, name, role, username }));
+        this.logins = ((await idbGet('logins')) || []).filter((u) => u.until > Date.now()).map(({ key, name, username }) => ({ key, name, username }));
         this.meta = { ...this.meta, ...((await idbGet('meta')) || {}) };
         this.pending = (await idbGet('journalCount')) || 0;
       } catch (e) { /* IndexedDB indisponible : pas de mode hors ligne sur ce navigateur */ }
+      // session restaurée après un rechargement (en ligne ou hors ligne) : clés, copie et journal relus sans réseau
+      unlocking = this.unlock();
+      await unlocking;
+      if (!watching && typeof window !== 'undefined') {
+        watching = true;
+        // coupure signalée par le navigateur (Wi-Fi, câble) : bascule immédiate ; retour confirmé par le serveur
+        window.addEventListener('offline', () => { if (this.online) this.goOffline(); });
+        window.addEventListener('online', () => { this.check(); });
+      }
       await this.check();
       clearInterval(checkTimer);
       checkTimer = setInterval(() => this.check(), CHECK_MS);
     },
+    /** Attendu par les appels coupés en plein vol : la copie du poste est peut-être encore en cours de lecture. */
+    async whenUnlocked() { try { await unlocking; } catch (e) { /* ignoré */ } },
     async saveMeta() { try { await idbSet('meta', this.meta); } catch (e) { /* ignoré */ } },
 
     /** Teste le serveur et sa base : en cas d'échec, le poste passe hors ligne tout seul. */
@@ -66,13 +92,14 @@ export const useOffline = defineStore('offline', {
         this.goOffline();
       }
       this.saveMeta();
+      return ok;
     },
     goOffline() {
       this.online = false;
       this.since = Date.now();
       const ui = useUi();
-      if (this.available) ui.toast('Connexion perdue : la caisse continue hors ligne. Les ventes seront envoyées au retour du réseau.', true);
-      else if (useSession().loggedIn) ui.toast('Connexion au serveur perdue. Ce poste n\'est pas préparé pour vendre hors ligne.', true);
+      if (this.available) ui.toast('Connexion perdue : la caisse continue hors ligne (ventes, ouverture et clôture de caisse). Tout sera envoyé au retour du réseau.', true);
+      else if (useSession().loggedIn) ui.toast('Connexion au serveur perdue. Ce poste n\'a pas encore de copie des données : vente hors ligne impossible.', true);
     },
     async goOnline() {
       this.online = true;
@@ -86,29 +113,45 @@ export const useOffline = defineStore('offline', {
       if (session.token) { ui.toast('Réseau revenu.'); await this.sync(); }
     },
 
+    /* ================= clés et copie du poste ================= */
+    /** Clés du poste, copie des données et journal relus sur le poste, sans réseau, pour la personne connectée. */
+    async unlock() {
+      const session = useSession();
+      if (!session.loggedIn || !session.user || !session.has('pos')) return false;
+      try {
+        if (!this._keys) await this.setKeys(await api.get('/offline/keys'));
+        await this.loadJournal();
+        if (!this._snap) { try { await this.loadSnapshot(); } catch (e) { /* pas encore de copie sur ce poste */ } }
+        if (session.token === 'offline' && this._snap) {
+          this.offlineSession = true;
+          session.lists = this._snap.lists || {};
+          session.listsLoaded = true;
+        }
+        return true;
+      } catch (e) { return false; }
+    },
+
     /* ================= après une connexion en ligne ================= */
     async afterLogin() {
-      if (!this.deviceId) return;
       const session = useSession();
+      if (!session.token || session.token === 'offline' || !session.has('pos')) return;
       try {
-        this.status = await api.get('/offline/status', { deviceId: this.deviceId });
-        this.reviewCount = this.status.reviewCount || 0;
-        if (!this.status.device) {
-          // poste retiré par le propriétaire : on efface la copie s'il ne reste rien à envoyer
-          if (!this.pending) { await this.wipeAfterJournal(); try { localStorage.removeItem(DEV_KEY); } catch (e) { /* ignoré */ } await idbDel('device'); this.deviceId = ''; }
-          return;
-        }
-        this.deviceName = this.status.device.name;
-        await idbSet('device', { id: this.deviceId, name: this.deviceName });
-        const k = await api.get('/offline/keys', { deviceId: this.deviceId });
-        await this.setKeys(k);
+        // poste déclaré par le titulaire : son nom est affiché ; la caisse hors ligne marche aussi sans déclaration
+        try {
+          this.status = await api.get('/offline/status', { deviceId: this.deviceId });
+          this.reviewCount = this.status.reviewCount || 0;
+          if (this.status.device) {
+            this.deviceName = this.status.device.name;
+            await idbSet('device', { id: this.deviceId, name: this.deviceName });
+          }
+        } catch (e) { /* statut indisponible : sans conséquence */ }
+        await this.setKeys(await api.get('/offline/keys'));
         await this.loadJournal();
-        if (this.canSign) await this.refreshSnapshot();
-        else if (!this.status.device.offlineEnabled || !this.status.featureEnabled) await this.wipeAfterJournal();
-        if (this.journal.some((e) => e.status === 'pending')) await this.sync();
+        await this.refreshSnapshot();
+        if (this.journal.some((e) => e.status === 'pending' && e.userId === session.user.id)) await this.sync();
         clearInterval(snapTimer);
         snapTimer = setInterval(() => { if (this.online && this.canSign && session.token && session.token !== 'offline') this.refreshSnapshot().catch(() => {}); }, SNAPSHOT_MS);
-      } catch (e) { /* poste inconnu ou hors ligne : rien à faire */ }
+      } catch (e) { /* hors ligne ou stockage indisponible : rien à faire */ }
     },
     async setKeys(k) {
       this._keys = markRaw({ data: await aesKey(k.dataKey), sign: k.signKey ? await hmacKey(k.signKey) : null, userId: k.user.id });
@@ -117,6 +160,14 @@ export const useOffline = defineStore('offline', {
     async refreshSnapshot() {
       try {
         const snap = await api.get('/offline/snapshot', { deviceId: this.deviceId });
+        // journal pas encore envoyé : caisses ouvertes pendant la coupure gardées, caisses clôturées pendant la coupure retirées
+        const pend = this.journal.filter((e) => e.status === 'pending');
+        const bodyOf = (e) => { try { return JSON.parse(e.body); } catch (x) { return { payload: {} }; } };
+        const openedHere = new Set(pend.filter((e) => e.type === 'shiftOpen').map((e) => e.id));
+        const closedHere = new Set(pend.filter((e) => e.type === 'shiftClose').map((e) => bodyOf(e).payload.shiftUuid).filter(Boolean));
+        const local = ((this._snap && this._snap.openShifts) || []).filter((x) => x.Offline && openedHere.has(x.OpenRef));
+        snap.openShifts = [...(snap.openShifts || []).filter((x) => !closedHere.has(x.ShiftUUID) && !local.some((l) => l.CashierID === x.CashierID)), ...local];
+        snap.closedShifts = pend.length ? ((this._snap && this._snap.closedShifts) || []) : [];
         await this.storeSnapshot(snap);
         this.meta.lastServerContact = Date.now();
       } catch (e) {
@@ -132,30 +183,45 @@ export const useOffline = defineStore('offline', {
     },
     async loadSnapshot() {
       const box = await idbGet('snapshot');
-      if (!box) throw new Error('Ce poste n\'a pas encore de copie des données : préparez-le en ligne.');
+      if (!box) throw new Error('Ce poste n\'a pas encore de copie des données : connectez-vous une fois en ligne.');
       const snap = await decryptJson(this._keys.data, box);
       this._snap = markRaw(snap);
       this.snapshotAt = snap.takenAt;
       this.ready = true;
     },
+    /** Caisse ouverte ou clôturée en ligne : la copie du poste suit tout de suite (coupure dans les 5 minutes). */
+    async noteShift(shift, closedId) {
+      if (!this._snap || !this._keys) return;
+      const me = useSession().user;
+      const keep = (x) => (closedId ? x.ShiftUUID !== closedId : !mine(x, me));
+      this._snap.openShifts = [...(this._snap.openShifts || []).filter(keep), ...(shift ? [shift] : [])];
+      try { await this.storeSnapshot(this._snap); } catch (e) { /* copie mise à jour au prochain passage */ }
+    },
     async loadJournal() {
       const box = await idbGet('journal');
       this.journal = box ? await decryptJson(this._keys.data, box) : [];
-      this.pending = this.journal.filter((e) => e.status === 'pending').length;
+      this.countPending();
+    },
+    countPending() {
+      const me = (useSession().user || {}).id;
+      const todo = this.journal.filter((e) => e.status === 'pending');
+      this.pending = todo.length;
+      // opérations d'une autre personne : envoyées à sa prochaine connexion sur ce poste (à son nom, dans sa caisse)
+      this.others = todo.filter((e) => e.userId !== me).length;
     },
     async saveJournal() {
-      this.pending = this.journal.filter((e) => e.status === 'pending').length;
+      this.countPending();
       await idbSet('journal', await encryptJson(this._keys.data, this.journal));
       await idbSet('journalCount', this.pending);
     },
-    /** Poste retiré ou décoché : on efface sa copie une fois le journal envoyé. */
+    /** Poste retiré ou décoché : on efface sa copie une fois le journal envoyé (le compteur HL-… est gardé). */
     async wipeAfterJournal() {
       if (this.journal.some((e) => e.status === 'pending')) return;
-      await Promise.all(['snapshot', 'users', 'journal', 'journalCount', 'seq'].map((k) => idbDel(k)));
-      this.users = []; this.journal = []; this.pending = 0; this.ready = false; this._snap = null;
+      await Promise.all(['snapshot', 'users', 'journal', 'journalCount'].map((k) => idbDel(k)));
+      this.users = []; this.journal = []; this.pending = 0; this.others = 0; this.ready = false; this._snap = null;
     },
 
-    /* ================= préparation du poste (code PIN) ================= */
+    /* ================= préparation du poste (code PIN, facultatif) ================= */
     registerDevice(id, name) {
       this.deviceId = id; this.deviceName = name;
       try { localStorage.setItem(DEV_KEY, id); } catch (e) { /* ignoré */ }
@@ -175,35 +241,76 @@ export const useOffline = defineStore('offline', {
       await this.refreshSnapshot();
     },
 
-    /* ================= connexion hors ligne par code PIN ================= */
-    async pinLogin(userId, pin) {
-      if (this.meta.failedPins >= 5) throw new Error('Connexion hors ligne bloquée après 5 codes PIN faux. Attendez le retour du réseau.');
+    /* ================= connexion pendant une coupure ================= */
+    guardOfflineLogin() {
+      if (this.meta.failedPins >= 5) throw new Error('Connexion hors ligne bloquée après 5 essais faux. Attendez le retour du réseau.');
       if (this.meta.lastServerContact && Date.now() - this.meta.lastServerContact > H72) throw new Error('Plus de 72 h sans le serveur : la connexion hors ligne est refusée. Attendez le retour du réseau.');
       if (Date.now() < this.meta.maxClientTime - 10 * 60 * 1000) throw new Error('L\'horloge de l\'ordinateur a été reculée : connexion hors ligne refusée.');
+    },
+    async wrongSecret(what) {
+      this.meta.failedPins++;
+      await this.saveMeta();
+      const left = 5 - this.meta.failedPins;
+      return new Error(left > 0 ? `${what} incorrect (${left} essai${left > 1 ? 's' : ''} restant${left > 1 ? 's' : ''}).` : `${what} incorrect : connexion hors ligne bloquée jusqu'au retour du réseau.`);
+    },
+    /** Ouvre la session hors ligne : copie du poste exigée, session gardée si la page est rechargée. */
+    async startOfflineSession(k) {
+      await this.setKeys(k);
+      await this.loadSnapshot();
+      await this.loadJournal();
+      this.meta.failedPins = 0;
+      await this.saveMeta();
+      const session = useSession();
+      session.token = 'offline';
+      session.user = k.user;
+      session.permissions = k.permissions;
+      session.settings = this._snap.settings;
+      session.lists = this._snap.lists || {};
+      session.listsLoaded = true;
+      session.persist();
+      this.offlineSession = true;
+      this.countPending();
+    },
+    async pinLogin(userId, pin) {
+      this.guardOfflineLogin();
       const entry = ((await idbGet('users')) || []).find((u) => u.id === userId);
       if (!entry) throw new Error('Cette personne n\'a pas préparé ce poste.');
       let k;
       try {
         k = await decryptJson(await pinKey(pin, entry.salt), entry.wrapped);
       } catch (e) {
-        this.meta.failedPins++;
-        await this.saveMeta();
-        const left = 5 - this.meta.failedPins;
-        throw new Error(left > 0 ? `Code PIN incorrect (${left} essai${left > 1 ? 's' : ''} restant${left > 1 ? 's' : ''}).` : 'Code PIN incorrect : connexion hors ligne bloquée jusqu\'au retour du réseau.');
+        throw await this.wrongSecret('Code PIN');
       }
-      this.meta.failedPins = 0;
-      await this.saveMeta();
-      await this.setKeys(k);
-      await this.loadSnapshot();
-      await this.loadJournal();
+      await this.startOfflineSession(k);
+    },
+    /** Après une connexion en ligne : empreinte du mot de passe gardée 30 jours sur le poste (jamais le mot de passe). */
+    async rememberLogin(tenantCode, username, password) {
       const session = useSession();
-      session.token = 'offline';
-      session.user = k.user;
-      session.permissions = k.permissions;
-      session.settings = this._snap.settings;
-      session.lists = this._snap.lists;
-      session.listsLoaded = true;
-      this.offlineSession = true;
+      if (!password || !session.user || !session.has('pos')) return;
+      try {
+        const key = loginKey(tenantCode, username);
+        const salt = newSalt();
+        const wrapped = await encryptJson(await pinKey(password, salt), { user: session.user, permissions: session.permissions });
+        const list = ((await idbGet('logins')) || []).filter((u) => u.key !== key && u.until > Date.now());
+        list.push({ key, id: session.user.id, name: session.user.name || session.user.username, username: session.user.username, salt, wrapped, until: Date.now() + D30 });
+        await idbSet('logins', list);
+        this.logins = list.map(({ key: k, name, username: u }) => ({ key: k, name, username: u }));
+      } catch (e) { /* WebCrypto ou IndexedDB indisponible : pas de connexion hors ligne sur ce navigateur */ }
+    },
+    /** Connexion pendant une coupure avec l'identifiant et le mot de passe habituels (connexion en ligne il y a moins de 30 jours). */
+    async passwordLogin(tenantCode, username, password) {
+      this.guardOfflineLogin();
+      const entry = ((await idbGet('logins')) || []).find((u) => u.key === loginKey(tenantCode, username));
+      if (!entry) throw new Error('Le serveur ne répond pas et ce compte ne s\'est jamais connecté en ligne sur ce poste : connexion hors ligne impossible.');
+      if (entry.until < Date.now()) throw new Error('Le serveur ne répond pas et votre dernière connexion en ligne sur ce poste date de plus de 30 jours : connexion hors ligne refusée.');
+      let w;
+      try {
+        w = await decryptJson(await pinKey(password, entry.salt), entry.wrapped);
+      } catch (e) {
+        throw await this.wrongSecret('Mot de passe');
+      }
+      const k = await api.get('/offline/keys');
+      await this.startOfflineSession({ ...k, user: w.user, permissions: w.permissions });
     },
 
     /* ================= journal ================= */
@@ -213,10 +320,11 @@ export const useOffline = defineStore('offline', {
       return { seq, id: `HL-${this.deviceId.slice(-4)}-${pad(seq, 4)}` };
     },
     async append(type, payload, display) {
-      if (!this._keys || !this._keys.sign) throw new Error('Ce poste n\'est pas préparé pour vous : vente hors ligne impossible.');
+      if (!this._keys || !this._keys.sign) throw new Error('Ce poste n\'a pas encore de copie des données : vente hors ligne impossible.');
       const session = useSession();
       const { seq, id } = await this.nextId();
-      const body = JSON.stringify({ id, seq, type, at: Date.now(), atLabel: stamp(), payload });
+      // identifiant unique de l'opération : renvoyer le journal ne crée jamais de doublon côté serveur
+      const body = JSON.stringify({ id, uuid: uuid(), seq, type, at: Date.now(), atLabel: stamp(), payload });
       const entry = { id, seq, type, userId: session.user.id, userName: session.user.name || session.user.username, body, sig: await sign(this._keys.sign, body), status: 'pending', display, createdAt: stamp() };
       this.journal.push(entry);
       await this.saveJournal();
@@ -228,20 +336,32 @@ export const useOffline = defineStore('offline', {
       if (!this._snap) throw new Error('Copie des données indisponible sur ce poste.');
       if (this.meta.lastServerContact && Date.now() - this.meta.lastServerContact > H72) throw new Error('Plus de 72 h sans le serveur : la vente hors ligne est suspendue jusqu\'au retour du réseau.');
     },
+    myShift() {
+      return ((this._snap && this._snap.openShifts) || []).find((x) => mine(x, useSession().user)) || null;
+    },
     async handle(method, url, body) {
       this.snapCheck();
       const snap = this._snap;
-      const session = useSession();
       const m = (re) => url.match(re);
       if (method === 'GET' && url.startsWith('/pos/bootstrap')) {
         return {
           ok: true, products: snap.products, categories: snap.categories, tables: snap.tables, customers: snap.customers,
-          heldOrders: snap.heldOrders, openShift: (snap.openShifts || []).find((x) => x.Username === session.user.username) || null,
+          heldOrders: snap.heldOrders, openShift: this.myShift(),
           lists: snap.lists, settings: snap.settings, insurers: snap.insurers || [], prescribers: snap.prescribers || [], countingLots: {}, refreshedAt: snap.takenAt + ' (copie hors ligne)'
         };
       }
       if (method === 'GET' && url.startsWith('/lists')) return { ok: true, rows: [], grouped: snap.lists };
-      let r = m(/^\/orders\/([^/?]+)$/);
+      // sessions de caisse : ouverture, clôture à l'aveugle et résumé, tenus par le poste pendant la coupure
+      if (method === 'GET' && url.startsWith('/shifts/current')) return { shift: this.myShift() };
+      if (method === 'GET' && url.startsWith('/shifts/my-drawer')) return { drawer: null };
+      if (method === 'GET' && url.startsWith('/shifts/reading-types')) return { rows: snap.readingTypes || [] };
+      if (method === 'GET' && (url.startsWith('/shifts/list') || url.startsWith('/modules/shifts'))) return { rows: this.myShift() ? [this.myShift()] : [] };
+      if (method === 'POST' && url === '/shifts/open') return this.openShift(body);
+      let r = m(/^\/shifts\/([^/?]+)\/summary/);
+      if (method === 'GET' && r) return this.shiftSummary(decodeURIComponent(r[1]));
+      r = m(/^\/shifts\/([^/?]+)\/close$/);
+      if (method === 'POST' && r) return this.closeShift(decodeURIComponent(r[1]), body);
+      r = m(/^\/orders\/([^/?]+)$/);
       if (method === 'GET' && r) {
         const id = decodeURIComponent(r[1]);
         const order = snap.heldOrders.find((o) => o.OrderID === id);
@@ -255,12 +375,79 @@ export const useOffline = defineStore('offline', {
       throw new Error('Cette fonction attend le retour du réseau (hors ligne depuis ' + new Date(this.since || Date.now()).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + ').');
     },
 
+    /** Ouverture de caisse pendant la coupure : numéro provisoire HL-…, numéro SH définitif au retour du réseau. */
+    async openShift(p) {
+      const session = useSession();
+      if (this.myShift()) throw new Error('Votre caisse est déjà ouverte sur ce poste.');
+      const opening = denomTotal(p.denominations);
+      const entry = await this.append('shiftOpen', { team: p.team || null, denominations: p.denominations || {}, notes: p.notes || '' },
+        { label: 'Ouverture de caisse (fond ' + opening.toLocaleString('fr-FR') + ')', total: 0 });
+      const shift = {
+        ShiftID: entry.id, ShiftUUID: '', ShiftNo: entry.id, Team: p.team || '', Username: session.user.name || session.user.username, CashierID: session.user.id,
+        OpeningTime: entry.createdAt, ClosingTime: '', OpeningCash: opening, ExpectedCash: '', ClosingCash: '', Difference: '', DifferenceReason: '',
+        Status: 'Open', JavaStatus: 'OPEN', Validated: 'NO', ValidatedBy: '', Notes: p.notes || '', TotalSales: 0, CashSales: 0, Summary: {},
+        OriginalClosing: '', OriginalOpening: '', Corrections: '', Offline: true, OpenUuid: JSON.parse(entry.body).uuid || '', OpenRef: entry.id
+      };
+      this._snap.openShifts = [...(this._snap.openShifts || []).filter((x) => !mine(x, session.user)), shift];
+      await this.storeSnapshot(this._snap);
+      return { ok: true, shift, openingGap: 0 };
+    },
+    shiftById(id) {
+      const all = [...((this._snap && this._snap.openShifts) || []), ...((this._snap && this._snap.closedShifts) || [])];
+      return all.find((x) => x.ShiftID === id || x.ShiftUUID === id) || null;
+    },
+    /** Résumé tenu par le poste : seulement les ventes de la coupure ; l'attendu reste caché (clôture à l'aveugle). */
+    shiftSummary(id) {
+      const sh = this.shiftById(id);
+      if (!sh) throw new Error('Caisse introuvable sur la copie de ce poste.');
+      const sales = this.journal.filter((e) => e.type === 'sale' && !(e.display && e.display.voided) && JSON.parse(e.body).payload.shiftId === sh.ShiftID);
+      const byMode = {};
+      sales.forEach((e) => (JSON.parse(e.body).payload.payments || []).forEach((x) => { if (num(x.amount) > 0) byMode[x.mode] = (byMode[x.mode] || 0) + num(x.amount); }));
+      // monnaie rendue : sortie des espèces
+      const change = sales.reduce((a, e) => a + num(e.display.bill && e.display.bill.ChangeDue), 0);
+      if (byMode[CASH_MODE] !== undefined) byMode[CASH_MODE] = roundTo(byMode[CASH_MODE] - change, 2);
+      const electronic = {};
+      Object.entries(byMode).forEach(([k, v]) => { if (k !== CASH_MODE) electronic[k] = v; });
+      return {
+        ok: true,
+        shift: { ...sh, ActualCash: sh.ClosingCash === '' ? null : sh.ClosingCash, KeepInDrawer: 'NO' },
+        summary: {
+          blind: true, offline: true, billCount: sales.length, totalSales: roundTo(sales.reduce((a, e) => a + num(e.display.total), 0), 2), expectedCash: null,
+          byMode: Object.entries(byMode).map(([mode, total]) => ({ mode, total, refunded: 0, net: total })), refunds: 0, refundsByMode: [],
+          cashOther: 0, cashIn: 0, cashOut: 0, cashExpenses: 0, electronic,
+          floatIncluded: sh.FloatIncluded !== false, floatSetAside: num(sh.FloatSetAside), drawerCount: sh.DrawerCount === undefined ? null : sh.DrawerCount
+        },
+        movements: [], counts: [], readings: []
+      };
+    },
+    /** Clôture à l'aveugle pendant la coupure : le serveur calcule l'écart au retour du réseau (titulaire prévenu). */
+    async closeShift(id, p) {
+      const session = useSession();
+      const sh = this.shiftById(id);
+      if (!sh || sh.ClosingTime) throw new Error('Caisse introuvable ou déjà clôturée sur ce poste.');
+      const missing = (this._snap.readingTypes || []).filter((t) => t.requiredAtClose && !(p.readings || []).some((x) => x.typeCode === t.code));
+      if (missing.length) throw new Error('Relevé obligatoire à saisir : ' + missing.map((t) => t.label).join(', ') + '.');
+      const aside = p.floatIncluded === false ? Math.max(0, num(p.floatSetAside)) : 0;
+      const counted = denomTotal(p.denominations) + aside;
+      await this.append('shiftClose', {
+        shiftUuid: sh.ShiftUUID || '', openUuid: sh.ShiftUUID ? '' : (sh.OpenUuid || ''), openRef: sh.ShiftUUID ? '' : (sh.OpenRef || ''), shiftNo: sh.ShiftID,
+        denominations: p.denominations || {}, readings: p.readings || [], notes: p.notes || '', differenceReason: p.differenceReason || '',
+        floatIncluded: p.floatIncluded !== false, floatSetAside: p.floatIncluded === false ? aside : null
+      }, { label: 'Clôture de la caisse ' + sh.ShiftID + ' (' + counted.toLocaleString('fr-FR') + ' comptés)', total: 0 });
+      const closed = { ...sh, Status: 'Closed', JavaStatus: 'CLOSED', ClosingTime: stamp(), ClosingCash: counted,
+        FloatIncluded: p.floatIncluded !== false, FloatSetAside: aside, DrawerCount: denomTotal(p.denominations) };
+      this._snap.openShifts = (this._snap.openShifts || []).filter((x) => x !== sh && !(x.ShiftID === sh.ShiftID && mine(x, session.user)));
+      this._snap.closedShifts = [...(this._snap.closedShifts || []).filter((x) => x.ShiftID !== sh.ShiftID), closed].slice(-10);
+      await this.storeSnapshot(this._snap);
+      return { ok: true, blind: true, counted, difference: null, shift: closed };
+    },
+
     /** Vente pendant la coupure : ticket provisoire HL-…, numéro définitif au retour du réseau. */
     async sale(p) {
       const snap = this._snap;
       const s = snap.settings;
       const session = useSession();
-      if (session.user.role === 'Cashier' && s.OfflineSellers !== 'all' && !p.sourceOrderId) {
+      if (session.user.role === 'Cashier' && s.OfflineSellers === 'pharmacists' && !p.sourceOrderId) {
         throw new Error('Pendant une coupure, le caissier encaisse seulement les paniers reçus avant la coupure (Commandes en attente).');
       }
       const lines = p.items.map((it) => {
@@ -277,7 +464,7 @@ export const useOffline = defineStore('offline', {
       const tendered = roundTo((p.payments || []).reduce((a, x) => a + num(x.amount), 0), dec);
       if (tendered + 0.0001 < t.patientShare) throw new Error(ins ? 'Le montant payé est inférieur à la part patient.' : 'Le montant payé est inférieur au total dû.');
       const modes = [...new Set((p.payments || []).filter((x) => num(x.amount) > 0).map((x) => x.mode))];
-      const shift = (snap.openShifts || []).find((x) => x.Username === session.user.username);
+      const shift = this.myShift();
       const payload = { ...p, shiftId: shift ? shift.ShiftID : '' };
       const taxOn = yes(s.TaxEnabled);
       const items = lines.map((l) => {
@@ -332,7 +519,8 @@ export const useOffline = defineStore('offline', {
       const session = useSession();
       if (!this.online || this.syncing || !session.token || session.token === 'offline' || !this.deviceId) return null;
       if (!this._keys) { try { await this.afterLogin(); } catch (e) { return null; } if (!this._keys) return null; }
-      const todo = this.journal.filter((e) => e.status === 'pending');
+      // chacun envoie ses propres opérations : ventes et caisse restent au nom de celui qui les a faites
+      const todo = this.journal.filter((e) => e.status === 'pending' && e.userId === session.user.id);
       if (!todo.length) return null;
       this.syncing = true;
       const ui = useUi();
@@ -355,8 +543,7 @@ export const useOffline = defineStore('offline', {
         const failed = r.results.filter((x) => x.status === 'failed').length;
         this.lastSync = { sent: r.results.length, review, failed, at: Date.now() };
         ui.toast(`Coupure : ${r.results.length} opération(s) envoyée(s)${review ? ` (${review} à vérifier)` : ''}${failed ? `, ${failed} à refaire` : ''}.`, failed > 0);
-        if (!r.deviceOffline) await this.wipeAfterJournal();
-        else if (this.canSign) this.refreshSnapshot().catch(() => {});
+        if (this.canSign) await this.refreshSnapshot().catch(() => {});
         try { const { usePos } = await import('./pos.js'); const pos = usePos(); if (pos.loaded) pos.load(true); } catch (e) { /* caisse pas ouverte */ }
         return this.lastSync;
       } catch (e) {

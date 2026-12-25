@@ -24,7 +24,8 @@ import java.util.UUID;
 @Table(name = "sync_operations")
 public class SyncOperation extends TenantScoped {
 
-    public enum Type { SALE, INVENTORY_COUNTS }
+    /** CASH_SESSION_OPEN / CASH_SESSION_CLOSE : caisse ouverte ou clôturée pendant une coupure (V59). */
+    public enum Type { SALE, INVENTORY_COUNTS, CASH_SESSION_OPEN, CASH_SESSION_CLOSE }
 
     public enum Status { APPLIED, CONFLICT, REJECTED, DISCARDED }
 

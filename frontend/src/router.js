@@ -64,7 +64,7 @@ configureOffline({
   active: () => useOffline().active,
   available: () => useOffline().available,
   handle: (method, url, body) => useOffline().handle(method, url, body),
-  down: () => { const o = useOffline(); if (o.online) o.goOffline(); }
+  down: async () => { const o = useOffline(); if (o.online) o.goOffline(); await o.whenUnlocked(); if (!o._keys) await o.unlock(); }
 });
 
 export default router;

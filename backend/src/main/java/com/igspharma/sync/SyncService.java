@@ -16,6 +16,8 @@ import com.igspharma.inventory.InventoryService;
 import com.igspharma.notification.NotificationService;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
+import com.igspharma.pos.CashSessionService;
+import com.igspharma.pos.ReadingService;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SaleService;
 import com.igspharma.pos.SellerContext;
@@ -26,6 +28,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -61,6 +64,7 @@ public class SyncService {
     static final String PERM_SELL = "pos:sell";
     static final String PERM_COUNT = "inventory:count";
     static final String PERM_VALIDATE = "cash:validate";
+    static final String PERM_SESSION = "cash:session";
 
     /** Codes rejetés (données invalides) ; toute autre erreur métier est un conflit à résoudre. */
     static final Set<ErrorCode> REJECTIONS = Set.of(ErrorCode.VALIDATION_FAILED, ErrorCode.NOT_FOUND);
@@ -69,13 +73,38 @@ public class SyncService {
                                 @NotEmpty @Size(max = 500) List<InventoryService.@Valid CountRequest> lines) {
     }
 
+    /** Caisse ouverte pendant une coupure : équipe et fond compté par coupure. */
+    public record SessionOpenPayload(@Size(max = 20) String team,
+                                     @NotNull List<CashSessionService.@Valid CountLineRequest> counts) {
+    }
+
+    /**
+     * Caisse clôturée pendant une coupure : soit une caisse du serveur ({@code sessionId}), soit une caisse ouverte
+     * elle aussi pendant la coupure ({@code openOperation} = clientUuid de son opération d'ouverture).
+     */
+    public record SessionClosePayload(UUID sessionId, UUID openOperation,
+                                      @NotNull List<CashSessionService.@Valid CountLineRequest> counts,
+                                      List<ReadingService.@Valid ReadingRequest> readings,
+                                      @Size(max = 500) String differenceReason, @Size(max = 1000) String notes,
+                                      Boolean floatIncluded, @PositiveOrZero Long floatSetAside) {
+    }
+
     public record OperationRequest(
             @NotNull UUID clientUuid,
             @NotNull Type type,
             @Size(max = 40) String offlineNumber,
             Instant offlineAt,
             SaleDtos.SaleRequest sale,
-            CountsPayload counts) {
+            CountsPayload counts,
+            @Valid SessionOpenPayload sessionOpen,
+            @Valid SessionClosePayload sessionClose) {
+    }
+
+    /** Contenu d'une opération, selon son type. */
+    record Content(SaleDtos.SaleRequest sale, CountsPayload counts, SessionOpenPayload open, SessionClosePayload close) {
+        static Content of(OperationRequest op) {
+            return new Content(op.sale(), op.counts(), op.sessionOpen(), op.sessionClose());
+        }
     }
 
     public record PushRequest(@NotEmpty @Size(max = MAX_BATCH) List<@NotNull OperationRequest> operations) {
@@ -112,6 +141,7 @@ public class SyncService {
 
     private final SyncOperationRepository operations;
     private final SaleService sales;
+    private final CashSessionService cashSessions;
     private final InventoryService inventory;
     private final UserRepository users;
     private final TenantRepository tenants;
@@ -160,23 +190,25 @@ public class SyncService {
         o.setUserName(seller.name());
         o.setOfflineNumber(op.offlineNumber());
         o.setOfflineAt(op.offlineAt());
-        o.setPayload(payload(op.sale(), op.counts()));
-        return execute(o, op.sale(), op.counts(), seller, true);
+        Content content = Content.of(op);
+        o.setPayload(payload(content));
+        return execute(o, content, seller, true);
     }
 
     /** Exécute l'opération ; en cas d'échec, l'enregistre en conflit ou en rejet dans une transaction séparée. */
-    private OperationResult execute(SyncOperation o, SaleDtos.SaleRequest sale, CountsPayload counts,
-                                    SellerContext seller, boolean guarded) {
+    private OperationResult execute(SyncOperation o, Content c, SellerContext seller, boolean guarded) {
         try {
             SyncOperation applied = new TransactionTemplate(txManager).execute(s -> {
                 idempotency.lock("sync", o.getClientUuid());
-                validate(o.getType(), sale, counts);
+                validate(o.getType(), c);
                 if (guarded) {
                     checkOfflineAge(o.getOfflineAt());
                 }
                 switch (o.getType()) {
-                    case SALE -> applySale(o, sale, seller, guarded);
-                    case INVENTORY_COUNTS -> applyCounts(o, counts, seller);
+                    case SALE -> applySale(o, c.sale(), seller, guarded);
+                    case INVENTORY_COUNTS -> applyCounts(o, c.counts(), seller);
+                    case CASH_SESSION_OPEN -> applyOpen(o, c.open(), seller);
+                    case CASH_SESSION_CLOSE -> applyClose(o, c.close(), seller);
                 }
                 o.setStatus(Status.APPLIED);
                 o.setErrorCode(null);
@@ -241,8 +273,51 @@ public class SyncService {
         o.setResultNumber(r.accepted() + " comptage(s), " + r.duplicates() + " doublon(s)");
     }
 
-    private void validate(Type type, SaleDtos.SaleRequest sale, CountsPayload counts) {
-        Object target = type == Type.SALE ? sale : counts;
+    /**
+     * Caisse ouverte pendant la coupure : créée à son heure réelle ; les ventes de la coupure, rejouées ensuite dans
+     * l'ordre du journal, s'y rattachent. Refusée (conflit) si le caissier a déjà une caisse ouverte sur le serveur.
+     */
+    private void applyOpen(SyncOperation o, SessionOpenPayload p, SellerContext seller) {
+        if (!seller.has(PERM_SESSION)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Droit d'ouvrir une caisse requis pour synchroniser une ouverture");
+        }
+        CashSessionService.SessionResponse s = cashSessions.openOffline(
+                new CashSessionService.OpenRequest(p.team(), seller.deviceId(), p.counts()), seller, o.getOfflineAt(),
+                o.getOfflineNumber());
+        o.setResultId(s.id());
+        o.setResultNumber(s.number());
+    }
+
+    /** Caisse clôturée pendant la coupure : jamais bloquée par un relevé ou un écart (motif noté, titulaire prévenu). */
+    private void applyClose(SyncOperation o, SessionClosePayload p, SellerContext seller) {
+        if (!seller.has(PERM_SESSION) && !seller.has(PERM_VALIDATE)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Droit de clôturer une caisse requis pour synchroniser une clôture");
+        }
+        UUID sessionId = p.sessionId();
+        if (sessionId == null) {
+            if (p.openOperation() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Caisse à clôturer non précisée");
+            }
+            sessionId = operations.findByClientUuid(p.openOperation())
+                    .filter(x -> x.getStatus() == Status.APPLIED && x.getResultId() != null)
+                    .map(SyncOperation::getResultId)
+                    .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_STATE, "Caisse ouverte pendant la coupure"
+                            + " non enregistrée : clôturez la caisse depuis Caisse & sessions"));
+        }
+        CashSessionService.SessionResponse s = cashSessions.closeOffline(sessionId, new CashSessionService.CloseRequest(
+                p.counts(), p.readings(), p.differenceReason(), p.notes(), p.floatIncluded(), p.floatSetAside()), seller,
+                o.getOfflineAt());
+        o.setResultId(s.id());
+        o.setResultNumber(s.number());
+    }
+
+    private void validate(Type type, Content c) {
+        Object target = switch (type) {
+            case SALE -> c.sale();
+            case INVENTORY_COUNTS -> c.counts();
+            case CASH_SESSION_OPEN -> c.open();
+            case CASH_SESSION_CLOSE -> c.close();
+        };
         if (target == null) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Contenu manquant pour une opération " + type);
         }
@@ -308,10 +383,12 @@ public class SyncService {
                 : o.getType() == Type.SALE ? convert(o.getPayload().get("sale"), SaleDtos.SaleRequest.class) : null;
         CountsPayload counts = req != null && req.counts() != null ? req.counts()
                 : o.getType() == Type.INVENTORY_COUNTS ? convert(o.getPayload().get("counts"), CountsPayload.class) : null;
+        Content content = new Content(sale, counts, convert(o.getPayload().get("sessionOpen"), SessionOpenPayload.class),
+                convert(o.getPayload().get("sessionClose"), SessionClosePayload.class));
         o.setAttempts(o.getAttempts() + 1);
-        o.setPayload(payload(sale, counts));
+        o.setPayload(payload(content));
         SellerContext author = o.getUserId().equals(actor.userId()) ? actor : sellerOf(o.getUserId(), o.getDeviceId());
-        OperationResult r = execute(o, sale, counts, author, !manager);
+        OperationResult r = execute(o, content, author, !manager);
         if (r.outcome() == Outcome.APPLIED) {
             new TransactionTemplate(txManager).executeWithoutResult(s -> {
                 SyncOperation done = load(id);
@@ -370,13 +447,19 @@ public class SyncService {
 
     // ------------------------------------------------------------------ outils
 
-    private Map<String, Object> payload(SaleDtos.SaleRequest sale, CountsPayload counts) {
+    private Map<String, Object> payload(Content c) {
         Map<String, Object> out = new java.util.LinkedHashMap<>();
-        if (sale != null) {
-            out.put("sale", mapper.convertValue(sale, new TypeReference<Map<String, Object>>() { }));
+        if (c.sale() != null) {
+            out.put("sale", mapper.convertValue(c.sale(), new TypeReference<Map<String, Object>>() { }));
         }
-        if (counts != null) {
-            out.put("counts", mapper.convertValue(counts, new TypeReference<Map<String, Object>>() { }));
+        if (c.counts() != null) {
+            out.put("counts", mapper.convertValue(c.counts(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.open() != null) {
+            out.put("sessionOpen", mapper.convertValue(c.open(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.close() != null) {
+            out.put("sessionClose", mapper.convertValue(c.close(), new TypeReference<Map<String, Object>>() { }));
         }
         return out;
     }

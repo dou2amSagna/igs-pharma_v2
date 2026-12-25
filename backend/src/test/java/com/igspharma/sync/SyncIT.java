@@ -61,6 +61,7 @@ class SyncIT extends IntegrationTest {
     @Autowired SyncDataService data;
     @Autowired PlatformTransactionManager txManager;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.igspharma.platform.currency.TenantDenominationRepository denominations;
 
     private Tenant demo;
     private SellerContext cashier;
@@ -128,7 +129,7 @@ class SyncIT extends IntegrationTest {
     }
 
     private static OperationRequest saleOp(SaleDtos.SaleRequest sale, String offlineNumber, Instant at) {
-        return new OperationRequest(sale.clientUuid(), Type.SALE, offlineNumber, at, sale, null);
+        return new OperationRequest(sale.clientUuid(), Type.SALE, offlineNumber, at, sale, null, null, null);
     }
 
     private SyncService.PushResponse push(SellerContext s, OperationRequest... ops) {
@@ -145,7 +146,7 @@ class SyncIT extends IntegrationTest {
         var tooMuch = saleOp(sale(u2, pid, 5), "OFF-POS1-0002", Instant.now().minus(Duration.ofHours(1)));
         var invalid = new OperationRequest(u3, Type.SALE, "OFF-POS1-0003", Instant.now(),
                 new SaleDtos.SaleRequest(u3, SaleKind.SALE, null, List.of(), null, null, null, null, null, null, null,
-                        null, List.of(), null, null, null, null, null, null), null);
+                        null, List.of(), null, null, null, null, null, null), null, null, null);
 
         var first = push(cashier, ok, tooMuch, invalid);
         assertThat(first.results()).extracting(SyncService.OperationResult::outcome)
@@ -178,6 +179,68 @@ class SyncIT extends IntegrationTest {
 
         var mine = as(cashier, () -> sync.list(SyncOperation.Status.REJECTED, false, CatalogService.page(0, 50)));
         assertThat(mine.content()).extracting(SyncService.OperationResponse::clientUuid).contains(u3);
+    }
+
+    /** Fond ou comptage : n billets de 1 000 (coupure activée pour la pharmacie de démonstration). */
+    private List<CashSessionService.CountLineRequest> thousands(int n) {
+        var d = as(null, () -> denominations.findEnabledForTenant(demo.getId())).stream()
+                .filter(x -> x.getValue() == 1000).findFirst().orElseThrow();
+        return n == 0 ? List.of() : List.of(new CashSessionService.CountLineRequest(d.getId(), n));
+    }
+
+    @Test
+    void cashSessionOpenedAndClosedDuringAnOutageIsReplayedWithItsSales() {
+        SellerContext night = seller(account("sync.coupure", "CAISSIER"));
+        UUID pid = product("COUP", 3);
+        UUID openUuid = UUID.randomUUID();
+        UUID saleUuid = UUID.randomUUID();
+        UUID closeUuid = UUID.randomUUID();
+        Instant openedAt = Instant.now().minus(Duration.ofHours(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant closedAt = Instant.now().minus(Duration.ofHours(1)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var open = new OperationRequest(openUuid, Type.CASH_SESSION_OPEN, "HL-TEST-0001", openedAt, null, null,
+                new SyncService.SessionOpenPayload("SOIR", thousands(2)), null);
+        var sold = saleOp(sale(saleUuid, pid, 1), "HL-TEST-0002", Instant.now().minus(Duration.ofHours(2)));
+        // tiroir compté à 6 000 pour 2 000 de fond + 4 500 encaissés : écart de -500, sans justification possible
+        var close = new OperationRequest(closeUuid, Type.CASH_SESSION_CLOSE, "HL-TEST-0003", closedAt, null, null, null,
+                new SyncService.SessionClosePayload(null, openUuid, thousands(6), null, null, "Coupure Sénélec", null, null));
+
+        var r = push(night, open, sold, close);
+        assertThat(r.results()).extracting(SyncService.OperationResult::outcome)
+                .containsExactly(Outcome.APPLIED, Outcome.APPLIED, Outcome.APPLIED);
+        UUID sessionId = r.results().get(0).resultId();
+        assertThat(r.results().get(0).number()).startsWith("SH");
+        assertThat(r.results().get(2).resultId()).isEqualTo(sessionId);
+        var row = as(null, () -> jdbc.queryForMap("select status, opened_at, closed_at, offline_number, opening_float,"
+                + " expected_cash, counted_cash, cash_difference, difference_reason, team from cash_sessions where id = ?", sessionId));
+        assertThat(row.get("status")).isEqualTo("CLOSED");
+        assertThat(((java.sql.Timestamp) row.get("opened_at")).toInstant()).isEqualTo(openedAt);
+        assertThat(((java.sql.Timestamp) row.get("closed_at")).toInstant()).isEqualTo(closedAt);
+        assertThat(row.get("offline_number")).isEqualTo("HL-TEST-0001");
+        assertThat(row.get("team")).isEqualTo("SOIR");
+        assertThat(((Number) row.get("opening_float")).longValue()).isEqualTo(2000L);
+        assertThat(((Number) row.get("expected_cash")).longValue()).isEqualTo(6500L);
+        assertThat(((Number) row.get("cash_difference")).longValue()).isEqualTo(-500L);
+        assertThat(row.get("difference_reason")).isEqualTo(CashSessionService.OFFLINE_GAP_REASON);
+        UUID saleSession = as(null, () -> jdbc.queryForObject("select session_id from sales where id = ?", UUID.class,
+                r.results().get(1).resultId()));
+        assertThat(saleSession).as("la vente de la coupure est dans la caisse ouverte pendant la coupure").isEqualTo(sessionId);
+        assertThatThrownBy(() -> as(night, () -> sessions.current(night))).isInstanceOf(ApiException.class);
+
+        // Le poste renvoie son journal (réponse perdue) : rien n'est rejoué
+        assertThat(push(night, open, sold, close).results()).extracting(SyncService.OperationResult::outcome)
+                .containsExactly(Outcome.DUPLICATE, Outcome.DUPLICATE, Outcome.DUPLICATE);
+
+        // Ouverture refusée si une caisse est déjà ouverte sur le serveur ; la clôture qui en dépend attend le responsable
+        UUID open2 = UUID.randomUUID();
+        var again = push(cashier,
+                new OperationRequest(open2, Type.CASH_SESSION_OPEN, "HL-TEST-0004", Instant.now(), null, null,
+                        new SyncService.SessionOpenPayload("MATIN", List.of()), null),
+                new OperationRequest(UUID.randomUUID(), Type.CASH_SESSION_CLOSE, "HL-TEST-0005", Instant.now(), null, null,
+                        null, new SyncService.SessionClosePayload(null, open2, List.of(), null, null, null, null, null)));
+        assertThat(again.results()).extracting(SyncService.OperationResult::outcome)
+                .containsExactly(Outcome.CONFLICT, Outcome.CONFLICT);
+        assertThat(again.results().get(0).errorCode()).isEqualTo(ErrorCode.CASH_SESSION_ALREADY_OPEN.name());
+        assertThat(again.results().get(1).errorCode()).isEqualTo(ErrorCode.CASH_SESSION_STATE.name());
     }
 
     @Test
@@ -235,7 +298,8 @@ class SyncIT extends IntegrationTest {
         try {
             var counts = new SyncService.CountsPayload(campaign.id(), List.of(
                     new InventoryService.CountRequest(UUID.randomUUID(), pid, null, null, 2, 0, null)));
-            var op = new OperationRequest(UUID.randomUUID(), Type.INVENTORY_COUNTS, null, Instant.now(), null, counts);
+            var op = new OperationRequest(UUID.randomUUID(), Type.INVENTORY_COUNTS, null, Instant.now(), null, counts,
+                    null, null);
             var r = push(cashier, op);
             assertThat(r.results().get(0).outcome()).isEqualTo(Outcome.APPLIED);
             assertThat(r.results().get(0).number()).startsWith("1 comptage");

@@ -7,7 +7,7 @@
         <template v-if="pos.openShift">Caisse ouverte <small>{{ since }}</small></template>
         <template v-else>Caisse fermée</template>
       </span>
-      <template v-if="session.canWrite('shifts') && off.online">
+      <template v-if="session.canWrite('shifts')">
         <button v-if="pos.openShift" class="btn secondary sm" @click="$emit('close-shift')"><AppIcon name="check" :size="13" />Clôturer</button>
         <button v-else class="btn primary sm" @click="$emit('open-shift')"><AppIcon name="play" :size="13" />Ouvrir ma caisse</button>
       </template>

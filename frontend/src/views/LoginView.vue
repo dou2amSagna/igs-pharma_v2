@@ -35,7 +35,7 @@
         </div>
 
         <!-- Connexion hors ligne : seules les personnes qui ont préparé ce poste apparaissent -->
-        <template v-if="!off.online && off.users.length">
+        <template v-if="!off.online && off.users.length && !withPassword">
           <div class="offTag"><AppIcon name="alert" :size="14" />PAS DE RÉSEAU</div>
           <h1>Connexion hors ligne</h1>
           <p class="sub">Le serveur ne répond pas, mais ce poste peut continuer à vendre : choisissez votre nom puis tapez votre code PIN. Tout sera envoyé au retour du réseau.</p>
@@ -51,6 +51,7 @@
             <button type="submit" class="go" :disabled="busy || !pinUser || pin.length !== 6"><span>{{ busy ? 'Ouverture...' : 'Se connecter hors ligne' }}</span><span v-if="busy" class="spin"></span><AppIcon v-else name="chevr" :size="18" /></button>
           </form>
           <button class="btn ghost sm" style="margin-top:12px" @click="retry"><AppIcon name="refresh" :size="14" />Réessayer le réseau</button>
+          <button class="btn ghost sm" style="margin-top:12px" @click="withPassword = true; error = ''"><AppIcon name="lock" :size="14" />Avec mon mot de passe</button>
           <p class="note">Seules les personnes qui ont préparé ce poste peuvent s'y connecter (Caisse hors ligne → Ce poste).</p>
         </template>
 
@@ -59,7 +60,7 @@
           <h1>{{ mode === 'staff' ? 'Accédez à Mon espace' : 'Ouvrez votre comptoir' }}</h1>
           <p class="sub">{{ mode === 'staff' ? 'Planning, congés, bulletins, avances et pointage, depuis votre téléphone.' : 'Identifiez-vous pour reprendre la caisse là où vous l\'aviez laissée.' }}</p>
           <div class="seg"><button type="button" :class="{ on: mode === 'office' }" @click="mode = 'office'; error = ''">Officine</button><button type="button" :class="{ on: mode === 'staff' }" @click="mode = 'staff'; error = ''">Personnel</button></div>
-          <div v-if="!off.online" class="igsErr warn"><AppIcon name="alert" :size="16" /><span>Le serveur ne répond pas. Ce poste n'est pas préparé pour la caisse hors ligne.</span></div>
+          <div v-if="!off.online" class="igsErr warn"><AppIcon name="alert" :size="16" /><span>{{ off.logins.length ? 'Le serveur ne répond pas : connectez-vous avec votre identifiant et votre mot de passe habituels pour vendre hors ligne. Tout part au retour du réseau.' : 'Le serveur ne répond pas. Personne ne s\'est encore connecté en ligne sur ce poste : la caisse hors ligne n\'y est pas encore prête.' }}</span></div>
           <div v-if="off.pending" class="igsErr warn"><AppIcon name="upload" :size="16" /><span>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} de la coupure attend{{ off.pending > 1 ? 'ent' : '' }} sur ce poste : l'envoi part dès que quelqu'un se connecte.</span></div>
           <div v-if="error" :key="shake" class="igsErr shake"><AppIcon name="alert" :size="16" /><span>{{ error }}</span></div>
           <form v-if="mode === 'staff'" autocomplete="off" @submit.prevent="staffSubmit">
@@ -97,6 +98,7 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { getTenant, setTenant } from '../api.js';
+import { NetworkError } from '../backend/http.js';
 import { useRouter } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
 import { api } from '../api.js';
@@ -117,6 +119,8 @@ const pub = ref({});
 const tenantCode = ref(getTenant());
 const off = useOffline();
 const pinUser = ref('');
+// coupure : connexion par le mot de passe habituel au lieu du code PIN
+const withPassword = ref(false);
 const pin = ref('');
 const remember = ref(false);
 const mode = ref('office');
@@ -168,20 +172,42 @@ async function staffSubmit() {
 async function submit() {
   error.value = '';
   busy.value = true;
+  const t = tenantCode.value.trim().toUpperCase();
+  const u = username.value.trim();
+  const pw = password.value;
+  const remembered = () => { try { if (remember.value) localStorage.setItem('igs_login_user', u); else localStorage.removeItem('igs_login_user'); } catch (e) { /* navigateur privé */ } };
   try {
-    const t = tenantCode.value.trim().toUpperCase();
-    await session.login(t, username.value.trim(), password.value);
+    // coupure déjà constatée : un dernier essai du réseau, sinon connexion hors ligne sans attendre
+    const reachable = off.online || (await off.check());
+    if (!reachable && off.logins.length) {
+      try { await offlineLogin(t, u, pw, remembered); } catch (x) { error.value = x.message; shake.value++; }
+      return;
+    }
+    await session.login(t, u, pw);
     setTenant(t);
-    try { if (remember.value) localStorage.setItem('igs_login_user', username.value.trim()); else localStorage.removeItem('igs_login_user'); } catch (e) { /* navigateur privé */ }
+    remembered();
     password.value = '';
     off.endOfflineSession();
-    off.afterLogin(); // clés hors ligne, copie des données, envoi du journal en attente
+    // empreinte du mot de passe (30 jours) pour se reconnecter pendant une coupure, puis copie des données
+    off.rememberLogin(t, u, pw).finally(() => off.afterLogin());
     router.push(homeFor(session));
   } catch (e) {
-    error.value = e.message || 'Connexion impossible.';
-    shake.value++;
+    // serveur injoignable pendant la connexion : connexion hors ligne avec le même mot de passe
+    if (e instanceof NetworkError || !off.online) {
+      try { await offlineLogin(t, u, pw, remembered); return; } catch (x) { error.value = x.message; shake.value++; }
+    } else {
+      error.value = e.message || 'Connexion impossible.';
+      shake.value++;
+    }
+  } finally {
+    busy.value = false;
   }
-  busy.value = false;
+}
+async function offlineLogin(t, u, pw, remembered) {
+  await off.passwordLogin(t, u, pw);
+  remembered();
+  password.value = '';
+  router.push(homeFor(session));
 }
 </script>
 
