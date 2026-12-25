@@ -1,6 +1,8 @@
 <template>
   <AppModal v-if="x && !done" :title="'Clôturer ' + shift.ShiftID" icon="clock" size="lg" @close="$emit('close')">
     <p class="fHint" style="margin-top:0">Comptez votre tiroir coupure par coupure. {{ owner ? '' : 'Vous ne voyez pas l\'écart : le titulaire, si.' }}</p>
+    <!-- coupure : la clôture part dans le journal du poste, l'écart est calculé par le serveur au retour du réseau -->
+    <div v-if="!off.online" class="blRemind"><AppIcon name="alert" :size="16" /><span><b>Pas de réseau.</b> La clôture est enregistrée sur ce poste et envoyée au retour du réseau, après les ventes de la coupure : le serveur calcule alors l'écart, que le titulaire vérifie.</span></div>
     <!-- rappel : BL reçus pendant la caisse à saisir avant de clôturer (commandes attendues, brouillons) -->
     <div v-if="blTodo" class="blRemind">
       <AppIcon name="truck" :size="16" />
@@ -67,6 +69,7 @@ import DenomGrid from './DenomGrid.vue';
 import { useSession } from '../../stores/session.js';
 import { usePos } from '../../stores/pos.js';
 import { useUi } from '../../stores/ui.js';
+import { useOffline } from '../../stores/offline.js';
 import { api, java } from '../../api.js';
 import { money, num, r2, fmtDate } from '../../utils/format.js';
 import { denomTotal, cashWords, closeText, shiftSummaryRows, closeCaption } from '../../utils/cash.js';
@@ -89,6 +92,7 @@ async function loadBlTodo() {
 const session = useSession();
 const pos = usePos();
 const ui = useUi();
+const off = useOffline();
 const m = (v) => money(v, session.settings);
 const owner = computed(() => session.isAdmin || (session.user && session.user.role === 'Manager'));
 const x = ref(null);
@@ -208,6 +212,7 @@ async function doClose() {
 async function notifyClose(id) {
   // WhatsApp Business configuré : le serveur a déjà mis le rapport en file pour le titulaire, rien à ouvrir sur le poste
   try {
+    if (!off.online) throw new Error('hors ligne');
     const st = await java.get('/whatsapp/status');
     if (st && st.automatic && st.recipients > 0 && !(st.alerts && st.alerts.CASH_SESSION_CLOSED === false)) { ui.toast('Rapport de clôture envoyé automatiquement au titulaire par WhatsApp.'); return; }
   } catch (e) { /* pas de droit ou serveur injoignable : on garde le lien WhatsApp */ }

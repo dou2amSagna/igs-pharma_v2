@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="Caisse hors ligne" sub="Continuer à vendre quand internet est coupé : préparer les caisses, vendre pendant la coupure, vérifier au retour du réseau.">
+  <PageHead title="Caisse hors ligne" sub="Continuer à vendre quand internet est coupé : chaque caisse se prépare toute seule à la connexion ; vendre, ouvrir et clôturer la caisse pendant la coupure ; vérifier au retour du réseau.">
     <button class="btn secondary" @click="load"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
 
@@ -13,17 +13,17 @@
         <label class="switch" style="margin:4px 0 12px"><input type="checkbox" :checked="st.featureEnabled" @change="saveSettings({ enabled: $event.target.checked })"><span class="tr"></span>Caisse hors ligne activée</label>
         <div class="field"><label>Qui vend pendant une coupure</label>
           <select :value="st.sellers" @change="saveSettings({ sellers: $event.target.value })">
-            <option value="pharmacists">Propriétaire, responsables et pharmaciens (par défaut)</option>
-            <option value="all">Tout le personnel de caisse, caissiers compris</option>
+            <option value="all">Tout le personnel de caisse, caissiers compris (par défaut)</option>
+            <option value="pharmacists">Propriétaire, responsables et pharmaciens</option>
           </select>
-          <div class="fHint">Par défaut, le caissier encaisse seulement les paniers reçus avant la coupure : sans réseau, un panier ne passe plus du comptoir à la caisse.</div>
+          <div class="fHint">Réglage de ce poste. Avec « pharmaciens », le caissier encaisse seulement les paniers reçus avant la coupure. Le plafond de vente hors ligne de chaque profil est vérifié au retour du réseau.</div>
         </div>
       </div></div>
 
       <!-- 3. Mon code PIN -->
-      <div class="card"><div class="cardHead"><h3><AppIcon name="lock" :size="16" /> {{ session.isAdmin ? '3.' : '1.' }} Mon code PIN hors ligne</h3>
-        <span class="pill" :class="st.hasPin ? 'ok' : 'warn'">{{ st.hasPin ? 'Choisi' : 'À choisir' }}</span></div><div class="cardBody">
-        <p class="fHint" style="margin:0 0 10px">6 chiffres, confirmés par votre mot de passe. Il sert seulement à vous connecter sur une caisse hors ligne pendant une coupure.</p>
+      <div class="card"><div class="cardHead"><h3><AppIcon name="lock" :size="16" /> {{ session.isAdmin ? '3.' : '1.' }} Mon code PIN hors ligne (facultatif)</h3>
+        <span class="pill" :class="st.hasPin ? 'ok' : ''">{{ st.hasPin ? 'Choisi' : 'Non choisi' }}</span></div><div class="cardBody">
+        <p class="fHint" style="margin:0 0 10px">Pendant une coupure, vous vous connectez avec votre identifiant et votre mot de passe habituels. Le code PIN (6 chiffres, confirmé par votre mot de passe) est une autre façon de vous connecter sur une caisse préparée avec lui.</p>
         <div v-if="!st.canSell" class="fHint" style="color:var(--warn-ink)">Votre rôle ne vend pas pendant les coupures.</div>
         <form v-else class="fGrid" @submit.prevent="savePin">
           <div class="field"><label>Code PIN</label><input v-model="pin.a" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
@@ -36,30 +36,27 @@
       <!-- 4. Ce poste -->
       <div class="card"><div class="cardHead"><h3><AppIcon name="pos" :size="16" /> {{ session.isAdmin ? '4.' : '2.' }} Ce poste</h3>
         <span class="pill" :class="readyForMe ? 'ok' : 'warn'">{{ readyForMe ? 'Prêt pour les coupures' : 'Non préparé' }}</span></div><div class="cardBody">
-        <template v-if="!st.device">
-          <p class="fHint" style="margin:0">Ce navigateur n'est pas un poste autorisé. {{ session.isAdmin ? 'Autorisez-le dans « Postes » ci-dessous.' : 'Le propriétaire doit l\'autoriser depuis ce poste.' }}</p>
-        </template>
-        <template v-else>
-          <div class="tRow"><span class="tl">Poste</span><b>{{ st.device.name }}</b></div>
-          <div class="tRow"><span class="tl">Caisse hors ligne</span><b>{{ st.device.offlineEnabled ? 'Oui' : 'Non (à cocher par le propriétaire)' }}</b></div>
+        <template v-if="st">
+          <div class="tRow"><span class="tl">Poste</span><b>{{ st.device ? st.device.name : 'Non déclaré (facultatif)' }}</b></div>
+          <div class="tRow"><span class="tl">Caisse hors ligne</span><b>{{ readyForMe ? 'Prête : copie mise à jour à chaque connexion' : 'Pas encore de copie des données' }}</b></div>
           <div class="tRow"><span class="tl">Copie des données</span><b>{{ off.snapshotAt ? fmtDate(off.snapshotAt) : '-' }}</b></div>
-          <div class="tRow"><span class="tl">Personnes préparées</span><b>{{ off.users.map((u) => u.name || u.username).join(', ') || 'aucune' }}</b></div>
+          <div class="tRow"><span class="tl">Connexion hors ligne</span><b>{{ [...off.logins.map((u) => u.name || u.username), ...off.users.map((u) => (u.name || u.username) + ' (PIN)')].join(', ') || 'aucune' }}</b></div>
           <div class="tRow"><span class="tl">Opérations en attente</span><b>{{ off.pending }}</b></div>
-          <div v-if="canPrepare" style="margin-top:10px">
+          <div v-if="canPrepare && st.device" style="margin-top:10px">
             <form class="rowFlex" @submit.prevent="prepare">
               <input v-model="prepPin" type="password" inputmode="numeric" maxlength="6" placeholder="Votre code PIN" style="max-width:170px">
               <button class="btn primary" type="submit"><AppIcon name="download" :size="15" />{{ readyForMe ? 'Mettre à jour' : 'Préparer ce poste' }}</button>
             </form>
             <p class="fHint">Le poste télécharge sa copie des données (sans les prix d'achat), chiffrée. Ensuite il la met à jour toutes les 5 minutes tant qu'il est en ligne.</p>
           </div>
-          <p v-else-if="!st.hasPin && st.canSell" class="fHint">Choisissez d'abord votre code PIN.</p>
+          <p v-else class="fHint">La copie des données (sans les prix d'achat), chiffrée, se met à jour à chaque connexion puis toutes les 5 minutes tant que le poste est en ligne.</p>
         </template>
       </div></div>
     </div>
 
     <!-- 2. Postes (accès du personnel) -->
     <div v-if="session.isAdmin" class="card" style="margin-top:14px"><div class="cardHead"><h3><AppIcon name="shield" :size="16" /> 2. Postes de caisse</h3></div><div class="cardBody">
-      <p class="fHint" style="margin:0 0 10px">Sur chaque ordinateur qui doit vendre pendant une coupure : autorisez le poste <b>depuis cet ordinateur</b>, puis cochez « Caisse hors ligne ».</p>
+      <p class="fHint" style="margin:0 0 10px">Facultatif : nommez chaque caisse en l'autorisant <b>depuis cet ordinateur</b> (son nom apparaît dans le journal) ; la caisse hors ligne marche aussi sans. Le code PIN se prépare sur un poste autorisé.</p>
       <form v-if="!st.device" class="rowFlex mb14" @submit.prevent="authorize">
         <input v-model="newName" placeholder="Nom de ce poste (ex. Caisse 1)" style="max-width:260px">
         <button class="btn primary" type="submit"><AppIcon name="plus" :size="15" />Autoriser ce poste</button>
@@ -109,9 +106,10 @@
     </div>
 
     <div class="card" style="margin-top:14px"><div class="cardBody fHint" style="margin:0;line-height:1.7">
-      <b style="color:var(--ink)">Bon à savoir.</b> Pendant une coupure, le poste bascule tout seul (indicateur jaune en haut du menu) et peut vendre jusqu'à 72 h.
-      Le ticket porte un numéro provisoire HL-… ; le numéro définitif est donné au retour du réseau (vérifié toutes les 15 s).
-      La connexion hors ligne est refusée après 5 codes PIN faux, au-delà de 72 h sans le serveur, ou si l'horloge de l'ordinateur a été reculée.
+      <b style="color:var(--ink)">Bon à savoir.</b> Pendant une coupure, le poste bascule tout seul (indicateur jaune en haut du menu) et peut vendre, ouvrir et clôturer la caisse jusqu'à 72 h.
+      Le ticket et la caisse portent un numéro provisoire HL-… ; le numéro définitif est donné au retour du réseau (vérifié toutes les 15 s), dans l'ordre : ouverture, ventes, clôture.
+      Une caisse clôturée pendant la coupure est comptée à l'aveugle : l'écart est calculé par le serveur au retour du réseau et le titulaire le vérifie comme d'habitude.
+      Connexion pendant une coupure : identifiant et mot de passe habituels, si la personne s'est connectée en ligne sur ce poste depuis moins de 30 jours (ou code PIN). Refusée après 5 essais faux, au-delà de 72 h sans le serveur, ou si l'horloge de l'ordinateur a été reculée.
       <b>Ne videz pas les données du navigateur d'une caisse hors ligne.</b> Testez une fois par mois : coupez le Wi-Fi d'une caisse, faites une vente, rebranchez, vérifiez qu'elle arrive dans Factures.
     </div></div>
   </template>
@@ -138,7 +136,8 @@ const pin = reactive({ a: '', b: '', pw: '' });
 const prepPin = ref('');
 const newName = ref('');
 
-const readyForMe = computed(() => off.isPrepared(session.user.id) && !!off.snapshotAt);
+// prêt tout seul : copie des données et clés du poste lues pour la personne connectée (ou préparation par code PIN)
+const readyForMe = computed(() => !!off.snapshotAt && (off.available || off.isPrepared(session.user.id)));
 const canPrepare = computed(() => st.value && st.value.featureEnabled && st.value.device && st.value.device.offlineEnabled && st.value.hasPin && st.value.canSell);
 
 async function load() {

@@ -34,8 +34,8 @@ async function request(method, url, body) {
     return await dispatch(method, url, body);
   } catch (e) {
     if (e instanceof NetworkError) {
-      // réseau coupé ou serveur en panne : le poste préparé bascule hors ligne et répond depuis sa copie
-      offline.down();
+      // réseau coupé ou serveur en panne : le poste bascule hors ligne et répond depuis sa copie (relue si besoin)
+      await offline.down();
       if (offline.available() && offline.handle && !LOCAL_ONLY.test(url)) return offline.handle(method, url, body);
     }
     throw e;

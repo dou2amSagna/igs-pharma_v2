@@ -24,7 +24,7 @@
         <button v-if="session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
         <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
         <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
-        <button class="userChip" :title="'Se déconnecter · version du ' + BUILD" @click="signOut">
+        <button v-if="session.user" class="userChip" :title="'Se déconnecter · version du ' + BUILD" @click="signOut">
           <span class="avatar"><AuthImage v-if="session.user.avatar" :url="session.user.avatar" /><template v-else>{{ initial }}</template></span>
           <span class="uTxt"><span class="un">{{ session.user.name || session.user.username }}</span><br><span class="ur">{{ roleLabel(session.user.role) }}</span></span>
           <span style="display:flex;opacity:.85"><AppIcon name="out" :size="15" /></span>
@@ -39,7 +39,7 @@
           <button v-if="!off.online || off.pending || recentSync" class="offBadge" :class="!off.online ? 'down' : off.pending ? 'wait' : 'done'" @click="journal = true">
             <AppIcon :name="!off.online ? 'alert' : off.pending ? 'refresh' : 'check'" :size="16" />
             <span v-if="!off.online"><b>Hors ligne depuis {{ sinceLabel }}</b><small>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} à envoyer{{ off.available ? '' : ' · poste non préparé' }}</small></span>
-            <span v-else-if="off.pending"><b>{{ off.syncing ? 'Envoi en cours...' : off.offlineSession ? 'Reconnectez-vous' : 'Envoi en attente' }}</b><small>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} de la coupure</small></span>
+            <span v-else-if="off.pending"><b>{{ off.syncing ? 'Envoi en cours...' : off.offlineSession ? 'Reconnectez-vous' : off.others === off.pending ? 'À envoyer par leur auteur' : 'Envoi en attente' }}</b><small>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} à envoyer{{ off.others && !off.offlineSession ? ' (dont ' + off.others + ' d\'une autre personne : envoi à sa connexion)' : '' }}</small></span>
             <span v-else><b>Coupure : {{ off.lastSync.sent }} opération{{ off.lastSync.sent > 1 ? 's' : '' }} envoyée{{ off.lastSync.sent > 1 ? 's' : '' }}</b><small>{{ off.lastSync.review ? off.lastSync.review + ' à vérifier' : 'tout est enregistré' }}{{ off.lastSync.failed ? ' · ' + off.lastSync.failed + ' à refaire' : '' }}</small></span>
           </button>
           <!-- bascule Officine / RH : le menu change d'espace -->

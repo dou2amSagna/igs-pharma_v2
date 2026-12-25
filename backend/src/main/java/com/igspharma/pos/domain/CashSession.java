@@ -44,6 +44,8 @@ public class CashSession extends TenantAuditedEntity {
     private Long cashDifference;
     private String differenceReason;
     private String notes;
+    /** Numéro provisoire (HL-…) d'une caisse ouverte pendant une coupure, rejouée au retour du réseau. */
+    private String offlineNumber;
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private Map<String, Object> summary;

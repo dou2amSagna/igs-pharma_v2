@@ -3,14 +3,15 @@ import { route } from '../registry.js';
 import { java } from '../http.js';
 import { shiftFromJava, shiftUuid, PAY_FROM_JAVA, dt } from '../mappers.js';
 import { currentShift } from './pos.js';
+import { useOffline } from '../../stores/offline.js';
 
 let denoms = null;
 async function denominations() {
   if (!denoms) denoms = await java.get('/settings/cash-denominations');
   return denoms;
 }
-/** Grille du template { 10000: 3, 500: 2 } -> lignes Java [{ denominationId, quantity }]. */
-async function counts(d = {}) {
+/** Grille du template { 10000: 3, 500: 2 } -> lignes Java [{ denominationId, quantity }] (aussi pour le journal hors ligne). */
+export async function counts(d = {}) {
   const list = await denominations();
   const out = [];
   Object.entries(d || {}).forEach(([value, qty]) => {
@@ -70,7 +71,9 @@ route('GET', '/shifts/my-drawer', async () => ({ drawer: null }));
 
 route('POST', '/shifts/open', async ({ body }) => {
   const s = await java.post('/cash-sessions/open', { team: body.team || null, counts: await counts(body.denominations) });
-  return { shift: shiftFromJava(s), openingGap: 0 };
+  const shift = shiftFromJava(s);
+  useOffline().noteShift(shift); // copie du poste à jour : la caisse reste ouverte si la coupure arrive maintenant
+  return { shift, openingGap: 0 };
 });
 
 const MOVE = { 'Retrait coffre': ['CASH_OUT', 'Retrait vers le coffre'], 'Dépense': ['CASH_OUT', 'Dépense'], Apport: ['CASH_IN', 'Apport'] };
@@ -125,6 +128,7 @@ route('POST', '/shifts/:id/close', async ({ params, body }) => {
   const s = await java.post('/cash-sessions/' + shiftUuid(params.id) + '/close', { counts: await counts(body.denominations), readings, notes: body.notes || null, differenceReason: body.differenceReason || null,
     floatIncluded: body.floatIncluded !== false, floatSetAside: body.floatIncluded === false && body.floatSetAside !== null && body.floatSetAside !== undefined ? Math.max(0, Math.round(Number(body.floatSetAside) || 0)) : null });
   const x = shiftFromJava(s);
+  useOffline().noteShift(null, s.id);
   return { blind: s.cashDifference === null || s.cashDifference === undefined, counted: s.countedCash, difference: s.cashDifference, shift: x };
 });
 

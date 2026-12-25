@@ -136,36 +136,56 @@ public class CashSessionService {
 
     @Transactional
     public SessionResponse open(OpenRequest req, SellerContext seller) {
+        return doOpen(req, seller, null, null);
+    }
+
+    /**
+     * Caisse ouverte pendant une coupure, rejouée au retour du réseau (synchronisation) : heure réelle
+     * d'ouverture et numéro provisoire du poste gardés ; les ventes de la coupure, rejouées ensuite, s'y rattachent.
+     */
+    @Transactional
+    public SessionResponse openOffline(OpenRequest req, SellerContext seller, Instant openedAt, String offlineNumber) {
+        return doOpen(req, seller, openedAt == null ? Instant.now() : openedAt, offlineNumber);
+    }
+
+    private SessionResponse doOpen(OpenRequest req, SellerContext seller, Instant openedAt, String offlineNumber) {
         if (sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).isPresent()) {
             throw new ApiException(ErrorCode.CASH_SESSION_ALREADY_OPEN);
         }
+        boolean offline = openedAt != null;
+        Instant at = offline ? openedAt : Instant.now();
         CashSession s = new CashSession();
         s.setNumber(numbers.next(DocumentNumberService.DocType.SH));
         s.setTeam(req.team() == null ? null : req.team().toUpperCase());
         s.setCashierId(seller.userId());
         s.setCashierName(seller.name());
         s.setDeviceId(req.deviceId() != null ? req.deviceId() : seller.deviceId());
+        s.setOpenedAt(at);
+        s.setOfflineNumber(offlineNumber);
         CashCount count = buildCount(req.counts(), CountKind.OPENING);
         s.setOpeningFloat(count.getTotal());
         sessions.save(s);
         count.setSessionId(s.getId());
         counts.save(count);
         audit.record("CASH_SESSION_OPENED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
-                "openingFloat", s.getOpeningFloat(), "team", String.valueOf(s.getTeam())));
+                "openingFloat", s.getOpeningFloat(), "team", String.valueOf(s.getTeam()),
+                "offlineNumber", String.valueOf(offlineNumber)));
+        String during = offline ? " pendant une coupure d'internet" : "";
         // WhatsApp automatique au titulaire (en arrière-plan, sans ouvrir WhatsApp sur le poste)
         ownerAlerts.alert("CASH_SESSION_OPENED", null, null, null,
                 "🟢 " + ownerAlerts.pharmacyName() + "\nCaisse " + s.getNumber() + " ouverte par " + seller.name()
-                        + " le " + ownerAlerts.time(java.time.Instant.now())
+                        + " le " + ownerAlerts.time(at) + during
                         + (s.getTeam() == null ? "" : " (équipe " + s.getTeam() + ")")
                         + "\nFond de caisse : " + com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()),
                 seller.userId(), "CashSession", s.getId().toString());
         // e-mail au titulaire pour chaque ouverture (archive de la pharmacie, même s'il ouvre lui-même)
         ownerAlerts.email("CASH_SESSION_OPENED", "Ouverture de la caisse " + s.getNumber() + " · " + ownerAlerts.pharmacyName(),
                 com.igspharma.notification.MailTemplates.card(ownerAlerts.pharmacyName(), "Caisse " + s.getNumber() + " ouverte")
-                        .para(seller.name() + " a ouvert une caisse.")
+                        .para(seller.name() + " a ouvert une caisse" + during
+                                + (offline ? " (enregistrée au retour du réseau, n° provisoire " + offlineNumber + ")." : "."))
                         .row("Caisse", s.getNumber())
                         .row("Ouverte par", seller.name())
-                        .row("Le", ownerAlerts.dateTime(Instant.now()))
+                        .row("Le", ownerAlerts.dateTime(at))
                         .row("Équipe", s.getTeam() == null ? null : teamLabel(s.getTeam()))
                         .row("Fond de caisse", com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()))
                         .button("Suivre les caisses", ownerAlerts.link("/shifts"))
@@ -199,9 +219,27 @@ public class CashSessionService {
         return new MovementResponse(m.getId(), m.getType(), m.getAmount(), m.getReason(), m.getUserName(), m.getCreatedAt());
     }
 
+    /** Motif d'écart d'une clôture faite pendant une coupure : le caissier n'a pas pu voir l'attendu du serveur. */
+    public static final String OFFLINE_GAP_REASON = "Clôture faite pendant une coupure d'internet : écart calculé au retour du réseau";
+
     /** Clôture : la caisse ne peut être clôturée que par son caissier (ou un titulaire via cash:validate). */
     @Transactional
     public SessionResponse close(UUID sessionId, CloseRequest req, SellerContext seller) {
+        return doClose(sessionId, req, seller, null);
+    }
+
+    /**
+     * Clôture faite pendant une coupure, rejouée au retour du réseau : la caisse est déjà fermée et l'argent
+     * compté, elle n'est donc jamais refusée pour un relevé manquant ou un écart sans justification (le motif
+     * {@link #OFFLINE_GAP_REASON} est noté, le titulaire vérifie l'écart comme d'habitude). Heure réelle gardée.
+     */
+    @Transactional
+    public SessionResponse closeOffline(UUID sessionId, CloseRequest req, SellerContext seller, Instant closedAt) {
+        return doClose(sessionId, req, seller, closedAt == null ? Instant.now() : closedAt);
+    }
+
+    private SessionResponse doClose(UUID sessionId, CloseRequest req, SellerContext seller, Instant closedAt) {
+        boolean offline = closedAt != null;
         CashSession s = load(sessionId);
         if (s.getStatus() != SessionStatus.OPEN) {
             throw new ApiException(ErrorCode.CASH_SESSION_STATE);
@@ -210,7 +248,8 @@ public class CashSessionService {
             throw new ApiException(ErrorCode.FORBIDDEN, "Seul le caissier ou le titulaire peut clôturer cette caisse");
         }
         List<ReadingService.ReadingRequest> given = req.readings() == null ? List.of() : req.readings();
-        for (String code : readings.requiredAtClose()) {
+        // hors ligne : le poste a demandé les relevés de sa copie ; un relevé manquant ne bloque plus une caisse fermée
+        for (String code : offline ? List.<String>of() : readings.requiredAtClose()) {
             if (given.stream().noneMatch(r -> r.typeCode().equals(code))) {
                 throw new ApiException(ErrorCode.READING_REQUIRED, "Relevé obligatoire manquant : " + code,
                         GlobalExceptionHandler.details("typeCode", code));
@@ -223,7 +262,11 @@ public class CashSessionService {
         long setAside = floatIncluded ? 0 : (req.floatSetAside() == null ? s.getOpeningFloat() : req.floatSetAside());
         long counted = closing.getTotal() + setAside;
         long difference = counted - expected;
-        if (difference != 0 && (req.differenceReason() == null || req.differenceReason().isBlank())) {
+        String why = req.differenceReason() == null || req.differenceReason().isBlank() ? null : req.differenceReason();
+        if (difference != 0 && why == null && offline) {
+            why = OFFLINE_GAP_REASON;
+        }
+        if (difference != 0 && why == null) {
             throw new ApiException(ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED, ErrorCode.CASH_DIFFERENCE_REASON_REQUIRED
                     .defaultMessage(), GlobalExceptionHandler.details("expected", expected, "counted", counted,
                     "difference", difference));
@@ -238,33 +281,36 @@ public class CashSessionService {
         summary.put("floatIncluded", floatIncluded);
         summary.put("floatSetAside", setAside);
         summary.put("drawerCount", closing.getTotal());
+        if (offline) {
+            summary.put("closedOffline", true);
+        }
         s.setSummary(summary);
         s.setExpectedCash(expected);
         s.setCountedCash(counted);
         s.setCashDifference(difference);
-        s.setDifferenceReason(req.differenceReason());
+        s.setDifferenceReason(why);
         s.setNotes(req.notes());
         s.setStatus(SessionStatus.CLOSED);
-        s.setClosedAt(Instant.now());
+        s.setClosedAt(offline ? closedAt : Instant.now());
         sessions.save(s);
         if (Math.abs(difference) >= GAP_ALERT_THRESHOLD) {
             for (User u : users.findAll()) {
                 if (u.getStatus() == User.Status.ACTIVE && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()))) {
                     notifications.notifyUser(u.getId(), "CASH_GAP", "Écart de caisse " + s.getNumber(),
-                            s.getCashierName() + " : écart de " + difference + " (" + req.differenceReason() + ")",
+                            s.getCashierName() + " : écart de " + difference + " (" + why + ")",
                             "/caisse/sessions/" + s.getId());
                 }
             }
         }
         // le rapport de clôture complet part en PDF joint ; le message n'en garde que l'essentiel
         ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, counted, difference,
-                req.differenceReason()), seller.userId(), "CashSession", s.getId().toString(),
+                why), seller.userId(), "CashSession", s.getId().toString(),
                 com.igspharma.whatsapp.WhatsAppAttachments.CASH_REPORT, s.getId().toString());
-        closeEmail(s, summary, expected, counted, difference, req.differenceReason());
+        closeEmail(s, summary, expected, counted, difference, why);
         confirmStockControls(s.getId());
         audit.record("CASH_SESSION_CLOSED", "CashSession", s.getId(), Map.of("number", s.getNumber(),
                 "expected", expected, "counted", counted, "difference", difference, "floatIncluded", floatIncluded,
-                "floatSetAside", setAside));
+                "floatSetAside", setAside, "offline", offline));
         return toResponse(s);
     }
 
@@ -563,7 +609,8 @@ public class CashSessionService {
         long movesOut = ((Number) sum.getOrDefault("cashOut", 0L)).longValue();
         StringBuilder b = new StringBuilder();
         b.append(difference == 0 ? "🔴 " : "⚠️ ").append(ownerAlerts.pharmacyName()).append(" · Caisse ").append(s.getNumber())
-                .append(" clôturée par ").append(s.getCashierName()).append(" le ").append(ownerAlerts.time(java.time.Instant.now()))
+                .append(" clôturée par ").append(s.getCashierName()).append(" le ")
+                .append(ownerAlerts.time(s.getClosedAt() == null ? Instant.now() : s.getClosedAt()))
                 .append("\nRecette nette espèces ").append(com.igspharma.notification.OwnerAlertService.money(
                         netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)))
                 .append(difference == 0 ? " · aucun écart" : " · ÉCART " + (difference > 0 ? "+" : "")

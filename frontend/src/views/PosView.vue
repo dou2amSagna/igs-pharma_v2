@@ -295,7 +295,7 @@ const endModal = ref(null);
 const detailModal = ref(false);
 const camModal = ref(false);
 // aucune caisse ouverte : le bouton « Ouvrir une caisse » remplace « Valider » (hors ligne, la vente reste possible)
-const needShift = computed(() => off.online && !pos.openShift && session.canWrite('shifts'));
+const needShift = computed(() => !pos.openShift && session.canWrite('shifts'));
 const perms = computed(() => (session.permissions && session.permissions.javaPermissions) || []);
 const hasPerm = (...k) => session.isAdmin || k.some((x) => perms.value.includes(x));
 const canControl = computed(() => hasPerm('pos:sell', 'inventory:count', 'stock:adjust'));

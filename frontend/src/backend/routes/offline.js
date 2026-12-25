@@ -6,9 +6,10 @@
 //  - envoi du journal = POST /sync/push (le serveur revalide chaque vente : stock, prix, droits, plafonds).
 // Les clés de chiffrement de la copie sont générées sur le poste (le serveur v2 ne les distribue pas).
 import { route, dispatch } from '../registry.js';
-import { java, registeredDeviceId } from '../http.js';
+import { java, registeredDeviceId, NetworkError } from '../http.js';
 import { dt } from '../mappers.js';
 import { buildSale } from './pos.js';
+import { counts } from './shifts.js';
 import { useSession } from '../../stores/session.js';
 
 const KEYS = 'igs-offline-keys';
@@ -44,7 +45,7 @@ route('GET', '/offline/status', async ({ query }) => {
   else if (id && id === registeredDeviceId()) device = { id, name: 'Ce poste', offlineEnabled: true };
   const ops = await java.get('/sync/operations', { status: 'CONFLICT', size: 1 }).catch(() => null);
   return {
-    featureEnabled: true, device, hasPin: pinSet(me.id), canSell: session.has('pos'),
+    featureEnabled: true, device, hasPin: pinSet(me.id), canSell: session.has('pos'), sellers: session.settings.OfflineSellers || 'all',
     reviewCount: ops ? (ops.totalElements || 0) : 0, offlineMaxHours: Number(session.settings.OfflineMaxHours) || 72
   };
 });
@@ -92,13 +93,20 @@ route('POST', '/offline/prepare', async ({ body }) => {
 route('GET', '/offline/snapshot', async () => {
   const b = await dispatch('GET', '/pos/bootstrap');
   const lists = useSession().lists || {};
+  // relevés demandés à la clôture (températures, Woyofal…) : la caisse se clôture aussi pendant une coupure
+  const readingTypes = await dispatch('GET', '/shifts/reading-types').then((r) => r.rows || []).catch(() => []);
   return {
     takenAt: dt(new Date().toISOString()), products: b.products, categories: b.categories, tables: [], customers: b.customers,
-    heldOrders: b.heldOrders, orderItems: [], openShifts: b.openShift ? [b.openShift] : [], lists, settings: b.settings, insurers: b.insurers, prescribers: []
+    heldOrders: b.heldOrders, orderItems: [], openShifts: b.openShift ? [b.openShift] : [], lists, settings: b.settings, insurers: b.insurers, prescribers: [],
+    readingTypes
   };
 });
 
-// retour du réseau : chaque vente du journal est rejouée côté serveur (idempotente)
+const cleanReadings = (list) => (list || []).filter((r) => r && r.typeCode && r.value !== '' && r.value !== null && r.value !== undefined && Number.isFinite(Number(r.value)))
+  .map((r) => ({ typeCode: r.typeCode, value: Number(r.value), comment: r.comment || null }));
+
+// retour du réseau : chaque opération du journal est rejouée côté serveur, dans l'ordre (idempotente) :
+// caisse ouverte pendant la coupure, puis ses ventes, puis sa clôture
 route('POST', '/offline/sync', async ({ body }) => {
   const results = [];
   const operations = [];
@@ -108,12 +116,37 @@ route('POST', '/offline/sync', async ({ body }) => {
     try { e = JSON.parse(op.body); } catch (x) { results.push({ id: '?', status: 'failed', issues: ['Opération illisible.'] }); continue; }
     if (e.type === 'sale') {
       try {
-        const clientUuid = await uuidFrom(e.id);
+        const clientUuid = e.uuid || await uuidFrom(e.id);
         const sale = await buildSale(e.payload, clientUuid);
         operations.push({ clientUuid, type: 'SALE', offlineNumber: e.id, offlineAt: new Date(e.at).toISOString(), sale });
         index.push(e.id);
       } catch (x) {
+        // réseau coupé pendant l'envoi : rien n'est marqué, tout repart au prochain envoi
+        if (x instanceof NetworkError) throw x;
         results.push({ id: e.id, status: 'review', issues: [x.message] });
+      }
+    } else if (e.type === 'shiftOpen') {
+      try {
+        operations.push({ clientUuid: e.uuid || await uuidFrom(e.id), type: 'CASH_SESSION_OPEN', offlineNumber: e.id, offlineAt: new Date(e.at).toISOString(),
+          sessionOpen: { team: e.payload.team || null, counts: await counts(e.payload.denominations) } });
+        index.push(e.id);
+      } catch (x) {
+        if (x instanceof NetworkError) throw x;
+        results.push({ id: e.id, status: 'failed', issues: [x.message] });
+      }
+    } else if (e.type === 'shiftClose') {
+      const p = e.payload;
+      try {
+        operations.push({ clientUuid: e.uuid || await uuidFrom(e.id), type: 'CASH_SESSION_CLOSE', offlineNumber: e.id, offlineAt: new Date(e.at).toISOString(),
+          sessionClose: {
+            sessionId: p.shiftUuid || null, openOperation: p.shiftUuid ? null : (p.openUuid || (p.openRef ? await uuidFrom(p.openRef) : null)),
+            counts: await counts(p.denominations), readings: cleanReadings(p.readings), differenceReason: p.differenceReason || null, notes: p.notes || null,
+            floatIncluded: p.floatIncluded !== false, floatSetAside: p.floatIncluded === false && p.floatSetAside !== null && p.floatSetAside !== undefined ? Math.max(0, Math.round(Number(p.floatSetAside) || 0)) : null
+          } });
+        index.push(e.id);
+      } catch (x) {
+        if (x instanceof NetworkError) throw x;
+        results.push({ id: e.id, status: 'failed', issues: [x.message] });
       }
     } else if (e.type === 'cancelOrder') {
       try { await java.del('/sales/held/' + e.payload.orderId); results.push({ id: e.id, status: 'ok' }); } catch (x) { results.push({ id: e.id, status: 'ok', issues: [x.message] }); }
@@ -147,4 +180,9 @@ route('POST', '/offline/operations/:id/reviewed', async ({ params }) => {
   return {};
 });
 // option de la pharmacie (qui vend pendant une coupure) : réglage du poste ; la durée maximale (72 h) vient de la console
-route('PUT', '/offline/settings', async ({ body }) => { await dispatch('PUT', '/settings', body); return {}; });
+route('PUT', '/offline/settings', async ({ body }) => {
+  const s = {};
+  if (body.sellers) s.OfflineSellers = body.sellers === 'pharmacists' ? 'pharmacists' : 'all';
+  if (Object.keys(s).length) { await dispatch('PUT', '/settings', s); await useSession().reloadSettings(); }
+  return {};
+});

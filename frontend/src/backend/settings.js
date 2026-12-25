@@ -15,7 +15,7 @@ const DEFAULTS = {
   RxVerificationEnabled: 'YES', NearExpiryDays: '90', DefaultOrderType: 'Vente directe', ReceiptPaperSize: '3 inch',
   ReceiptFooterText: 'Merci de votre visite. Prompt rétablissement !', BillPrefix: 'V-', KOTPrefix: 'DSP-',
   ShiftPrefix: 'SC-', OrderPrefix: 'CMD-', AllowNegativeStock: 'NO', AutoDispensingTicket: 'NO',
-  LoyaltyAmountPerPoint: '1000', PriceEditRoles: 'pharmacists', OfflineEnabled: 'YES', OfflineSellers: 'pharmacists',
+  LoyaltyAmountPerPoint: '1000', PriceEditRoles: 'pharmacists', OfflineEnabled: 'YES', OfflineSellers: 'all',
   DiscountReasonRequired: 'YES', CardPaymentEnabled: 'YES', CardPayments: 'YES', CustomerCreditEnabled: 'YES',
   StaffCreditEnabled: 'NO', CustomerOrderDepositRequired: 'NO', CustomerOrderDepositMinPercent: '0',
   InventoryAlertThreshold: '5', InventoryPhoneEnabled: 'YES', InventoryMaxPhones: '0', FiscalYearStartMonth: '1',
