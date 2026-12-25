@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="Administration" sub="Configuration de votre espace pharmacie : équipe et droits, présentation des documents, sécurité, caisse, relevés, WhatsApp et journal d'activité." />
+  <PageHead title="Administration" sub="Configuration de votre espace pharmacie : équipe et droits, présentation des documents, sécurité, caisse, relevés, WhatsApp, journal d'activité et réinitialisation des données d'essai." />
   <div class="admTabs" role="tablist" aria-label="Administration">
     <button v-for="t in tabs" :key="t.k" role="tab" :aria-selected="tab === t.k" :class="{ on: tab === t.k }" @click="go(t.k)"><AppIcon :name="t.icon" :size="15" />{{ t.label }}</button>
   </div>
@@ -55,6 +55,7 @@
   <SettingsView v-else-if="tab === 'readings'" section="readings" />
   <SettingsView v-else-if="tab === 'whatsapp'" section="whatsapp" />
   <AuditView v-else-if="tab === 'journal'" embedded />
+  <DataResetTab v-else-if="tab === 'reset'" />
 
   <p v-if="!tabs.length" class="fHint">Aucune page d'administration n'est ouverte à votre rôle.</p>
 </template>
@@ -70,6 +71,7 @@ import SettingsView from './SettingsView.vue';
 import DocDesignTab from '../components/DocDesignTab.vue';
 import UsersView from './UsersView.vue';
 import AuditView from './AuditView.vue';
+import DataResetTab from '../components/DataResetTab.vue';
 import { NAV } from '../nav.js';
 import { getTenant } from '../api.js';
 import { useSession } from '../stores/session.js';
@@ -91,7 +93,8 @@ const tabs = computed(() => [
   settings.value && { k: 'cash', label: 'Caisse et stock', icon: 'wallet' },
   settings.value && { k: 'readings', label: 'Relevés et commandes', icon: 'list' },
   settings.value && { k: 'whatsapp', label: 'WhatsApp', icon: 'whatsapp' },
-  session.has('audit') && { k: 'journal', label: 'Journal d\'activité', icon: 'search' }
+  session.has('audit') && { k: 'journal', label: 'Journal d\'activité', icon: 'search' },
+  session.isAdmin && { k: 'reset', label: 'Réinitialiser les données', icon: 'trashrestore' }
 ].filter(Boolean));
 const tab = computed(() => (tabs.value.some((t) => t.k === route.query.tab) ? route.query.tab : 'org'));
 const go = (k) => router.replace({ query: { ...route.query, tab: k } });
