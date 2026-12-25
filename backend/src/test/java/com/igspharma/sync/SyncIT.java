@@ -199,7 +199,8 @@ class SyncIT extends IntegrationTest {
         Instant closedAt = Instant.now().minus(Duration.ofHours(1)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         var open = new OperationRequest(openUuid, Type.CASH_SESSION_OPEN, "HL-TEST-0001", openedAt, null, null,
                 new SyncService.SessionOpenPayload("SOIR", thousands(2)), null);
-        var sold = saleOp(sale(saleUuid, pid, 1), "HL-TEST-0002", Instant.now().minus(Duration.ofHours(2)));
+        Instant soldAt = Instant.now().minus(Duration.ofHours(2)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var sold = saleOp(sale(saleUuid, pid, 1), "HL-TEST-0002", soldAt);
         // tiroir compté à 6 000 pour 2 000 de fond + 4 500 encaissés : écart de -500, sans justification possible
         var close = new OperationRequest(closeUuid, Type.CASH_SESSION_CLOSE, "HL-TEST-0003", closedAt, null, null, null,
                 new SyncService.SessionClosePayload(null, openUuid, thousands(6), null, null, "Coupure Sénélec", null, null));
@@ -224,6 +225,16 @@ class SyncIT extends IntegrationTest {
         UUID saleSession = as(null, () -> jdbc.queryForObject("select session_id from sales where id = ?", UUID.class,
                 r.results().get(1).resultId()));
         assertThat(saleSession).as("la vente de la coupure est dans la caisse ouverte pendant la coupure").isEqualTo(sessionId);
+        // la vente garde son heure réelle, comme ses paiements, sa sortie de stock et sa ligne d'ordonnancier éventuelle
+        UUID saleId = r.results().get(1).resultId();
+        Instant completedAt = as(null, () -> jdbc.queryForObject("select completed_at from sales where id = ?",
+                java.sql.Timestamp.class, saleId)).toInstant();
+        assertThat(completedAt).isEqualTo(soldAt);
+        assertThat(as(null, () -> jdbc.queryForList("select created_at from sale_payments where sale_id = ?",
+                java.sql.Timestamp.class, saleId))).isNotEmpty().allMatch(t -> t.toInstant().equals(soldAt));
+        assertThat(as(null, () -> jdbc.queryForList("select m.created_at from stock_movements m join sales s"
+                + " on m.reference_type = 'SALE' and m.reference_id = s.number where s.id = ?", java.sql.Timestamp.class, saleId)))
+                .isNotEmpty().allMatch(t -> t.toInstant().equals(soldAt));
         assertThatThrownBy(() -> as(night, () -> sessions.current(night))).isInstanceOf(ApiException.class);
 
         // Le poste renvoie son journal (réponse perdue) : rien n'est rejoué
@@ -261,6 +272,10 @@ class SyncIT extends IntegrationTest {
         String cashierOfSale = as(null, () -> jdbc.queryForObject("select cashier_name from sales where id = ?",
                 String.class, byOwner.resultId()));
         assertThat(cashierOfSale).isEqualTo(cashier.name());
+        // heure du poste antérieure à l'ouverture de la caisse : la vente est datée de l'ouverture
+        Boolean atOpening = as(null, () -> jdbc.queryForObject("select s.completed_at = c.opened_at from sales s"
+                + " join cash_sessions c on c.id = s.session_id where s.id = ?", Boolean.class, byOwner.resultId()));
+        assertThat(atOpening).isTrue();
 
         // Abandon motivé de la seconde
         UUID id2 = r.results().get(1).operationId();
