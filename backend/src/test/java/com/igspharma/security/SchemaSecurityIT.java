@@ -21,7 +21,7 @@ class SchemaSecurityIT extends IntegrationTest {
 
     /** Référentiels plateforme sans colonne tenant_id (lecture commune, écriture console). */
     static final Set<String> GLOBAL_TABLES = Set.of(
-            "currencies", "currency_denominations", "dico_content_access", "flyway_schema_history", "global_categories",
+            "commercial_counters", "commercial_settings", "currencies", "currency_denominations", "dico_content_access", "flyway_schema_history", "global_categories",
             "global_product_codes", "global_products", "global_suppliers", "message_types", "permissions",
             "platform_security", "platform_users", "platform_whatsapp", "reference_values", "role_template_permissions", "role_templates",
             "supplier_exchange_profiles", "tenants");

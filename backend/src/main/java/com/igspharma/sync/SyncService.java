@@ -255,10 +255,20 @@ public class SyncService {
                         + limit + " : validation d'un responsable requise");
             }
         }
-        SaleDtos.SaleResponse sale = sales.complete(req, seller);
+        // vente faite hors ligne : gardée à son heure réelle (rapports du jour, ordonnancier, historique du stock)
+        SaleDtos.SaleResponse sale = sales.complete(req, seller, o.getOfflineAt());
         if (o.getOfflineNumber() != null || o.getOfflineAt() != null) {
             jdbc.update("update sales set offline_number = ?, offline_at = ? where id = ?", o.getOfflineNumber(),
                     o.getOfflineAt() == null ? null : java.sql.Timestamp.from(o.getOfflineAt()), sale.id());
+        }
+        if (o.getOfflineAt() != null) {
+            // paiements, mouvements de compte (tiers payant, crédit) et sorties de stock datés comme la vente ; écrits
+            // d'abord en base (JPA les garde en mémoire jusqu'à la fin de la transaction)
+            operations.flush();
+            jdbc.update("update sale_payments p set created_at = s.completed_at from sales s where s.id = ? and p.sale_id = s.id", sale.id());
+            jdbc.update("update account_movements m set created_at = s.completed_at from sales s where s.id = ? and m.sale_id = s.id", sale.id());
+            jdbc.update("update stock_movements m set created_at = s.completed_at from sales s where s.id = ?"
+                    + " and m.reference_type = 'SALE' and m.reference_id = s.number", sale.id());
         }
         o.setResultId(sale.id());
         o.setResultNumber(sale.number());

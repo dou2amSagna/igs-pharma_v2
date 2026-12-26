@@ -278,17 +278,13 @@ route('POST', '/tenants/:code/accounts', async ({ params, body }) => {
   return {};
 });
 
-// encaissement de l'abonnement : prolonge l'échéance du nombre de mois payés
+// encaissement de l'abonnement : facture réglée (FA-…, console › Commercial) et échéance prolongée du nombre de mois
+// payés, depuis l'échéance actuelle si elle n'est pas passée ; la ligne « Paiement … » reste écrite dans les notes
 route('POST', '/tenants/:code/payments', async ({ params, body }) => {
   const id = await tenantIdOf(params.code);
-  const t = await c.get('/tenants/' + id);
-  const base = t.subscriptionEnd && t.subscriptionEnd > new Date().toISOString().slice(0, 10) ? new Date(t.subscriptionEnd) : new Date();
-  base.setMonth(base.getMonth() + (Number(body.Months) || 1));
-  const end = base.toISOString().slice(0, 10);
-  const paid = body.PaidAt ? new Date(body.PaidAt) : new Date();
-  const note = `Paiement ${Number(body.Amount) || 0} F (${body.Method || 'Espèces'}${body.Ref ? ', réf. ' + String(body.Ref).replace(/[()\n]/g, ' ') : ''}) le ${paid.toLocaleDateString('fr-FR')} · ${Number(body.Months) || 1} mois · jusqu'au ${end}`;
-  await c.put('/tenants/' + id + '/subscription', { plan: t.subscriptionPlan, start: t.subscriptionStart, end, amount: t.subscriptionAmount, notes: [t.subscriptionNotes, note].filter(Boolean).join('\n') });
-  return { invoice: note, expiresAt: end };
+  const r = await c.post('/commercial/subscription-payments', { tenantId: id, amount: Number(body.Amount) || 0, months: Number(body.Months) || 1,
+    method: body.Method || 'Espèces', reference: body.Ref || null, paidOn: body.PaidAt || null });
+  return { invoice: r.invoice, invoiceId: r.invoiceId, expiresAt: r.expiresAt };
 });
 
 /* ---------------------------------------------------------- journal et statistiques */

@@ -282,6 +282,16 @@ public class SaleService {
 
     @Transactional
     public SaleResponse complete(SaleRequest req, SellerContext seller) {
+        return complete(req, seller, null);
+    }
+
+    /**
+     * @param at heure réelle d'une vente faite hors ligne (horloge du poste), null pour maintenant : la vente, ses
+     *           paiements, sa sortie de stock et l'ordonnancier en sont datés, heure ramenée entre l'ouverture de la caisse
+     *           et maintenant (horloge du poste en avance ou en retard)
+     */
+    @Transactional
+    public SaleResponse complete(SaleRequest req, SellerContext seller, Instant at) {
         if (req.clientUuid() != null) {
             idempotency.lock("sale", req.clientUuid()); // renvois simultanés : le second attend le premier
             Optional<Sale> existing = sales.findByClientUuid(req.clientUuid());
@@ -396,7 +406,11 @@ public class SaleService {
         s.setChangeAmount(change);
         s.setPrescriptionCheckedBy(rxCheckedBy);
         s.setDiscountApprovedBy(discountApprover == null ? null : approverName(discountApprover));
-        s.setCompletedAt(Instant.now());
+        Instant now = Instant.now();
+        Instant when = at == null || at.isAfter(now) ? now
+                : session.getOpenedAt() != null && at.isBefore(session.getOpenedAt()) ? session.getOpenedAt() : at;
+        LocalDate saleDay = LocalDate.ofInstant(when, ZoneId.systemDefault());
+        s.setCompletedAt(when);
         sales.save(s);
 
         // Sortie de stock FEFO (vente normale uniquement)
@@ -414,7 +428,7 @@ public class SaleService {
                 List<StockService.Taken> taken;
                 try {
                     taken = stock.removeFefo(p, locked, unit ? 0 : l.getQuantity(), unit ? l.getQuantity() : 0,
-                            MovementType.SALE, null, null, "SALE", s.getNumber(), LocalDate.now(), beyondStock);
+                            MovementType.SALE, null, null, "SALE", s.getNumber(), saleDay, beyondStock);
                 } catch (ApiException e) {
                     if (e.code() != ErrorCode.STOCK_INSUFFICIENT && e.code() != ErrorCode.BATCH_EXPIRED) {
                         throw e;

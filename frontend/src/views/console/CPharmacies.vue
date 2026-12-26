@@ -53,7 +53,7 @@
         <div class="field"><label>Date</label><input v-model="pay.PaidAt" type="date"></div>
         <div class="field" style="align-self:end"><button class="cxBtn primary" @click="addPay">Enregistrer le paiement</button></div>
       </div>
-      <p class="cxSub">La date « payé jusqu'au » avance d'autant de mois, depuis l'échéance actuelle si elle n'est pas passée. Le paiement est inscrit dans l'historique ci-dessous.</p>
+      <p class="cxSub">La date « payé jusqu'au » avance d'autant de mois, depuis l'échéance actuelle si elle n'est pas passée. Le paiement est inscrit dans l'historique ci-dessous et donne une facture réglée, à retrouver dans Commercial › Factures et dans l'espace Administration de la pharmacie.</p>
       <table v-if="td.payments.length" class="cxTable"><thead><tr><th>Date</th><th>Facture</th><th class="r">Montant</th><th>Durée</th><th>Moyen</th><th>Payé jusqu'au</th></tr></thead>
         <tbody><tr v-for="p in td.payments" :key="p.PayID"><td>{{ fdate(p.PaidAt) }}</td><td class="cxMono">{{ p.InvoiceNo }}</td><td class="r">{{ money(p.Amount) }}</td><td>{{ p.Months }} mois</td><td>{{ p.Method }}</td><td>{{ fdate(p.NewExpiry) }}</td></tr></tbody></table>
     </div>
