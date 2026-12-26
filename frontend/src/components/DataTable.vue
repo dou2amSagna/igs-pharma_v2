@@ -33,12 +33,24 @@
           <option v-for="o in d.options" :key="o.v" :value="o.v">{{ o.l }}</option>
         </select>
         <input v-else :id="uid + d.key" v-model="fv[d.key]" type="text" placeholder="contient..." @input="page = 1">
+        <!-- raccourcis de période (factures par quinzaine) : sur le mois de la date « du », sinon le mois en cours -->
+        <div v-if="d.kind === 'date' && datePresets" class="fPresets" role="group" :aria-label="'Période rapide · ' + d.label">
+          <button type="button" title="Même période, mois précédent" aria-label="Mois précédent" @click="shiftPeriod(d.key, -1)">‹</button>
+          <button type="button" :class="{ on: periodKind(d.key) === 'q1' }" @click="setPeriod(d.key, 'q1')">1re quinzaine</button>
+          <button type="button" :class="{ on: periodKind(d.key) === 'q2' }" @click="setPeriod(d.key, 'q2')">2e quinzaine</button>
+          <button type="button" :class="{ on: periodKind(d.key) === 'm' }" @click="setPeriod(d.key, 'm')">Mois</button>
+          <button type="button" title="Même période, mois suivant" aria-label="Mois suivant" @click="shiftPeriod(d.key, 1)">›</button>
+          <span v-if="periodKind(d.key)" class="fpMonth">{{ monthLabel(d.key) }}</span>
+        </div>
       </div>
     </FilterDrawer>
     <div v-if="activeFilters.length" class="fChips">
       <span v-for="a in activeFilters" :key="a.id" class="fChip">{{ a.text }}<button type="button" :aria-label="'Retirer le filtre ' + a.text" @click="clearFilter(a)">×</button></span>
       <button type="button" class="fClear" @click="resetFilters">Tout effacer</button>
     </div>
+    <!-- bilan de la sélection, propre à la page : lignes retenues par la recherche et les filtres (toutes les pages) -->
+    <slot name="summary" :rows="filtered" :narrowed="activeFilters.length > 0 || !!String(query || '').trim()" :filters="activeFilters" />
+
     <div ref="scroller" class="tScroll" tabindex="0" :aria-label="caption || 'Tableau'" role="region">
       <table class="dt fit" :class="{ compact, stacked: stack }">
         <caption v-if="caption" class="srOnly">{{ caption }}</caption>
@@ -124,7 +136,9 @@ const props = defineProps({
   // lignes resserrées (moins de marge, police plus petite) pour les tableaux larges
   compact: { type: Boolean, default: false },
   // clé de mémorisation du nombre de lignes par page (sinon exportName ou caption)
-  storageKey: { type: String, default: '' }
+  storageKey: { type: String, default: '' },
+  // filtres de date : raccourcis 1re quinzaine (1–15), 2e quinzaine (16–fin), mois, mois précédent / suivant
+  datePresets: { type: Boolean, default: false }
 });
 
 const shownColumns = computed(() => props.columns.filter((c) => !c.hidden));
@@ -261,6 +275,45 @@ const activeFilters = computed(() => {
   }
   return out;
 });
+/* ---------- raccourcis de période (quinzaines, mois) ---------- */
+const pad2 = (n) => String(n).padStart(2, '0');
+const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m : 1 à 12
+/** Mois de référence : celui de la date « du » choisie, sinon le mois en cours. */
+function baseMonth(key) {
+  const f = fv[key + ':from'];
+  if (f && ISO_DAY.test(f)) return { y: Number(f.slice(0, 4)), m: Number(f.slice(5, 7)) };
+  const t = new Date();
+  return { y: t.getFullYear(), m: t.getMonth() + 1 };
+}
+/** Période saisie reconnue : 1re quinzaine, 2e quinzaine ou mois entier d'un même mois ('' sinon). */
+function periodKind(key) {
+  const f = fv[key + ':from'], t = fv[key + ':to'];
+  if (!f || !t || f.slice(0, 7) !== t.slice(0, 7)) return '';
+  const last = lastDay(Number(f.slice(0, 4)), Number(f.slice(5, 7)));
+  const a = Number(f.slice(8, 10)), b = Number(t.slice(8, 10));
+  if (a === 1 && b === 15) return 'q1';
+  if (a === 16 && b === last) return 'q2';
+  if (a === 1 && b === last) return 'm';
+  return '';
+}
+function applyPeriod(key, y, m, kind) {
+  const ym = y + '-' + pad2(m) + '-';
+  const last = lastDay(y, m);
+  fv[key + ':from'] = ym + (kind === 'q2' ? '16' : '01');
+  fv[key + ':to'] = ym + (kind === 'q1' ? '15' : pad2(last));
+  page.value = 1;
+}
+function setPeriod(key, kind) { const { y, m } = baseMonth(key); applyPeriod(key, y, m, kind); }
+/** Même période (quinzaine ou mois) le mois précédent (-1) ou suivant (+1). */
+function shiftPeriod(key, step) {
+  const kind = periodKind(key) || 'm';
+  const { y, m } = baseMonth(key);
+  const n = y * 12 + (m - 1) + step;
+  applyPeriod(key, Math.floor(n / 12), (n % 12) + 1, kind);
+}
+const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+function monthLabel(key) { const { y, m } = baseMonth(key); return MONTHS[m - 1] + ' ' + y; }
+
 function clearFilter(a) { delete fv[a.id]; page.value = 1; }
 function resetFilters() { Object.keys(fv).forEach((k) => delete fv[k]); page.value = 1; }
 function passes(r) {
@@ -411,4 +464,9 @@ function exportCsvFile() {
 .pager .spacer { flex: 1; }
 .pNo { color: var(--ink); font-weight: 600; }
 .fClear { border: none; background: none; color: var(--brand); font: inherit; font-size: 12px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.fPresets { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+.fPresets button { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 8px; padding: 3px 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.fPresets button.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.fPresets button:hover:not(.on) { border-color: var(--brand); }
+.fpMonth { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
 </style>
