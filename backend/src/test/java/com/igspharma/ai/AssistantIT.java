@@ -76,9 +76,15 @@ class AssistantIT extends IntegrationTest {
                     "auth", String.valueOf(ex.getRequestHeaders().getFirst("authorization")),
                     "version", String.valueOf(ex.getRequestHeaders().getFirst("anthropic-version"))));
             String reply = replies.isEmpty() ? "{\"error\":{\"message\":\"plus de réponse\"}}" : replies.poll();
+            // « 429|{...} » : réponse d'erreur avec ce statut
+            int status = replies.isEmpty() && reply.startsWith("{\"error\"") ? 500 : 200;
+            if (reply.matches("^\\d{3}\\|.*")) {
+                status = Integer.parseInt(reply.substring(0, 3));
+                reply = reply.substring(4);
+            }
             byte[] out = reply.getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("content-type", "application/json");
-            ex.sendResponseHeaders(replies.isEmpty() && reply.startsWith("{\"error\"") ? 500 : 200, out.length);
+            ex.sendResponseHeaders(status, out.length);
             ex.getResponseBody().write(out);
             ex.close();
         });
@@ -234,6 +240,19 @@ class AssistantIT extends IntegrationTest {
         Integer failed = platform(() -> jdbc.queryForObject("select count(*) from ai_usage where tenant_id = ? and not ok",
                 Integer.class, demo.getId()));
         assertThat(failed).isEqualTo(1);
+        // plafond de dépense atteint chez le fournisseur : message en français, repli sur l'aide
+        replies.add("429|{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"You have reached your API usage limits\","
+                + "\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}");
+        JsonNode cap = ask(token("finance:read"), "Où se trouve la clôture de caisse ?", 200);
+        assertThat(cap.path("ai").asBoolean()).isFalse();
+        assertThat(cap.path("notice").asText()).contains("Plafond mensuel de dépense").doesNotContain("minute");
+        replies.add("400|{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                + "\"message\":\"You have reached your specified workspace API usage limits.\"}}");
+        JsonNode own = ask(token("finance:read"), "Où se trouve la clôture de caisse ?", 200);
+        assertThat(own.path("notice").asText()).contains("Limite de dépense fixée");
+        failed = platform(() -> jdbc.queryForObject("select count(*) from ai_usage where tenant_id = ? and not ok",
+                Integer.class, demo.getId()));
+        assertThat(failed).isEqualTo(3);
     }
 
     @Test
