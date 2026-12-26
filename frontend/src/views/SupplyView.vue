@@ -10,7 +10,7 @@
   <template v-if="tab === 'prep'">
     <div class="card mb14"><div class="cardBody">
       <div class="aiHead"><span class="aiIc"><AppIcon name="chart" :size="20" /></span>
-        <div><b>Assistant de commande</b><small>Il étudie les ventes des 90 derniers jours (avec la tendance du dernier mois), le stock vendable, les lots qui vont périmer, ce qui est déjà commandé, les seuils et le stock maximum, puis propose les quantités à commander.{{ aiCfg.enabled ? ' L\'IA Claude peut ensuite relire la proposition.' : '' }}</small></div></div>
+        <div><b>Assistant de commande</b><small>Il étudie les ventes des 90 derniers jours (avec la tendance du dernier mois), le stock vendable, les lots qui vont périmer, ce qui est déjà commandé, les seuils et le stock maximum, puis propose les quantités à commander.{{ aiCfg.reorder ? ' L\'assistant IA peut ensuite relire la proposition et l\'expliquer.' : '' }}</small></div></div>
       <div class="fGrid" style="margin-top:12px">
         <div class="field"><label>Fournisseur</label><select v-model="pp.supplierId"><option value="">Tous (selon le dernier fournisseur de chaque produit)</option><option v-for="s in suppliers" :key="s.SupplierID" :value="s.SupplierID">{{ s.SupplierName }}</option></select></div>
         <div class="field"><label>Couvrir les ventes pendant (jours)</label><input v-model.number="pp.coverDays" type="number" min="3" max="180"></div>
@@ -19,8 +19,7 @@
         <div class="field"><label>Niveau de sécurité</label><select v-model.number="pp.serviceLevel"><option :value="90">Normal (90 %)</option><option :value="95">Élevé (95 %)</option><option :value="98">Très élevé (98 %)</option></select></div>
       </div>
       <div class="rowFlex" style="gap:8px;flex-wrap:wrap"><button class="btn primary" @click="suggest"><AppIcon name="check" :size="15" />Calculer la proposition</button>
-        <button v-if="sg && aiCfg.enabled" class="btn secondary aiBtn" @click="review"><AppIcon name="info" :size="15" />Relecture par l'IA</button>
-        <span v-if="!aiCfg.enabled && session.isAdmin" class="fHint">IA Claude : <a href="#" @click.prevent="go('ai')">à configurer</a> (facultatif).</span></div>
+        <button v-if="sg && aiCfg.reorder" class="btn secondary aiBtn" @click="review"><AppIcon name="info" :size="15" />Relecture par l'IA</button></div>
     </div></div>
 
     <template v-if="sg">
@@ -76,12 +75,13 @@
       <div class="drop" :class="{ over: dragOver }" @click="fileEl.click()" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
         <AppIcon name="upload" :size="28" />
         <b>Déposez une facture, un bon de livraison ou un état de stock</b>
+        <small v-if="aiCfg.documents"><b>Photo du BL ou PDF scanné</b> : lu par l'assistant IA, à vérifier ligne par ligne avant validation.</small>
         <small>PDF du fournisseur, CSV, texte ou Excel. Les fichiers des grossistes (BL, factures, BL valorisés) sont reconnus d'office ; sinon les colonnes sont reconnues par leur nom : code / CIP, désignation, quantité, gratuites (UG), prix de cession, TVA, prix public, lot, péremption.</small>
       </div>
-      <input ref="fileEl" type="file" accept=".pdf,.csv,.txt,.xlsx,.xls" style="display:none" @change="(e) => readFile(e.target.files[0])">
+      <input ref="fileEl" type="file" :accept="aiCfg.documents ? '.pdf,.csv,.txt,.xlsx,.xls,.jpg,.jpeg,.png,.webp' : '.pdf,.csv,.txt,.xlsx,.xls'" style="display:none" @change="(e) => readFile(e.target.files[0])">
       <div class="fGrid" style="margin-top:12px">
         <div class="field"><label>Utilisation du fichier</label><select v-model="imp.mode"><option value="reception">Entrée en stock (facture / livraison)</option><option value="count">Mise à jour du stock (le fichier donne le stock réel)</option></select></div>
-        <div v-if="aiCfg.enabled" class="field"><label>IA pour les PDF</label><select v-model="imp.useAi"><option :value="false">Si la lecture automatique échoue</option><option :value="true">Toujours relire avec l'IA</option></select></div>
+        <div v-if="aiCfg.documents" class="field"><label>Assistant IA pour les PDF</label><select v-model="imp.useAi"><option :value="false">Si la lecture automatique échoue</option><option :value="true">Toujours relire avec l'IA</option></select></div>
       </div>
     </div></div>
 
@@ -97,7 +97,8 @@
           <div class="sumChip">{{ rec ? 'Total HT' : 'Montant' }}<b>{{ m(impTot.ht) }}</b></div>
           <template v-if="rec"><div class="sumChip">TVA<b>{{ m(impTot.vat) }}</b></div><div class="sumChip">Total TTC<b>{{ m(impTot.ht + impTot.vat) }}</b></div>
             <div v-if="impTot.missing" class="sumChip">Non livré (avoir à réclamer)<b>{{ m(impTot.missing) }}</b></div></template>
-          <div v-if="pv.aiUsed" class="sumChip">Lecture<b>IA</b></div></div>
+          <div v-if="pv.aiUsed" class="sumChip" title="Lignes lues par l'assistant IA : vérifiez chaque produit, quantité, prix, lot et péremption avant de valider">Lecture<b>Assistant IA</b></div>
+          <div v-if="pv.aiUsed && pv.stats.printedTtc" class="sumChip" title="Total TTC imprimé sur le document (lu par l'IA) : comparez-le au total calculé">Total imprimé TTC<b>{{ m(pv.stats.printedTtc) }}</b></div></div>
         <div v-if="pv.columns.length" class="fGrid" style="margin-top:10px">
           <div v-for="k in ['code', 'barcode', 'name', 'qty', 'free', 'price', 'vat', 'sale', 'lot', 'expiry']" :key="k" class="field"><label>Colonne {{ COLS[k] }}</label><select v-model="imp.mapping[k]"><option value="">(aucune)</option><option v-for="c in pv.columns" :key="c">{{ c }}</option></select></div>
           <div class="field" style="align-self:end"><button class="btn secondary sm" @click="preview(true)">Relire avec ces colonnes</button></div>
@@ -215,21 +216,23 @@
     <ProductModal v-if="prodFor" :prefill="prodFor.prefill" @close="prodFor = null" @saved="productSaved" />
   </template>
 
-  <!-- ================= réglages IA ================= -->
+  <!-- ================= assistant IA (réglé par IGS Pharma dans la console) ================= -->
   <template v-if="tab === 'ai'">
     <div class="card" style="max-width:720px"><div class="cardBody">
-      <b>IA Claude (facultatif)</b>
-      <p class="fHint">Sans IA, l'assistant de commande et la lecture des factures fonctionnent avec le moteur intégré, sans rien envoyer à l'extérieur. Avec une clé API Anthropic, l'Assistant IA répond à toutes les questions de l'équipe, et le serveur peut faire relire les factures PDF difficiles et les propositions de commande. Seuls les noms de produits, quantités et prix sont envoyés (aucune donnée de patient). Le serveur doit avoir accès à internet.</p>
-      <div class="sumChips"><div class="sumChip">État<b :style="{ color: aiCfg.enabled ? 'var(--price)' : 'var(--muted)' }">{{ aiCfg.enabled ? 'Activée' : aiCfg.configured ? 'Désactivée' : 'Non configurée' }}</b></div><div v-if="aiCfg.keyHint" class="sumChip">Clé<b>{{ aiCfg.keyHint }}</b></div><div class="sumChip">Modèle<b style="font-size:13px">{{ aiCfg.model }}</b></div></div>
-      <template v-if="session.isAdmin">
-        <div class="fGrid" style="margin-top:10px">
-          <div class="field full"><label>Clé API Anthropic (sk-ant-…)</label><input v-model="aiForm.apiKey" type="password" autocomplete="off" :placeholder="aiCfg.configured ? 'clé enregistrée : laisser vide pour la garder' : 'sk-ant-…'"></div>
-          <div class="field"><label>Modèle</label><input v-model="aiForm.model" type="text"></div>
-          <div class="field"><label>Utiliser l'IA</label><select v-model="aiForm.enabled"><option :value="true">Oui</option><option :value="false">Non</option></select></div>
-        </div>
-        <div class="rowFlex" style="gap:8px"><button class="btn primary" @click="saveAi">Enregistrer</button><button v-if="aiCfg.configured && !aiCfg.fromEnv" class="btn ghost" @click="saveAi(true)">Supprimer la clé</button></div>
-        <p class="fHint">La clé reste sur le serveur : elle n'est jamais renvoyée aux navigateurs.</p>
-      </template>
+      <b>Assistant IA</b>
+      <p class="fHint">L'assistant IA est fourni et réglé par IGS Pharma pour toutes les pharmacies : aucune clé à saisir ici. Sans lui, l'assistant de commande et la lecture des fichiers des grossistes fonctionnent avec le moteur intégré, sans rien envoyer à l'extérieur.</p>
+      <div class="sumChips">
+        <div class="sumChip">État<b :style="{ color: aiCfg.configured ? 'var(--price)' : 'var(--muted)' }">{{ aiCfg.configured ? 'Activé' : 'Non activé' }}</b></div>
+        <div v-if="aiCfg.provider" class="sumChip">Fournisseur<b style="font-size:13px">{{ aiCfg.provider }}</b></div>
+        <div v-if="aiCfg.model" class="sumChip">Modèle<b style="font-size:13px">{{ aiCfg.model }}</b></div>
+        <div v-if="aiCfg.configured" class="sumChip">Requêtes ce mois-ci<b>{{ aiCfg.usedThisMonth }}{{ aiCfg.monthlyLimit ? ' / ' + aiCfg.monthlyLimit : '' }}</b></div>
+      </div>
+      <ul class="fHint" style="margin:10px 0 0;padding-left:18px">
+        <li>Lecture des BL et factures (photo ou PDF scanné) : {{ aiCfg.documents ? 'activée' : 'non activée' }}.</li>
+        <li>Relecture des propositions de commande : {{ aiCfg.reorder ? 'activée' : 'non activée' }}.</li>
+        <li>Ce qui part vers l'IA : le document déposé, ou les noms de produits, quantités et prix de la proposition. Rien n'est enregistré sans votre validation.</li>
+      </ul>
+      <p class="fHint">Pour activer l'assistant ou relever le plafond mensuel, contactez IGS Pharma (Aide et support).</p>
     </div></div>
   </template>
 
@@ -304,8 +307,7 @@ const pos = usePos();
 const m = (v) => money(v, session.settings);
 const tab = ref('prep');
 const suppliers = ref([]);
-const aiCfg = ref({ enabled: false, configured: false, model: '' });
-const aiForm = reactive({ apiKey: '', model: '', enabled: true });
+const aiCfg = ref({ enabled: false, configured: false, documents: false, reorder: false, provider: '', model: '', monthlyLimit: 0, usedThisMonth: 0 });
 const pp = reactive({ supplierId: '', coverDays: 30, leadDays: 3, budget: '', serviceLevel: 95 });
 const sg = ref(null);
 const aiRes = ref(null);
@@ -544,12 +546,18 @@ function parseCsv(text) {
 async function readFile(file) {
   if (!file) return;
   fileEl.value.value = '';
-  if (file.size > 15 * 1024 * 1024) { ui.toast('Fichier trop lourd (15 Mo au plus).', true); return; }
-  imp.fileName = file.name; imp.mapping = {}; imp.base64 = ''; imp.rows = null;
   const ext = file.name.toLowerCase().split('.').pop();
+  const photo = ['jpg', 'jpeg', 'png', 'webp'].includes(ext) || /^image\//.test(file.type);
+  if (photo && !aiCfg.value.documents) { ui.toast('Photo : la lecture par l\'assistant IA n\'est pas activée pour la pharmacie. Déposez le PDF ou le fichier du grossiste.', true); return; }
+  if (!photo && file.size > 15 * 1024 * 1024) { ui.toast('Fichier trop lourd (15 Mo au plus).', true); return; }
+  imp.fileName = file.name; imp.mapping = {}; imp.base64 = ''; imp.rows = null;
   // fichier d'origine joint dans tous les cas : le serveur y reconnaît les formats des grossistes (CSV sans en-tête, texte, Excel, PDF)
-  imp.base64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(file); });
-  if (ext === 'pdf') {
+  imp.base64 = photo ? await shrinkImage(file).catch((e) => { ui.toast(e.message, true); return ''; })
+    : await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(file); });
+  if (!imp.base64) return;
+  if (photo) {
+    imp.kind = 'image';
+  } else if (ext === 'pdf') {
     imp.kind = 'pdf';
   } else {
     imp.kind = 'csv';
@@ -558,12 +566,26 @@ async function readFile(file) {
   }
   preview();
 }
+/** Photo réduite à 1 568 px sur le grand côté (JPEG) : la taille que lit l'IA, plus légère à envoyer. */
+async function shrinkImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Photo illisible : prenez-la en JPEG ou PNG.')); i.src = url; });
+    const k = Math.min(1, 1568 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.88).split(',')[1];
+  } finally { URL.revokeObjectURL(url); }
+}
 /** Lecture du fichier ; keepHand (« Relire avec ces colonnes ») : les lignes ajoutées à la main sont gardées. */
 async function preview(keepHand) {
   const hand = keepHand === true && pv.value ? pv.value.lines.filter((l) => l.manual) : [];
-  const body = imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi, supplierId: imp.supplierId || null }
+  const body = imp.kind === 'image' ? { kind: 'image', base64: imp.base64, fileName: imp.fileName, supplierId: imp.supplierId || null }
+    : imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi, aiAllowed: aiCfg.value.documents, supplierId: imp.supplierId || null }
     : { kind: 'csv', rows: imp.rows, mapping: imp.mapping, supplierId: imp.supplierId || null, base64: imp.base64, fileName: imp.fileName };
-  const r = await ui.run(imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
+  const byAi = imp.kind === 'image' || (imp.kind === 'pdf' && imp.useAi);
+  const r = await ui.run(byAi ? 'Lecture par l\'assistant IA (quelques secondes)...' : imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
   if (!r) return;
   // produit non reconnu : désignation de la future fiche (celle du référentiel si le code y figure), prix de vente proposé
   r.lines.forEach((l) => { l.newName = l.refName || l.name; l.newSale = ''; l.created = false; l.expiryProposed = false; l.expOf = undefined;
@@ -754,11 +776,7 @@ async function confirm() {
 }
 
 /* ---- IA ---- */
-async function loadAi() { const r = await api.get('/supply/ai-config').catch(() => null); if (r) { aiCfg.value = r; aiForm.model = r.model; aiForm.enabled = r.enabled || !r.configured; } }
-async function saveAi(clear) {
-  const r = await ui.run('Enregistrement...', () => api.post('/supply/ai-config', clear === true ? { clearKey: true } : { apiKey: aiForm.apiKey, model: aiForm.model, enabled: aiForm.enabled }));
-  if (r) { aiForm.apiKey = ''; aiCfg.value = r; ui.toast('Réglages IA enregistrés.'); }
-}
+async function loadAi() { const r = await api.get('/supply/ai-config').catch(() => null); if (r) aiCfg.value = r; }
 async function loadSuppliers() { suppliers.value = ((await api.get('/modules/suppliers').catch(() => ({ rows: [] }))).rows || []).filter((s) => s.Status !== 'Inactive'); }
 const route = useRoute();
 // hub : onglet imposé par la page « Achat / Approvisionnement » (la barre d'onglets propre est alors masquée)

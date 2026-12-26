@@ -62,7 +62,9 @@ class EndpointSecurityIT extends IntegrationTest {
     static final Set<Class<?>> SELF_SERVICE = Set.of(AuthController.class, NotificationController.class,
             MediaController.class, MyHrController.class, com.igspharma.chat.ChatController.class,
             com.igspharma.office.BusinessCardController.class, com.igspharma.office.MyDeskController.class,
-            com.igspharma.supervision.WorkstationController.class);
+            com.igspharma.supervision.WorkstationController.class,
+            // assistant IA : ouvert à tout utilisateur connecté, chaque outil de données vérifie le droit qu'il exige
+            com.igspharma.ai.AssistantController.class);
 
     /** Données communes à tout utilisateur connecté de la pharmacie (listes, identité visuelle, coupures). */
     static final Set<String> COMMON_READS = Set.of("GET /api/v1/catalog/reference-values", "GET /api/v1/settings/branding",

@@ -185,7 +185,7 @@ public final class DataResetPlan {
      * si on le demande (pour les seuls documents des groupes effacés).
      */
     public static final Set<String> KEPT_TABLES = Set.of(
-            "accounting_settings", "attendance_records", "audit_log", "bank_accounts", "business_cards",
+            "accounting_settings", "ai_usage", "attendance_records", "audit_log", "bank_accounts", "business_cards",
             "catalog_contributions", "categories", "chart_accounts", "chat_members", "chat_messages", "chat_threads",
             "cheque_books", "commercial_documents", "commercial_payments", "commercial_sends", "counters", "custom_field_definitions", "data_reset_rows", "data_resets", "depot_users", "depots",
             "device_enrollments", "devices", "dico_tenant_access", "dico_user_access", "document_sequences",

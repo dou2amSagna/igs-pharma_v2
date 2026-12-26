@@ -66,6 +66,7 @@
         <CStats v-else-if="tab === 'stats'" />
         <CMail v-else-if="tab === 'mail'" />
         <CWhatsApp v-else-if="tab === 'whatsapp'" />
+        <CAi v-else-if="tab === 'ai'" />
         <CFinances v-else-if="tab === 'finances'" />
         <CSupport v-else-if="tab === 'support'" @changed="refreshBadges" @open="openPharmacy" />
         <CSupervision v-else-if="tab === 'supervision'" @changed="refreshBadges" @open="openPharmacy" />
@@ -90,6 +91,7 @@ import CStats from './console/CStats.vue';
 import CProfiles from './console/CProfiles.vue';
 import CMail from './console/CMail.vue';
 import CWhatsApp from './console/CWhatsApp.vue';
+import CAi from './console/CAi.vue';
 import CFinances from './console/CFinances.vue';
 import CSupport from './console/CSupport.vue';
 import CSupervision from './console/CSupervision.vue';
@@ -105,7 +107,7 @@ import CSettings from './console/CSettings.vue';
 
 const TABS = [
   { k: 'pharmacies', l: 'Pharmacies', i: 'store' }, { k: 'commercial', l: 'Commercial', i: 'brief' }, { k: 'profils', l: 'Profils types', i: 'shield' }, { k: 'catalogue', l: 'Catalogue', i: 'layers' },
-  { k: 'dico', l: 'IGS Dico', i: 'book' }, { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'mail', l: 'Messagerie', i: 'mail' }, { k: 'whatsapp', l: 'WhatsApp', i: 'whatsapp' },
+  { k: 'dico', l: 'IGS Dico', i: 'book' }, { k: 'stats', l: 'Statistiques', i: 'chart' }, { k: 'mail', l: 'Messagerie', i: 'mail' }, { k: 'whatsapp', l: 'WhatsApp', i: 'whatsapp' }, { k: 'ai', l: 'Assistant IA', i: 'sparkle' },
   { k: 'devs', l: 'Équipe IGS', i: 'users' }, { k: 'journal', l: 'Journal', i: 'list' }
 ];
 const dev = ref(null), err = ref(''), busy = ref(false), needCode = ref(false), brand = ref('IGS Pharma');

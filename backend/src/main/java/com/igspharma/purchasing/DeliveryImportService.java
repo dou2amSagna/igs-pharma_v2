@@ -168,6 +168,7 @@ public class DeliveryImportService {
     private final ProductBarcodeRepository barcodes;
     private final GlobalProductRepository globalProducts;
     private final AuditService audit;
+    private final com.igspharma.ai.AiDocumentReader aiReader;
 
     // ------------------------------------------------------------------ aperçu
 
@@ -273,6 +274,82 @@ public class DeliveryImportService {
         List<Line> lines = matchAll(parsed, sup, globalSupplierOf(sup));
         return new Preview(new Head(head.invoiceNo(), head.date(), head.supplierGuess(), sup), columns, mapping, lines,
                 text.length() > 20000 ? text.substring(0, 20000) : text, stats(lines));
+    }
+
+    /** Photo ou PDF (même scanné) d'un BL ou d'une facture, lu par l'assistant IA. */
+    public record AiPreviewRequest(String base64, String fileName, UUID supplierId) {
+    }
+
+    /**
+     * Lecture d'une photo ou d'un PDF par l'assistant IA (réglé dans la console) : mêmes rapprochements du catalogue et
+     * même écran de contrôle que la lecture automatique ; rien n'entre en stock avant validation.
+     */
+    public Preview previewAi(AiPreviewRequest r) {
+        String b64 = r.base64() == null ? "" : r.base64().replaceFirst("^data:[^,]*,", "").replaceAll("\\s", "");
+        if (b64.isBlank()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Photo ou PDF manquant");
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(b64);
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ErrorCode.BAD_FILE, "Fichier illisible");
+        }
+        String type = mediaType(bytes);
+        if (type == null) {
+            throw new ApiException(ErrorCode.BAD_FILE, "Envoyez une photo (JPEG, PNG, WebP) ou un PDF");
+        }
+        boolean pdf = type.equals("application/pdf");
+        if (bytes.length > (pdf ? 15 : 5) * 1024 * 1024) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, pdf ? "PDF trop lourd (15 Mo au plus)"
+                    : "Photo trop lourde (5 Mo au plus) : réduisez sa taille");
+        }
+        String text = pdf ? DeliveryService.pdfText(bytes) : "";
+        if (pdf) {
+            try (org.apache.pdfbox.pdmodel.PDDocument d = org.apache.pdfbox.Loader.loadPDF(bytes)) {
+                if (d.getNumberOfPages() > 20) {
+                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF de " + d.getNumberOfPages()
+                            + " pages : 20 pages au plus par lecture");
+                }
+            } catch (java.io.IOException e) {
+                throw new ApiException(ErrorCode.BAD_FILE, "PDF illisible");
+            }
+        }
+        com.igspharma.ai.AiDocumentReader.Doc doc = aiReader.read(b64, type, text);
+        List<Parsed> parsed = doc.lines().stream().map(l -> new Parsed(l.code(), l.name(), l.qty(), l.price(), l.lot(),
+                l.expiry(), "Lecture IA", l.barcode(), List.of(), l.free(), l.vat(), l.publicPrice())).toList();
+        UUID sup = r.supplierId() != null ? r.supplierId() : guessSupplier(doc.supplier());
+        List<Line> lines = matchAll(parsed, sup, globalSupplierOf(sup));
+        Map<String, Object> stats = stats(lines);
+        stats.put("format", "Lecture IA" + (pdf ? " (PDF)" : " (photo)"));
+        stats.put("source", "ai");
+        stats.put("model", doc.model());
+        if (doc.totalHt() > 0) {
+            stats.put("printedHt", doc.totalHt());
+        }
+        if (doc.totalTtc() > 0) {
+            stats.put("printedTtc", doc.totalTtc());
+        }
+        return new Preview(new Head(doc.number(), doc.date(), doc.supplier(), sup), List.of(), Map.of(), lines,
+                text.length() > 20000 ? text.substring(0, 20000) : text, stats);
+    }
+
+    /** Type du fichier d'après ses premiers octets. */
+    static String mediaType(byte[] b) {
+        if (b.length > 4 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F') {
+            return "application/pdf";
+        }
+        if (b.length > 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) {
+            return "image/jpeg";
+        }
+        if (b.length > 8 && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
+            return "image/png";
+        }
+        if (b.length > 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E'
+                && b[10] == 'B' && b[11] == 'P') {
+            return "image/webp";
+        }
+        return null;
     }
 
     private List<Line> matchAll(List<Parsed> parsed, UUID supplierId, UUID globalSupplierId) {

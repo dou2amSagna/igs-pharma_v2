@@ -408,14 +408,25 @@ const importLine = (l) => ({ code: l.code || '', barcode: l.barcode || '', name:
   refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0,
   // unités gratuites et TVA lues dans le fichier du grossiste
   free: l.free || 0, vat: l.vat === null || l.vat === undefined ? null : l.vat, filePublic: l.publicPrice || 0 });
+const previewOut = (r, aiUsed) => ({ head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
+  columns: r.columns || [], mapping: r.mapping || {}, lines: r.lines.map(importLine), aiUsed, ai: aiUsed, text: r.text || '', stats: r.stats });
+// photo ou PDF (même scanné) lu par l'assistant IA réglé dans la console : mêmes rapprochements, même contrôle avant l'entrée en stock
+const aiPreview = async (body) => previewOut(await java.post('/purchasing/deliveries/import/ai',
+  { base64: body.base64, fileName: body.fileName || null, supplierId: body.supplierId || null }), true);
 route('POST', '/supply/import/preview', async ({ body }) => {
+  if (body.kind === 'image' || (body.kind === 'pdf' && body.useAi === true)) return aiPreview(body);
   // fournisseur déjà choisi : ses codes article reconnaissent les lignes
-  const r = await java.post('/purchasing/deliveries/import/preview', body.kind === 'pdf'
-    ? { kind: 'pdf', base64: body.base64, supplierId: body.supplierId || null }
-    : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {}, supplierId: body.supplierId || null,
-      base64: body.base64 || null, fileName: body.fileName || null });
-  return { head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
-    columns: r.columns || [], mapping: r.mapping || {}, lines: r.lines.map(importLine), aiUsed: false, ai: false, text: r.text || '', stats: r.stats };
+  try {
+    const r = await java.post('/purchasing/deliveries/import/preview', body.kind === 'pdf'
+      ? { kind: 'pdf', base64: body.base64, supplierId: body.supplierId || null }
+      : { kind: 'csv', rows: (body.rows || []).map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))), mapping: body.mapping || {}, supplierId: body.supplierId || null,
+        base64: body.base64 || null, fileName: body.fileName || null });
+    return previewOut(r, false);
+  } catch (e) {
+    // PDF illisible par la lecture automatique (scanné, format inconnu) : relecture par l'IA si la pharmacie y a accès
+    if (body.kind === 'pdf' && body.aiAllowed && e.status === 400) return aiPreview(body);
+    throw e;
+  }
 });
 route('POST', '/supply/match', async ({ body }) => ({
   lines: (await java.post('/purchasing/deliveries/import/match' + (body.supplierId ? '?supplierId=' + encodeURIComponent(body.supplierId) : ''),

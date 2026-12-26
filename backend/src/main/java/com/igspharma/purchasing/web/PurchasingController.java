@@ -199,6 +199,12 @@ public class PurchasingController {
         return deliveryImport.preview(req);
     }
 
+    @Operation(summary = "Lire par l'assistant IA la photo ou le PDF (même scanné) d'un BL ou d'une facture, et rapprocher les lignes du catalogue, sans rien enregistrer")
+    @PostMapping("/deliveries/import/ai")
+    public com.igspharma.purchasing.DeliveryImportService.Preview importAi(@RequestBody com.igspharma.purchasing.DeliveryImportService.AiPreviewRequest req) {
+        return deliveryImport.previewAi(req);
+    }
+
     @Operation(summary = "Rapprocher des libellés ou des codes du catalogue (suggestions) ; fournisseur indiqué : ses codes article sont reconnus")
     @PostMapping("/deliveries/import/match")
     public List<com.igspharma.purchasing.DeliveryImportService.Line> importMatch(@RequestParam(required = false) UUID supplierId,

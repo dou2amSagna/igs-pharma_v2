@@ -4,21 +4,23 @@
       <div v-if="!chat.length" class="aiHello">
         <span class="aiLogo"><AppIcon name="sparkle" :size="26" /></span>
         <b>Bonjour {{ firstName }}, je suis l'assistant IA d'IGS Pharma.</b>
-        <small>{{ info.ai ? 'Posez votre question : chiffres de la pharmacie, stock, conseils, rédaction de messages… Je ne vois que les données autorisées pour votre rôle.' : 'Je réponds aux questions sur les ventes, le stock, les péremptions, les fournisseurs et les caisses, et je vous guide dans le logiciel.' }}</small>
+        <small>{{ info.ai ? 'Posez votre question : chiffres de la pharmacie (ventes, stock, péremptions, caisses, fournisseurs), commande à préparer, où trouver une fonction, contenus d\'IGS Dico. Je ne vois que les données autorisées pour votre rôle et je ne modifie rien.' : 'Je vous guide dans le logiciel (où trouver une fonction, comment faire une action) à partir de l\'aide intégrée.' }}</small>
         <div class="aiSugg"><button v-for="s in info.suggestions" :key="s" @click="send(s)">{{ s }}</button></div>
       </div>
       <div v-for="(msg, i) in chat" :key="i" class="aiMsg" :class="msg.role">
         <span v-if="msg.role === 'assistant'" class="aiAv"><AppIcon name="sparkle" :size="14" /></span>
         <div class="aiBubble"><div v-if="msg.role === 'assistant'" v-html="renderMd(msg.content)"></div><span v-else style="white-space:pre-wrap">{{ msg.content }}</span>
-          <div v-if="msg.role === 'assistant'" class="aiTools"><small>{{ msg.ai ? 'IA Claude' : 'Assistant intégré' }}</small><button title="Copier" @click.stop="copy(msg.content)"><AppIcon name="list" :size="12" /></button></div></div>
+          <div v-if="msg.ai && msg.sources && msg.sources.length" class="aiSrc">Voir : <a v-for="s in msg.sources" :key="s.path" href="#" class="aiLink" :data-to="s.path">{{ s.title }}</a></div>
+          <small v-if="msg.notice" class="aiNotice">{{ msg.notice }}</small>
+          <div v-if="msg.role === 'assistant'" class="aiTools"><small>{{ msg.ai ? 'Assistant IA' : 'Aide intégrée' }}</small><button title="Copier" @click.stop="copy(msg.content)"><AppIcon name="list" :size="12" /></button></div></div>
       </div>
       <div v-if="busy" class="aiMsg assistant"><span class="aiAv"><AppIcon name="sparkle" :size="14" /></span><div class="aiBubble dots"><i></i><i></i><i></i></div></div>
     </div>
     <div class="aiInput">
-      <textarea ref="inp" v-model="draft" rows="1" :placeholder="info.ai ? 'Demandez ce que vous voulez…' : 'Ex. : quels produits vont périmer ?'" @keydown.enter.exact.prevent="send()" @input="grow"></textarea>
+      <textarea ref="inp" v-model="draft" rows="1" :placeholder="info.ai ? 'Ex. : quel est mon chiffre d\'affaires de la semaine ?' : 'Ex. : où se trouve la clôture de caisse ?'" @keydown.enter.exact.prevent="send()" @input="grow"></textarea>
       <button class="aiSend" :disabled="busy || !draft.trim()" title="Envoyer" @click="send()"><AppIcon name="chevr" :size="18" /></button>
     </div>
-    <div class="aiFoot"><small>{{ info.ai ? 'Réponses générées par l\'IA : vérifiez les informations importantes.' : 'IA Claude non activée : réponses de l\'assistant intégré.' }}</small><button v-if="chat.length" class="linkBtn" @click="reset">Nouvelle conversation</button></div>
+    <div class="aiFoot"><small>{{ info.ai ? 'Réponses générées par l\'IA à partir des données de la pharmacie : vérifiez les informations importantes.' : 'Assistant IA non activé pour la pharmacie : réponses tirées de l\'aide intégrée.' }}</small><button v-if="chat.length" class="linkBtn" @click="reset">Nouvelle conversation</button></div>
   </div>
 </template>
 
@@ -52,7 +54,7 @@ async function send(text) {
   draft.value = ''; grow(); busy.value = true; scroll();
   try {
     const r = await api.post('/assistant/ask', { messages: chat.value.map((m) => ({ role: m.role, content: m.content })) });
-    chat.value.push({ role: 'assistant', content: r.answer, ai: r.ai });
+    chat.value.push({ role: 'assistant', content: r.answer, ai: r.ai, notice: r.notice || '', sources: r.sources || [] });
   } catch (e) {
     chat.value.push({ role: 'assistant', content: 'Désolé, je n\'ai pas pu répondre : ' + e.message, ai: false });
   }
@@ -91,6 +93,13 @@ onMounted(async () => { info.value = await api.get('/assistant/info').catch(() =
 .aiBubble :deep(p:last-child) { margin-bottom: 0; }
 .aiBubble :deep(ul) { margin: 4px 0 6px; padding-left: 18px; }
 .aiBubble :deep(a) { color: var(--price); font-weight: 700; }
+.aiBubble :deep(.aiTableWrap) { overflow-x: auto; margin: 4px 0 6px; }
+.aiBubble :deep(table) { border-collapse: collapse; font-size: 12.5px; }
+.aiBubble :deep(th), .aiBubble :deep(td) { border: 1px solid var(--line2); padding: 3px 7px; text-align: left; white-space: nowrap; }
+.aiBubble :deep(th) { background: var(--card); }
+.aiSrc { margin-top: 6px; font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.aiSrc a { color: var(--price); font-weight: 700; }
+.aiNotice { display: block; margin-top: 6px; color: var(--warn-ink); font-size: 11.5px; }
 .aiTools { display: flex; align-items: center; gap: 6px; margin-top: 4px; opacity: .55; }
 .aiTools button { border: none; background: none; cursor: pointer; color: inherit; padding: 0; display: flex; }
 .dots { display: flex; gap: 4px; padding: 13px; }

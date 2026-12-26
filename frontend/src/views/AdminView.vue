@@ -115,7 +115,7 @@ const securityLinks = computed(() => {
   const out = [];
   if (session.isAdmin && session.has('hrspace')) out.push({ to: '/hr?tab=emp&access=1', label: 'Accès du personnel', icon: 'lock', desc: 'Postes autorisés et horaires d\'ouverture : empêche de travailler en dehors de la pharmacie.' });
   if (session.has('offline')) out.push({ to: '/offline', label: 'Caisse hors ligne', icon: 'refresh', desc: 'Postes qui vendent pendant une coupure (jusqu\'à 72 h), codes PIN, journal.' });
-  if (session.isAdmin) out.push({ to: '/procurement?tab=ai', label: 'Réglages IA', icon: 'sparkle', desc: 'Clé de l\'IA Claude pour l\'assistant, la lecture des factures et les commandes.' });
+  if (session.isAdmin) out.push({ to: '/procurement?tab=ai', label: 'Assistant IA', icon: 'sparkle', desc: 'État et consommation du mois : assistant, lecture des BL, relecture des commandes (réglé par IGS Pharma).' });
   return out;
 });
 </script>
