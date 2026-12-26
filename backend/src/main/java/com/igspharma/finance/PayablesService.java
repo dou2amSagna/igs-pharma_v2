@@ -18,6 +18,8 @@ import com.igspharma.finance.domain.SupplierInvoice;
 import com.igspharma.finance.domain.SupplierInvoiceRepository;
 import com.igspharma.finance.domain.SupplierPayment;
 import com.igspharma.finance.domain.SupplierPaymentRepository;
+import com.igspharma.finance.domain.SupplierSettlement;
+import com.igspharma.finance.domain.SupplierSettlementRepository;
 import com.igspharma.pos.DocumentNumberService;
 import com.igspharma.purchasing.SupplierService;
 import com.igspharma.purchasing.domain.Delivery;
@@ -50,6 +52,7 @@ public class PayablesService {
 
     private final SupplierInvoiceRepository invoices;
     private final SupplierPaymentRepository payments;
+    private final SupplierSettlementRepository settlements;
     private final SupplierRepository suppliers;
     private final DeliveryRepository deliveries;
     private final SupplierService supplierService;
@@ -124,6 +127,29 @@ public class PayablesService {
                 .filter(i -> i.getDeliveryIds() != null && i.getDeliveryIds().contains(deliveryId)).findFirst();
     }
 
+    /**
+     * Facture d'un BL validé : celle qui le porte déjà, sinon une facture créée pour ce seul BL (n° du BL du
+     * fournisseur, ou n° interne du BL si celui-ci est déjà pris), datée du jour de livraison, aux totaux du BL.
+     */
+    @Transactional
+    public SupplierInvoice invoiceForDelivery(UUID deliveryId) {
+        SupplierInvoice existing = invoiceOfDelivery(deliveryId).orElse(null);
+        if (existing != null) {
+            return existing;
+        }
+        Delivery d = deliveries.findById(deliveryId).orElseThrow(() -> ApiException.notFound("BL"));
+        if (d.getStatus() != DeliveryStatus.VALIDATED) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "BL " + d.getNumber() + " non validé");
+        }
+        Supplier s = supplierService.load(d.getSupplierId());
+        String ref = d.getSupplierReference() == null ? "" : d.getSupplierReference().trim();
+        String number = ref.isEmpty() || invoices.existsBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(s.getId(),
+                ref, SupplierInvoiceStatus.CANCELLED) ? d.getNumber() : ref;
+        LocalDate date = d.getDeliveredOn() != null ? d.getDeliveredOn() : LocalDate.now();
+        return load(create(new SupplierInvoiceRequest(s.getId(), number, date, null, null, null, d.getTotalHt(),
+                d.getTotalVat(), List.of(d.getId()), false, null, null)).id());
+    }
+
     /** Paiement d'une facture et ce que deviendra ce paiement si l'achat est supprimé. */
     public record PaymentUndo(UUID id, LocalDate date, String method, long amount, String reference, String effect,
                               String blocker) {
@@ -147,6 +173,17 @@ public class PayablesService {
             for (SupplierPayment p : payments.findByInvoiceIdOrderByPaymentDate(i.getId())) {
                 String effect;
                 String blocker = null;
+                SupplierSettlement group = p.getSettlementId() == null ? null : settlements.findById(p.getSettlementId()).orElse(null);
+                if (group != null) {
+                    // un seul chèque ou virement pour plusieurs factures : on ne le défait pas pour un seul BL
+                    blocker = "Payé par le règlement groupé " + group.getNumber()
+                            + (group.getSupplierInvoiceNumber() == null ? "" : " (facture " + group.getSupplierInvoiceNumber() + ")")
+                            + " avec d'autres BL : annulez d'abord ce règlement (Factures fournisseurs › Règlements groupés)";
+                    blockers.add(blocker);
+                    list.add(new PaymentUndo(p.getId(), p.getPaymentDate(), p.getMethod().name(), p.getAmount(), p.getReference(),
+                            "Part du règlement groupé " + group.getNumber(), blocker));
+                    continue;
+                }
                 switch (p.getMethod()) {
                     case CHEQUE -> {
                         Cheque c = p.getChequeId() == null ? null : treasury.cheque(p.getChequeId());
@@ -429,6 +466,7 @@ public class PayablesService {
                 i.getDeliveryIds().isEmpty() ? 0 : i.getTotalTtc() - i.getDeliveriesTotal(), i.isOpeningBalance(),
                 i.getAttachmentMediaId(), i.getNotes(),
                 ps.stream().map(p -> new SupplierPaymentResponse(p.getId(), p.getInvoiceId(), p.getPaymentDate(), p.getAmount(),
-                        p.getMethod(), p.getBankAccountId(), p.getChequeId(), p.getReference(), p.getCreatedBy())).toList());
+                        p.getMethod(), p.getBankAccountId(), p.getChequeId(), p.getReference(), p.getCreatedBy(),
+                        p.getSettlementId())).toList());
     }
 }

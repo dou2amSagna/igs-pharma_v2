@@ -58,6 +58,7 @@ public class FinanceController {
 
     private final TreasuryService treasury;
     private final PayablesService payables;
+    private final com.igspharma.finance.SupplierSettlementService settlements;
     private final PayerBillingService payerBilling;
     private final FinanceReportService reports;
     private final OpeningBalanceService openings;
@@ -238,6 +239,45 @@ public class FinanceController {
     @PostMapping("/supplier-invoices/{id}/cancel")
     public FinanceDtos.SupplierInvoiceResponse cancelInvoice(@PathVariable UUID id) {
         return payables.cancel(id);
+    }
+
+    // ------------------------------------------- règlements groupés (facture récapitulative)
+
+    @Operation(summary = "Régler en une fois les BL et factures d'un fournisseur (facture récapitulative, tout ou partie)")
+    @PreAuthorize(WRITE)
+    @PostMapping("/supplier-settlements")
+    @ResponseStatus(HttpStatus.CREATED)
+    public FinanceDtos.SettlementResponse createSettlement(@Valid @RequestBody FinanceDtos.SettlementRequest req) {
+        return settlements.create(req);
+    }
+
+    @PreAuthorize(READ)
+    @GetMapping("/supplier-settlements")
+    public PageResponse<FinanceDtos.SettlementResponse> settlements(@RequestParam(required = false) UUID supplierId,
+                                                                   @RequestParam(defaultValue = "0") int page,
+                                                                   @RequestParam(defaultValue = "30") int size) {
+        return settlements.search(supplierId, PageRequest.of(page, Math.min(size, 100)));
+    }
+
+    @PreAuthorize(READ)
+    @GetMapping("/supplier-settlements/{id}")
+    public FinanceDtos.SettlementResponse settlement(@PathVariable UUID id) {
+        return settlements.get(id);
+    }
+
+    @Operation(summary = "Joindre ou compléter la facture récapitulative du fournisseur")
+    @PreAuthorize(WRITE)
+    @PostMapping("/supplier-settlements/{id}/document")
+    public FinanceDtos.SettlementResponse attachSettlement(@PathVariable UUID id,
+                                                           @Valid @RequestBody FinanceDtos.SettlementAttachRequest req) {
+        return settlements.attach(id, req);
+    }
+
+    @Operation(summary = "Annuler un règlement groupé (paiements retirés, chèque annulé ou virement contre-passé)")
+    @PreAuthorize(WRITE)
+    @PostMapping("/supplier-settlements/{id}/cancel")
+    public FinanceDtos.SettlementResponse cancelSettlement(@PathVariable UUID id, @Valid @RequestBody FinanceDtos.CancelRequest req) {
+        return settlements.cancel(id, req.reason());
     }
 
     @Operation(summary = "Dettes fournisseurs (factures dues, échues, BL non facturés)")
