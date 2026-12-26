@@ -28,6 +28,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -233,6 +234,14 @@ public class FinanceController {
     @PostMapping("/supplier-invoices/{id}/payments")
     public FinanceDtos.SupplierInvoiceResponse payInvoice(@PathVariable UUID id, @Valid @RequestBody FinanceDtos.SupplierPaymentRequest req) {
         return payables.pay(id, req);
+    }
+
+    @Operation(summary = "Corriger la TVA (le TTC ne change pas), le n° ou l'échéance d'une facture fournisseur")
+    @PreAuthorize(WRITE)
+    @PatchMapping("/supplier-invoices/{id}")
+    public FinanceDtos.SupplierInvoiceEditResponse editInvoice(@PathVariable UUID id,
+                                                               @Valid @RequestBody FinanceDtos.SupplierInvoiceEditRequest req) {
+        return payables.edit(id, req);
     }
 
     @PreAuthorize(WRITE)

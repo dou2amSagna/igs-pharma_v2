@@ -122,6 +122,16 @@ public final class FinanceDtos {
                                           List<SupplierPaymentResponse> payments) {
     }
 
+    @Schema(description = "Correction d'une facture fournisseur ; un champ absent reste inchangé. La TVA change sans "
+            + "toucher au TTC (le HT suit) : les montants dus et payés ne bougent pas.")
+    public record SupplierInvoiceEditRequest(@Size(max = 60) String supplierInvoiceNumber, @Min(0) Long totalVat,
+                                             LocalDate dueDate) {
+    }
+
+    /** Facture corrigée et, si besoin, un avertissement pour l'écran (TVA différente de celle des BL…). */
+    public record SupplierInvoiceEditResponse(SupplierInvoiceResponse invoice, String note) {
+    }
+
     public record SupplierPaymentRequest(LocalDate paymentDate, @Positive long amount, @NotNull SupplierPaymentMethod method,
                                          UUID bankAccountId, Integer chequeNumber, @Size(max = 60) String reference) {
     }

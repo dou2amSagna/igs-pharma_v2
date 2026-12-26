@@ -41,7 +41,7 @@
         <button v-if="row.Kind === 'bl'" class="rowBtn" title="Détail du BL" @click="view(row.DeliveryID)"><AppIcon name="eye" :size="14" /></button>
         <button v-else class="rowBtn" title="Détail et paiements" @click="openInvoice(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
         <button v-if="row.Rest > 0 && session.canWrite('purchases')" class="rowBtn" title="Payer" @click="pay(row)"><AppIcon name="wallet" :size="14" /></button>
-        <button v-if="row.Kind !== 'bl' && session.canWrite('purchases')" class="rowBtn" title="TVA et échéance" @click="setVat(row)"><b style="font-size:10px">TVA</b></button>
+        <button v-if="session.canWrite('purchases') && row.Origin !== 'Reprise'" class="rowBtn" :title="row.Kind === 'bl' ? 'Saisir la facture du fournisseur : n°, TVA, échéance' : 'TVA, n° et échéance de la facture'" @click="setVat(row)"><b style="font-size:10px">TVA</b></button>
       </template>
     </DataTable>
   </template>
@@ -789,12 +789,20 @@ async function newInvoice() {
   const r = await ui.run('Enregistrement...', () => api.post('/purchases/invoices', { ...f, total: num(f.total), vatAmount: num(f.vatAmount) }));
   if (r) { ui.toast('Facture enregistrée.'); tab.value = 'inv'; loadInv(); }
 }
+/** TVA (le TTC ne change pas, le HT suit), n° et échéance de la facture ; pour un BL sans facture : saisie de sa facture. */
 async function setVat(row) {
-  const f = await ui.form({ title: 'TVA de la facture ' + (row.InvoiceNo || row.PurchaseID), icon: 'wallet', okLabel: 'Enregistrer',
-    fields: [{ key: 'vatAmount', label: `dont TVA (total ${m(row.Total)})`, type: 'number', value: row.TaxAmount }, { key: 'invoiceNo', label: 'N° de facture', value: row.InvoiceNo || '' }, { key: 'dueDate', label: 'Échéance', type: 'date', value: row.Due }] });
+  const bl = row.Kind === 'bl';
+  const f = await ui.form({ title: (bl ? 'Facture du BL ' : 'TVA de la facture ') + (bl ? row.BLs : row.InvoiceNo || row.PurchaseID), icon: 'wallet', okLabel: 'Enregistrer',
+    message: (bl ? 'Le BL reçoit sa facture, réglée ensuite comme les autres. ' : '') + `Total TTC ${m(row.Total)} inchangé : le HT suit la TVA saisie. Montants dus et payés inchangés.`,
+    fields: [{ key: 'invoiceNo', label: 'N° de facture du fournisseur *', value: row.InvoiceNo || '', required: true },
+      { key: 'vatAmount', label: `dont TVA (sur ${m(row.Total)} TTC) *`, type: 'number', value: row.TaxAmount, required: true },
+      { key: 'dueDate', label: 'Échéance', type: 'date', value: row.Due }] });
   if (!f) return;
-  const ok = await ui.run('Enregistrement...', async () => { await api.post('/purchases/' + encodeURIComponent(row.PurchaseID) + '/vat', { ...f, vatAmount: num(f.vatAmount) }); return true; });
-  if (ok) loadInv();
+  const r = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(row.PurchaseID) + '/vat', { ...f, vatAmount: num(f.vatAmount) }));
+  if (!r) return;
+  ui.toast(bl ? 'Facture enregistrée pour le BL.' : 'Facture mise à jour.');
+  loadInv();
+  if (r.note) ui.ask({ title: 'TVA à vérifier', message: r.note, icon: 'alert', buttons: [{ label: 'Compris', value: true, cls: 'primary' }] });
 }
 async function correctPay(x) {
   const f = await ui.form({ title: 'Corriger le paiement', icon: 'edit', okLabel: 'Corriger',

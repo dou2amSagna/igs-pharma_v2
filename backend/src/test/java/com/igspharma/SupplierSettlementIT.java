@@ -21,11 +21,15 @@ import com.igspharma.purchasing.DeliveryService;
 import com.igspharma.purchasing.PurchaseEntryService;
 import com.igspharma.purchasing.PurchasingDtos;
 import com.igspharma.purchasing.SupplierService;
+import com.igspharma.security.JwtService;
 import com.igspharma.support.IntegrationTest;
+import com.igspharma.support.TestTokens;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -38,6 +42,7 @@ import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 
 /**
  * Règlement groupé : la facture récapitulative d'un fournisseur (quinzaine) payée en une fois, en partie puis en totalité,
@@ -56,6 +61,8 @@ class SupplierSettlementIT extends IntegrationTest {
     @Autowired SupplierService suppliers;
     @Autowired DeliveryService deliveries;
     @Autowired PurchaseEntryService purchases;
+    @Autowired MockMvc mvc;
+    @Autowired JwtService jwtService;
 
     private Tenant demo;
     private String recap;
@@ -185,6 +192,76 @@ class SupplierSettlementIT extends IntegrationTest {
 
         assertThat(as(owner, () -> settlements.search(sup.id(), PageRequest.of(0, 10))).content())
                 .extracting(FinanceDtos.SettlementResponse::status).containsExactlyInAnyOrder("ACTIVE", "CANCELLED");
+    }
+
+    /** Bouton « TVA » : TVA corrigée à TTC constant, n° et échéance ; règlement groupé qui suit ; garde-fous ; droits. */
+    @Test
+    void invoiceVatNumberAndDueDateCorrected() throws Exception {
+        SellerContext owner = seller("titulaire");
+        String k = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        recap = "RECT-" + k;
+        var sup = as(owner, () -> suppliers.save(null, new PurchasingDtos.SupplierRequest("TV-" + k, "Grossiste TVA " + k,
+                null, null, null, null, null, null, null, 30, null, true, null, null)));
+        UUID pid = as(owner, () -> catalog.create(new CatalogDtos.ProductRequest("TV Produit " + k, null, null, null, null, null,
+                null, null, null, null, null, null, false, null, 1000L, 1500L, false, 1, null, null, 0, 0, true, null,
+                List.of(), null)).id());
+        UUID bl = bl(owner, sup.id(), pid, "TVA" + k, today.minusDays(5), 10);
+        var inv = as(owner, () -> payables.create(new FinanceDtos.SupplierInvoiceRequest(sup.id(), "TVA" + k, today.minusDays(5),
+                null, null, null, 10_000, 0, List.of(bl), false, null, null)));
+        var free = as(owner, () -> payables.create(new FinanceDtos.SupplierInvoiceRequest(sup.id(), "HC" + k, today.minusDays(2),
+                null, null, null, 5_000, 0, List.of(), false, null, null)));
+        var st = as(owner, () -> settlements.create(request(sup.id(), List.of(inv.id()), List.of(), 4_000,
+                SupplierPaymentMethod.CASH, null)));
+
+        // TVA corrigée : TTC et payé inchangés, HT suit ; le règlement groupé suit ; la TVA des BL (0) est signalée
+        var r = as(owner, () -> payables.edit(inv.id(), new FinanceDtos.SupplierInvoiceEditRequest("FAC-" + k, 1_525L,
+                today.plusDays(20))));
+        assertThat(r.invoice().totalTtc()).isEqualTo(10_000);
+        assertThat(r.invoice().totalVat()).isEqualTo(1_525);
+        assertThat(r.invoice().totalHt()).isEqualTo(8_475);
+        assertThat(r.invoice().paidAmount()).isEqualTo(4_000);
+        assertThat(r.invoice().status()).isEqualTo(SupplierInvoiceStatus.PARTIAL);
+        assertThat(r.invoice().supplierInvoiceNumber()).isEqualTo("FAC-" + k);
+        assertThat(r.invoice().dueDate()).isEqualTo(today.plusDays(20));
+        assertThat(r.note()).contains("TVA des BL : 0 F");
+        var followed = as(owner, () -> settlements.get(st.id()));
+        assertThat(followed.totalVat()).isEqualTo(1_525);
+        assertThat(followed.totalHt()).isEqualTo(8_475);
+        assertThat(followed.totalTtc()).isEqualTo(10_000);
+        // champs absents : rien ne change, pas d'erreur
+        assertThat(as(owner, () -> payables.edit(inv.id(), new FinanceDtos.SupplierInvoiceEditRequest(null, null, null)))
+                .invoice().totalVat()).isEqualTo(1_525);
+
+        // garde-fous : TVA au-delà du TTC, n° déjà pris, n° vide, échéance avant la facture, facture annulée
+        assertThatThrownBy(() -> as(owner, () -> payables.edit(inv.id(), new FinanceDtos.SupplierInvoiceEditRequest(null, 10_001L, null))))
+                .isInstanceOf(ApiException.class).hasMessageContaining("supérieure");
+        assertThatThrownBy(() -> as(owner, () -> payables.edit(inv.id(), new FinanceDtos.SupplierInvoiceEditRequest("HC" + k, null, null))))
+                .isInstanceOf(ApiException.class).hasMessageContaining("déjà enregistrée");
+        assertThatThrownBy(() -> as(owner, () -> payables.edit(inv.id(), new FinanceDtos.SupplierInvoiceEditRequest("  ", null, null))))
+                .isInstanceOf(ApiException.class).hasMessageContaining("obligatoire");
+        assertThatThrownBy(() -> as(owner, () -> payables.edit(inv.id(), new FinanceDtos.SupplierInvoiceEditRequest(null, null,
+                today.minusDays(6))))).isInstanceOf(ApiException.class).hasMessageContaining("précéder");
+        var hc = as(owner, () -> payables.edit(free.id(), new FinanceDtos.SupplierInvoiceEditRequest(null, 500L, null)));
+        assertThat(hc.invoice().totalHt()).isEqualTo(4_500);
+        assertThat(hc.note()).contains("hors commande");
+        as(owner, () -> payables.cancel(free.id()));
+        assertThatThrownBy(() -> as(owner, () -> payables.edit(free.id(), new FinanceDtos.SupplierInvoiceEditRequest(null, 0L, null))))
+                .isInstanceOf(ApiException.class).hasMessageContaining("annulée");
+
+        // HTTP : PATCH réservé au droit finance:write
+        UUID userId = UUID.randomUUID();
+        String reader = TestTokens.app(jwtService, demo.getId(), demo.getCode(), userId, List.of("finance:read"));
+        String writer = TestTokens.app(jwtService, demo.getId(), demo.getCode(), userId, List.of("finance:write"));
+        String body = "{\"totalVat\":0}";
+        assertThat(mvc.perform(patch("/api/v1/finance/supplier-invoices/" + inv.id()).header("Authorization", reader)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andReturn().getResponse().getStatus()).isEqualTo(403);
+        var res = mvc.perform(patch("/api/v1/finance/supplier-invoices/" + inv.id()).header("Authorization", writer)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andReturn().getResponse();
+        assertThat(res.getStatus()).isEqualTo(200);
+        assertThat(res.getContentAsString()).contains("\"totalVat\":0").contains("\"totalHt\":10000");
+        assertThat(mvc.perform(patch("/api/v1/finance/supplier-invoices/" + inv.id()).header("Authorization", writer)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"totalVat\":-1}")).andReturn().getResponse().getStatus())
+                .isEqualTo(400);
     }
 
     private FinanceDtos.SettlementRequest request(UUID supplierId, List<UUID> invoiceIds, List<UUID> deliveryIds, long amount,

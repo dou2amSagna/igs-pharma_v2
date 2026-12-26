@@ -230,15 +230,32 @@ route('POST', '/purchases/:id/delete', async ({ params, body }) => {
   return {};
 });
 
-/** Facture à payer : la facture elle-même (ligne de l'onglet Factures fournisseurs), celle du BL, sinon créée pour ce BL. */
-async function invoiceFor(purchaseId) {
+/**
+ * Facture à payer : la facture elle-même (ligne de l'onglet Factures fournisseurs), celle du BL, sinon créée pour ce BL
+ * (n° et échéance de `init` s'ils sont donnés, sinon n° du BL chez le fournisseur et son délai de paiement).
+ */
+async function invoiceFor(purchaseId, init = {}) {
   const { invs, map } = await invoicesByDelivery();
   const own = invs.find((i) => i.id === purchaseId);
   if (own) return own;
   if (map[purchaseId]) return map[purchaseId];
   const d = await java.get('/purchasing/deliveries/' + purchaseId);
-  return java.post('/finance/supplier-invoices', { supplierId: d.supplierId, supplierInvoiceNumber: d.supplierReference || d.number, invoiceDate: day(d.deliveredOn) || today(), totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false });
+  return java.post('/finance/supplier-invoices', { supplierId: d.supplierId, supplierInvoiceNumber: init.number || d.supplierReference || d.number, invoiceDate: day(d.deliveredOn) || today(), dueDate: init.dueDate || null, totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false });
 }
+
+/**
+ * Bouton « TVA » : TVA de la facture (le TTC ne change pas, le HT suit), n° de facture du fournisseur et échéance.
+ * Un BL encore sans facture reçoit la sienne. La réponse signale une TVA différente de celle des BL (déclarations).
+ */
+route('POST', '/purchases/:id/vat', async ({ params, body }) => {
+  const number = String(body.invoiceNo ?? '').trim() || null;
+  const raw = String(body.vatAmount ?? '').trim();
+  const vat = raw === '' ? null : Math.round(Number(raw));
+  if (vat !== null && !(Number.isFinite(vat) && vat >= 0)) throw new Error('TVA : montant positif ou nul attendu.');
+  const inv = await invoiceFor(params.id, { number }); // échéance posée (et vérifiée) par la correction ci-dessous
+  const r = await java.patch('/finance/supplier-invoices/' + inv.id, { supplierInvoiceNumber: number, totalVat: vat, dueDate: body.dueDate || null });
+  return { invoiceId: r.invoice.id, note: r.note || '' };
+});
 
 route('POST', '/purchases/:id/pay', async ({ params, body }) => {
   const inv = await invoiceFor(params.id);
