@@ -44,7 +44,7 @@ const groups = computed(() => (props.part === 'supply'
       { k: 'prep', label: 'Préparation de commande', icon: 'chart' },
       { k: 'orders', label: 'Bons de commande', icon: 'list' }
     ] },
-    session.isAdmin && { label: 'IA', tabs: [{ k: 'ai', label: 'Aide à la commande (IA)', icon: 'sparkle' }] }
+    session.isAdmin && { label: 'IA', tabs: [{ k: 'ai', label: 'Assistant IA', icon: 'sparkle' }] }
   ]
   : [
     { label: 'Réceptionner', tabs: [

@@ -82,5 +82,3 @@ route('POST', '/supply/orders/:id/receive', async ({ params, body }) => {
   return { purchaseId: d.number };
 });
 
-// assistant IA de l'ancienne version : non porté en v2
-route('GET', '/supply/ai-config', async () => ({ configured: false, enabled: false, model: '' }));

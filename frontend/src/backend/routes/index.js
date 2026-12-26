@@ -11,6 +11,7 @@ import './inventories.js';
 import './productAlerts.js';
 import './purchases.js';
 import './supply.js';
+import './assistant.js';
 import './finance.js';
 import './insurance.js';
 import './admin.js';
