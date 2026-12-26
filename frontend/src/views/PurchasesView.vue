@@ -25,19 +25,29 @@
       <div class="sumChip">Dû aux fournisseurs<b>{{ m(inv.totals.due) }}</b></div>
       <div class="sumChip">En retard<b style="color:var(--danger)">{{ m(inv.totals.late) }}</b></div>
       <div class="sumChip">À payer sous 7 jours<b>{{ m(inv.totals.within7) }}</b></div>
+      <button class="btn secondary sm groupsBtn" title="Factures récapitulatives payées en une fois" @click="groups = { openId: '' }"><AppIcon name="list" :size="14" />Règlements groupés</button>
     </div>
     <div class="seg mb14"><button v-for="f in INV_FILTERS" :key="f[0]" :class="{ on: invFilter === f[0] }" @click="invFilter = f[0]; loadInv()">{{ f[1] }}</button></div>
     <div v-if="!inv" class="skel" style="height:300px"></div>
-    <DataTable v-else :rows="inv.rows" :columns="invCols" export-name="Factures_fournisseurs" empty-icon="cart">
-      <template #cell-InvoiceNo="{ row }"><b>{{ row.InvoiceNo || row.PurchaseID }}</b><span v-if="row.Origin === 'invoice'" class="pill" style="margin-left:5px">hors commande</span></template>
+    <DataTable v-else :rows="inv.rows" :columns="invCols" export-name="Factures_fournisseurs" empty-icon="cart" date-presets>
+      <!-- sélection filtrée (fournisseur, période…) : totaux HT, TVA, TTC et règlement en une fois -->
+      <template #summary="{ rows: sel, narrowed, filters }">
+        <InvoiceSelectionBar v-if="narrowed && sel.length" :rows="sel" :filters="filters" :can-settle="session.canWrite('purchases')" @settle="openSettle" />
+        <p v-else-if="!narrowed" class="fHint mb14">Facture récapitulative du fournisseur (par quinzaine, par mois) ? Bouton « Filtres » : choisissez le fournisseur et la période (raccourcis 1re / 2e quinzaine) ; le total HT, TVA et TTC de la sélection s'affiche, avec « Régler la sélection » pour tout payer en une fois.</p>
+      </template>
+      <template #cell-InvoiceNo="{ row }"><b>{{ row.InvoiceNo || row.BLs || row.PurchaseID }}</b><span v-if="row.Kind === 'bl'" class="pill" style="margin-left:5px" title="BL validé encore sans facture du fournisseur">BL sans facture</span><span v-else-if="row.Origin === 'invoice'" class="pill" style="margin-left:5px">hors commande</span><template v-if="row.InvoiceNo && row.BLs && row.BLs !== row.InvoiceNo"><br><small class="sub">{{ row.BLs }}</small></template></template>
       <template #cell-State="{ row }"><span class="pill" :class="row.State === 'Payée' ? 'ok' : row.State === 'En retard' ? 'warn' : ''">{{ row.State }}<template v-if="row.DaysLate"> ({{ row.DaysLate }} j)</template></span></template>
       <template #actions="{ row }">
-        <button class="rowBtn" title="Détail et paiements" @click="openInvoice(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
+        <button v-if="row.Kind === 'bl'" class="rowBtn" title="Détail du BL" @click="view(row.DeliveryID)"><AppIcon name="eye" :size="14" /></button>
+        <button v-else class="rowBtn" title="Détail et paiements" @click="openInvoice(row.PurchaseID)"><AppIcon name="eye" :size="14" /></button>
         <button v-if="row.Rest > 0 && session.canWrite('purchases')" class="rowBtn" title="Payer" @click="pay(row)"><AppIcon name="wallet" :size="14" /></button>
-        <button v-if="session.canWrite('purchases')" class="rowBtn" title="TVA et échéance" @click="setVat(row)"><b style="font-size:10px">TVA</b></button>
+        <button v-if="session.canWrite('purchases') && row.Origin !== 'Reprise'" class="rowBtn" :title="row.Kind === 'bl' ? 'Saisir la facture du fournisseur : n°, TVA, échéance' : 'TVA, n° et échéance de la facture'" @click="setVat(row)"><b style="font-size:10px">TVA</b></button>
       </template>
     </DataTable>
   </template>
+
+  <SupplierSettleModal v-if="settle" :rows="settle.rows" :period-from="settle.periodFrom" :period-to="settle.periodTo" :accounts="accounts" @close="settle = null" @done="settled" />
+  <SettlementsModal v-if="groups" :open-id="groups.openId" :can-write="session.canWrite('purchases')" :owner="owner" @close="groups = null" @changed="loadInv(); load()" />
 
   <div v-if="tab === 'in' && drafts.length" class="draftBox mb14">
     <div class="draftHead"><AppIcon name="doc" :size="16" /><b>Brouillons de BL ({{ drafts.length }})</b><span class="fHint">Saisies mises de côté : reprenez-les là où vous vous êtes arrêté. Rien n'est en stock tant que le BL n'est pas enregistré.</span></div>
@@ -120,9 +130,10 @@
     <h4 style="margin:12px 0 6px">Paiements</h4>
     <p v-if="!invDetail.payments.length" class="fHint">Aucun paiement.</p>
     <div v-for="x in invDetail.payments" :key="x.PayID" class="tRow" :style="{ opacity: x.Cancelled === 'YES' ? .5 : 1 }">
-      <span class="tl">{{ fmtDate(x.Date) }} · {{ x.Mode }}{{ x.AccountName ? ' (' + x.AccountName + ')' : '' }}{{ x.Reference ? ' · ' + x.Reference : '' }}<template v-if="x.Cancelled === 'YES'"> · annulé : {{ x.CancelReason }}</template><br v-if="x.Note"><small v-if="x.Note" style="color:var(--muted)">{{ x.Note }}</small></span>
+      <span class="tl">{{ fmtDate(x.Date) }} · {{ x.Mode }}{{ x.AccountName ? ' (' + x.AccountName + ')' : '' }}{{ x.Reference ? ' · ' + x.Reference : '' }}<template v-if="x.Cancelled === 'YES'"> · annulé : {{ x.CancelReason }}</template><span v-if="x.SettlementID" class="pill info">règlement groupé</span><br v-if="x.Note"><small v-if="x.Note" style="color:var(--muted)">{{ x.Note }}</small></span>
       <span style="display:flex;gap:6px;align-items:center"><b>{{ m(x.Amount) }}</b>
-        <template v-if="owner && x.Cancelled !== 'YES'"><button class="btn ghost sm" @click="correctPay(x)">Corriger</button><button class="btn ghost sm" @click="cancelPay(x)">Annuler</button></template></span>
+        <button v-if="x.SettlementID" class="btn ghost sm" @click="groups = { openId: x.SettlementID }">Voir le règlement</button>
+        <template v-else-if="owner && x.Cancelled !== 'YES'"><button class="btn ghost sm" @click="correctPay(x)">Corriger</button><button class="btn ghost sm" @click="cancelPay(x)">Annuler</button></template></span>
     </div>
   </AppModal>
 
@@ -387,6 +398,9 @@ import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import StatusPill from '../components/StatusPill.vue';
 import ProductModal from '../components/ProductModal.vue';
+import InvoiceSelectionBar from '../components/purchasing/InvoiceSelectionBar.vue';
+import SupplierSettleModal from '../components/purchasing/SupplierSettleModal.vue';
+import SettlementsModal from '../components/purchasing/SettlementsModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -415,6 +429,19 @@ const inv = ref(null);
 const invFilter = ref('due');
 const invDetail = ref(null);
 const accounts = ref([]);
+// règlement en une fois d'une sélection (facture récapitulative) et liste des règlements groupés
+const settle = ref(null);
+const groups = ref(null);
+async function openSettle(sel) {
+  await loadAccounts();
+  settle.value = sel;
+}
+function settled(s) {
+  settle.value = null;
+  ui.toast('Règlement ' + s.Number + ' enregistré : ' + m(s.Amount) + ' pour ' + s.Lines.filter((l) => l.Settled > 0).length + ' BL / facture(s).');
+  loadInv();
+  load();
+}
 // correction d'une ligne de BL enregistré
 const fix = ref(null);
 const FIX_REASONS = ['Quantité mal saisie', 'Mauvais article choisi', 'Code fournisseur erroné', 'Gratuités oubliées', 'Ligne en double'];
@@ -481,11 +508,13 @@ function productCreated(r) {
   if (!num(ln.qty)) ln.qty = 1;
   focusQty(lines.indexOf(ln));
 }
+// factures fournisseurs et BL encore sans facture (n° du BL sous la facture ; HT masqué, toujours exporté)
 const invCols = [
-  { key: 'InvoiceNo', label: 'Facture' }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
+  { key: 'InvoiceNo', label: 'Facture' }, { key: 'BLs', label: 'BL', hidden: true }, { key: 'Date', label: 'Date', format: fmtDate }, { key: 'SupplierName', label: 'Fournisseur' },
+  { key: 'Subtotal', label: 'Total HT', num: true, format: (v) => m(v), hidden: true },
   { key: 'Total', label: 'Total', num: true, format: (v) => m(v) }, { key: 'TaxAmount', label: 'dont TVA', num: true, format: (v) => m(v) },
   { key: 'PaidAmount', label: 'Payé', num: true, format: (v) => m(v) }, { key: 'Rest', label: 'Reste', num: true, format: (v) => m(v) },
-  { key: 'Due', label: 'Échéance', format: fmtDate }, { key: 'State', label: 'Statut' }
+  { key: 'Due', label: 'Échéance', format: fmtDate, date: true }, { key: 'State', label: 'Statut' }
 ];
 // colonnes resserrées : date et auteur sous le n° d'achat, facture sous le fournisseur, HT et TVA sous le TTC (masquées,
 // toujours cherchables, filtrables et exportées)
@@ -760,12 +789,20 @@ async function newInvoice() {
   const r = await ui.run('Enregistrement...', () => api.post('/purchases/invoices', { ...f, total: num(f.total), vatAmount: num(f.vatAmount) }));
   if (r) { ui.toast('Facture enregistrée.'); tab.value = 'inv'; loadInv(); }
 }
+/** TVA (le TTC ne change pas, le HT suit), n° et échéance de la facture ; pour un BL sans facture : saisie de sa facture. */
 async function setVat(row) {
-  const f = await ui.form({ title: 'TVA de la facture ' + (row.InvoiceNo || row.PurchaseID), icon: 'wallet', okLabel: 'Enregistrer',
-    fields: [{ key: 'vatAmount', label: `dont TVA (total ${m(row.Total)})`, type: 'number', value: row.TaxAmount }, { key: 'invoiceNo', label: 'N° de facture', value: row.InvoiceNo || '' }, { key: 'dueDate', label: 'Échéance', type: 'date', value: row.Due }] });
+  const bl = row.Kind === 'bl';
+  const f = await ui.form({ title: (bl ? 'Facture du BL ' : 'TVA de la facture ') + (bl ? row.BLs : row.InvoiceNo || row.PurchaseID), icon: 'wallet', okLabel: 'Enregistrer',
+    message: (bl ? 'Le BL reçoit sa facture, réglée ensuite comme les autres. ' : '') + `Total TTC ${m(row.Total)} inchangé : le HT suit la TVA saisie. Montants dus et payés inchangés.`,
+    fields: [{ key: 'invoiceNo', label: 'N° de facture du fournisseur *', value: row.InvoiceNo || '', required: true },
+      { key: 'vatAmount', label: `dont TVA (sur ${m(row.Total)} TTC) *`, type: 'number', value: row.TaxAmount, required: true },
+      { key: 'dueDate', label: 'Échéance', type: 'date', value: row.Due }] });
   if (!f) return;
-  const ok = await ui.run('Enregistrement...', async () => { await api.post('/purchases/' + encodeURIComponent(row.PurchaseID) + '/vat', { ...f, vatAmount: num(f.vatAmount) }); return true; });
-  if (ok) loadInv();
+  const r = await ui.run('Enregistrement...', () => api.post('/purchases/' + encodeURIComponent(row.PurchaseID) + '/vat', { ...f, vatAmount: num(f.vatAmount) }));
+  if (!r) return;
+  ui.toast(bl ? 'Facture enregistrée pour le BL.' : 'Facture mise à jour.');
+  loadInv();
+  if (r.note) ui.ask({ title: 'TVA à vérifier', message: r.note, icon: 'alert', buttons: [{ label: 'Compris', value: true, cls: 'primary' }] });
 }
 async function correctPay(x) {
   const f = await ui.form({ title: 'Corriger le paiement', icon: 'edit', okLabel: 'Corriger',
@@ -1124,6 +1161,7 @@ onMounted(async () => {
 
 <style scoped>
 .seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.groupsBtn { align-self: center; margin-left: auto; }
 .seg button { border: 1px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 10px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
 .seg button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
 input.exp-ok { border-color: var(--ok-ink, #1a7f37); }

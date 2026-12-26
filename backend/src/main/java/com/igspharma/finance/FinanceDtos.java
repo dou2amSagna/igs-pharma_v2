@@ -122,13 +122,58 @@ public final class FinanceDtos {
                                           List<SupplierPaymentResponse> payments) {
     }
 
+    @Schema(description = "Correction d'une facture fournisseur ; un champ absent reste inchangé. La TVA change sans "
+            + "toucher au TTC (le HT suit) : les montants dus et payés ne bougent pas.")
+    public record SupplierInvoiceEditRequest(@Size(max = 60) String supplierInvoiceNumber, @Min(0) Long totalVat,
+                                             LocalDate dueDate) {
+    }
+
+    /** Facture corrigée et, si besoin, un avertissement pour l'écran (TVA différente de celle des BL…). */
+    public record SupplierInvoiceEditResponse(SupplierInvoiceResponse invoice, String note) {
+    }
+
     public record SupplierPaymentRequest(LocalDate paymentDate, @Positive long amount, @NotNull SupplierPaymentMethod method,
                                          UUID bankAccountId, Integer chequeNumber, @Size(max = 60) String reference) {
     }
 
     public record SupplierPaymentResponse(UUID id, UUID invoiceId, LocalDate paymentDate, long amount,
                                           SupplierPaymentMethod method, UUID bankAccountId, UUID chequeId,
-                                          String reference, String createdBy) {
+                                          String reference, String createdBy, UUID settlementId) {
+    }
+
+    // -------------------------------------------- règlements groupés (facture récapitulative)
+
+    @Schema(description = "Règlement groupé : factures et BL d'un fournisseur payés en une fois (tout ou partie)")
+    public record SettlementRequest(@NotNull UUID supplierId,
+                                    @Schema(description = "Factures fournisseurs couvertes") List<UUID> invoiceIds,
+                                    @Schema(description = "BL validés sans facture : une facture par BL est créée")
+                                    List<UUID> deliveryIds,
+                                    @Positive long amount, LocalDate paymentDate, @NotNull SupplierPaymentMethod method,
+                                    UUID bankAccountId, Integer chequeNumber, @Size(max = 60) String reference,
+                                    @Schema(description = "N° de la facture récapitulative du fournisseur")
+                                    @Size(max = 60) String supplierInvoiceNumber, LocalDate invoiceDate,
+                                    LocalDate periodFrom, LocalDate periodTo, UUID attachmentMediaId,
+                                    @Size(max = 1000) String notes) {
+    }
+
+    /** Facture couverte par un règlement groupé, et la part réglée par ce règlement. */
+    public record SettlementLine(UUID invoiceId, String number, String supplierInvoiceNumber, LocalDate invoiceDate,
+                                 List<String> deliveryNumbers, long totalHt, long totalVat, long totalTtc, long settled,
+                                 long remaining, SupplierInvoiceStatus status) {
+    }
+
+    public record SettlementResponse(UUID id, String number, UUID supplierId, String supplierName,
+                                     String supplierInvoiceNumber, LocalDate invoiceDate, LocalDate periodFrom,
+                                     LocalDate periodTo, UUID attachmentMediaId, long totalHt, long totalVat,
+                                     long totalTtc, long amount, LocalDate paymentDate, SupplierPaymentMethod method,
+                                     UUID bankAccountId, UUID chequeId, Integer chequeNumber, String reference,
+                                     String notes, String status, String cancelReason, Instant createdAt,
+                                     String createdBy, List<SettlementLine> lines) {
+    }
+
+    @Schema(description = "Facture récapitulative jointe après coup (fichier, n°, date)")
+    public record SettlementAttachRequest(UUID attachmentMediaId, @Size(max = 60) String supplierInvoiceNumber,
+                                          LocalDate invoiceDate) {
     }
 
     @Schema(description = "Dette fournisseur : factures restant dues et BL validés non encore facturés")

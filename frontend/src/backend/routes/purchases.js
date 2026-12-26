@@ -230,12 +230,32 @@ route('POST', '/purchases/:id/delete', async ({ params, body }) => {
   return {};
 });
 
-async function invoiceFor(purchaseId) {
-  const { map } = await invoicesByDelivery();
+/**
+ * Facture à payer : la facture elle-même (ligne de l'onglet Factures fournisseurs), celle du BL, sinon créée pour ce BL
+ * (n° et échéance de `init` s'ils sont donnés, sinon n° du BL chez le fournisseur et son délai de paiement).
+ */
+async function invoiceFor(purchaseId, init = {}) {
+  const { invs, map } = await invoicesByDelivery();
+  const own = invs.find((i) => i.id === purchaseId);
+  if (own) return own;
   if (map[purchaseId]) return map[purchaseId];
   const d = await java.get('/purchasing/deliveries/' + purchaseId);
-  return java.post('/finance/supplier-invoices', { supplierId: d.supplierId, supplierInvoiceNumber: d.supplierReference || d.number, invoiceDate: day(d.deliveredOn) || today(), totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false });
+  return java.post('/finance/supplier-invoices', { supplierId: d.supplierId, supplierInvoiceNumber: init.number || d.supplierReference || d.number, invoiceDate: day(d.deliveredOn) || today(), dueDate: init.dueDate || null, totalHt: d.totalHt, totalVat: d.totalVat, deliveryIds: [d.id], autoMatchDeliveries: false });
 }
+
+/**
+ * Bouton « TVA » : TVA de la facture (le TTC ne change pas, le HT suit), n° de facture du fournisseur et échéance.
+ * Un BL encore sans facture reçoit la sienne. La réponse signale une TVA différente de celle des BL (déclarations).
+ */
+route('POST', '/purchases/:id/vat', async ({ params, body }) => {
+  const number = String(body.invoiceNo ?? '').trim() || null;
+  const raw = String(body.vatAmount ?? '').trim();
+  const vat = raw === '' ? null : Math.round(Number(raw));
+  if (vat !== null && !(Number.isFinite(vat) && vat >= 0)) throw new Error('TVA : montant positif ou nul attendu.');
+  const inv = await invoiceFor(params.id, { number }); // échéance posée (et vérifiée) par la correction ci-dessous
+  const r = await java.patch('/finance/supplier-invoices/' + inv.id, { supplierInvoiceNumber: number, totalVat: vat, dueDate: body.dueDate || null });
+  return { invoiceId: r.invoice.id, note: r.note || '' };
+});
 
 route('POST', '/purchases/:id/pay', async ({ params, body }) => {
   const inv = await invoiceFor(params.id);
@@ -254,28 +274,59 @@ export async function validateOrDiscard(d, opts) {
 }
 
 /* -------------------------------------------------------------- factures fournisseurs */
-function invoiceRow(i) {
+const daysLate = (due) => Math.round((Date.parse(today()) - Date.parse(due)) / 86400000);
+const addDays = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+function invoiceRow(i, bls = {}) {
   const due = day(i.dueDate);
   const late = i.remaining > 0 && due && due < today();
   return {
-    PurchaseID: alias(i.number, i.id), InvoiceID: i.id, InvoiceNo: i.supplierInvoiceNumber, Date: day(i.invoiceDate), SupplierID: i.supplierId, SupplierName: i.supplierName,
-    Total: i.totalTtc, TaxAmount: i.totalVat, PaidAmount: i.paidAmount, Rest: i.remaining, Due: due, PaymentStatus: STATE[i.status] || i.status,
+    PurchaseID: alias(i.number, i.id), InvoiceID: i.id, DeliveryID: '', Kind: 'invoice', InvoiceNo: i.supplierInvoiceNumber, Date: day(i.invoiceDate), SupplierID: i.supplierId, SupplierName: i.supplierName,
+    Subtotal: i.totalHt, Total: i.totalTtc, TaxAmount: i.totalVat, PaidAmount: i.paidAmount, Rest: i.remaining, Due: due, PaymentStatus: STATE[i.status] || i.status,
     State: i.status === 'PAID' ? 'Payée' : late ? 'En retard' : i.status === 'PARTIAL' ? 'Partiellement payée' : 'À payer',
-    DaysLate: late ? Math.round((Date.parse(today()) - Date.parse(due)) / 86400000) : 0, Origin: i.openingBalance ? 'Reprise' : 'Facture'
+    DaysLate: late ? daysLate(due) : 0, Origin: i.openingBalance ? 'Reprise' : 'Facture',
+    BLs: (i.deliveryIds || []).map((d) => bls[d]).filter(Boolean).join(', ')
   };
 }
+/** BL validé sans facture : dû au fournisseur pour son montant, échéance = livraison + délai de paiement du fournisseur. */
+function deliveryDebtRow(d, terms) {
+  const date = day(d.deliveredOn) || dt(d.validatedAt).slice(0, 10);
+  const due = date ? addDays(date, Number(terms) || 0) : '';
+  const late = d.totalTtc > 0 && due && due < today();
+  return {
+    PurchaseID: alias(d.number, d.id), InvoiceID: '', DeliveryID: d.id, Kind: 'bl', InvoiceNo: d.supplierReference || '', Date: date, SupplierID: d.supplierId, SupplierName: d.supplierName,
+    Subtotal: d.totalHt, Total: d.totalTtc, TaxAmount: d.totalVat, PaidAmount: 0, Rest: d.totalTtc, Due: due, PaymentStatus: 'Unpaid',
+    State: late ? 'En retard' : 'À payer', DaysLate: late ? daysLate(due) : 0, Origin: 'BL', BLs: d.number
+  };
+}
+/**
+ * Dettes fournisseurs : factures (non annulées) et BL validés encore sans facture, pour qu'une sélection (fournisseur,
+ * période) donne tous les BL reçus, facturés ou non.
+ */
 route('GET', '/purchases/invoices', async ({ query }) => {
-  const rows = (await java.all('/finance/supplier-invoices', {}, 100, 10)).filter((i) => i.status !== 'CANCELLED').map(invoiceRow);
+  const [invs, dels, sups] = await Promise.all([
+    java.all('/finance/supplier-invoices', {}, 100, 10),
+    java.all('/purchasing/deliveries', { status: 'VALIDATED' }, 100, 10).catch(() => []),
+    allSuppliers().catch(() => [])
+  ]);
+  const live = invs.filter((i) => i.status !== 'CANCELLED');
+  const invoiced = new Set(live.flatMap((i) => i.deliveryIds || []));
+  const bls = Object.fromEntries(dels.map((d) => [d.id, d.number]));
+  const terms = Object.fromEntries(sups.map((s) => [s.id, s.paymentTermsDays]));
+  const rows = live.map((i) => invoiceRow(i, bls)).concat(dels.filter((d) => !invoiced.has(d.id) && d.totalTtc > 0).map((d) => deliveryDebtRow(d, terms[d.supplierId])));
+  rows.sort((a, b) => String(b.Date).localeCompare(String(a.Date)));
   const f = query.filter || 'due';
   const shown = rows.filter((r) => f === 'all' || (f === 'paid' ? r.PaymentStatus === 'Paid' : f === 'late' ? r.State === 'En retard' : r.Rest > 0));
   const open = rows.filter((r) => r.Rest > 0);
-  return { rows: shown, totals: { due: open.reduce((a, r) => a + r.Rest, 0), late: open.filter((r) => r.State === 'En retard').reduce((a, r) => a + r.Rest, 0), within: open.filter((r) => r.State !== 'En retard').reduce((a, r) => a + r.Rest, 0) } };
+  const in7 = addDays(today(), 7);
+  const sum = (l) => l.reduce((a, r) => a + r.Rest, 0);
+  return { rows: shown, totals: { due: sum(open), late: sum(open.filter((r) => r.State === 'En retard')), within7: sum(open.filter((r) => r.State !== 'En retard' && r.Due && r.Due <= in7)) } };
 });
 
 route('POST', '/purchases/invoices', async ({ body }) => {
   const total = Math.round(Number(body.total) || 0);
   const vat = Math.round(Number(body.vatAmount) || 0);
-  await java.post('/finance/supplier-invoices', { supplierId: body.supplierId, supplierInvoiceNumber: body.invoiceNo, invoiceDate: body.date || today(), dueDate: body.due || null, totalHt: total - vat, totalVat: vat, autoMatchDeliveries: true, notes: body.notes || null });
+  // facture hors commande (service, frais…) : aucun BL rattaché
+  await java.post('/finance/supplier-invoices', { supplierId: body.supplierId, supplierInvoiceNumber: body.invoiceNo, invoiceDate: body.date || today(), dueDate: body.dueDate || body.due || null, totalHt: total - vat, totalVat: vat, autoMatchDeliveries: false, notes: body.notes || null });
   return {};
 });
 
@@ -284,9 +335,47 @@ route('GET', '/purchases/:id/detail', async ({ params }) => {
   try { i = await java.get('/finance/supplier-invoices/' + params.id); } catch (e) { i = await invoiceFor(params.id); }
   return {
     purchase: invoiceRow(i),
-    payments: (i.payments || []).map((p) => ({ PayID: p.id, Date: day(p.paymentDate), Amount: p.amount, Mode: PAY_FR[p.method] || p.method, Reference: p.reference || '', AccountName: '', Note: '', Cancelled: 'NO', CancelReason: '' }))
+    payments: (i.payments || []).map((p) => ({ PayID: p.id, Date: day(p.paymentDate), Amount: p.amount, Mode: PAY_FR[p.method] || p.method, Reference: p.reference || '', AccountName: '', Note: '', Cancelled: 'NO', CancelReason: '', SettlementID: p.settlementId || '' }))
   };
 });
+
+/* ---------------------------------------- règlements groupés (facture récapitulative du fournisseur) */
+// Les BL et factures d'un fournisseur sur une quinzaine, un mois ou une période, payés en une fois (tout ou partie) :
+// un seul chèque ou virement, réparti du plus ancien au plus récent ; facture du fournisseur jointe.
+const settlementRow = (s) => ({
+  SettlementID: s.id, Number: s.number, SupplierID: s.supplierId, SupplierName: s.supplierName, RecapNo: s.supplierInvoiceNumber || '',
+  RecapDate: day(s.invoiceDate), PeriodFrom: day(s.periodFrom), PeriodTo: day(s.periodTo),
+  AttachmentURL: s.attachmentMediaId ? '/api/v1/media/' + s.attachmentMediaId + '/content' : '',
+  Subtotal: s.totalHt, TaxAmount: s.totalVat, Total: s.totalTtc, Amount: s.amount, Date: day(s.paymentDate),
+  Mode: PAY_FR[s.method] || s.method, Method: s.method, AccountID: s.bankAccountId || '', ChequeNo: s.chequeNumber || '', Reference: s.reference || '',
+  Notes: s.notes || '', Status: s.status, State: s.status === 'CANCELLED' ? 'Annulé' : 'Enregistré', CancelReason: s.cancelReason || '',
+  CreatedBy: s.createdBy || '', CreatedAt: dt(s.createdAt), Count: (s.lines || []).length,
+  Lines: (s.lines || []).map((l) => ({ InvoiceID: l.invoiceId, Number: l.number, InvoiceNo: l.supplierInvoiceNumber, Date: day(l.invoiceDate),
+    BLs: (l.deliveryNumbers || []).join(', '), Subtotal: l.totalHt, TaxAmount: l.totalVat, Total: l.totalTtc, Settled: l.settled, Rest: l.remaining,
+    State: l.status === 'PAID' ? 'Payée' : l.status === 'PARTIAL' ? 'Partiellement payée' : l.status === 'CANCELLED' ? 'Annulée' : 'À payer' }))
+});
+route('GET', '/purchases/settlements', async ({ query }) => ({
+  rows: (await java.all('/finance/supplier-settlements', query.supplierId ? { supplierId: query.supplierId } : {}, 100, 5)).map(settlementRow)
+}));
+route('GET', '/purchases/settlements/:id', async ({ params }) => ({ settlement: settlementRow(await java.get('/finance/supplier-settlements/' + params.id)) }));
+route('POST', '/purchases/settlements', async ({ body }) => {
+  const s = await java.post('/finance/supplier-settlements', {
+    supplierId: body.supplierId, invoiceIds: body.invoiceIds || [], deliveryIds: body.deliveryIds || [],
+    amount: Math.round(Number(body.amount) || 0), paymentDate: body.date || today(), method: PAY[body.mode] || 'TRANSFER',
+    bankAccountId: body.accountId || null, chequeNumber: Number(body.chequeNumber) > 0 ? Math.round(Number(body.chequeNumber)) : null,
+    reference: String(body.reference || '').trim() || null, supplierInvoiceNumber: String(body.recapNo || '').trim() || null,
+    invoiceDate: body.recapDate || null, periodFrom: body.periodFrom || null, periodTo: body.periodTo || null,
+    attachmentMediaId: body.attachmentId || null, notes: String(body.notes || '').trim() || null
+  });
+  return { settlement: settlementRow(s) };
+});
+route('POST', '/purchases/settlements/:id/document', async ({ params, body }) => ({
+  settlement: settlementRow(await java.post('/finance/supplier-settlements/' + params.id + '/document', {
+    attachmentMediaId: body.attachmentId || null, supplierInvoiceNumber: String(body.recapNo || '').trim() || null, invoiceDate: body.recapDate || null }))
+}));
+route('POST', '/purchases/settlements/:id/cancel', async ({ params, body }) => ({
+  settlement: settlementRow(await java.post('/finance/supplier-settlements/' + params.id + '/cancel', { reason: String(body.reason || '').trim() }))
+}));
 
 route('GET', '/suppliers/:id/ledger', async ({ params }) => {
   const [s, invs, dels] = await Promise.all([

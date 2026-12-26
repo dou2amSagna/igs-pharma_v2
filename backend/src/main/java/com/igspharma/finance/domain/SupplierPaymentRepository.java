@@ -9,4 +9,8 @@ public interface SupplierPaymentRepository extends JpaRepository<SupplierPayment
     List<SupplierPayment> findByInvoiceIdOrderByPaymentDate(UUID invoiceId);
 
     List<SupplierPayment> findBySupplierIdOrderByPaymentDateDesc(UUID supplierId);
+
+    List<SupplierPayment> findBySettlementId(UUID settlementId);
+
+    List<SupplierPayment> findBySettlementIdIn(java.util.Collection<UUID> settlementIds);
 }

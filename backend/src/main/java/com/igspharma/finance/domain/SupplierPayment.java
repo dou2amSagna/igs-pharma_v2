@@ -35,6 +35,8 @@ public class SupplierPayment extends TenantScoped {
     private UUID bankAccountId;
     private UUID chequeId;
     private String reference;
+    /** Règlement groupé dont ce paiement est une part (null : paiement d'une seule facture). */
+    private UUID settlementId;
     @Column(nullable = false)
     private Instant createdAt = Instant.now();
     private String createdBy;

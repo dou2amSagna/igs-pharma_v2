@@ -18,6 +18,8 @@ import com.igspharma.finance.domain.SupplierInvoice;
 import com.igspharma.finance.domain.SupplierInvoiceRepository;
 import com.igspharma.finance.domain.SupplierPayment;
 import com.igspharma.finance.domain.SupplierPaymentRepository;
+import com.igspharma.finance.domain.SupplierSettlement;
+import com.igspharma.finance.domain.SupplierSettlementRepository;
 import com.igspharma.pos.DocumentNumberService;
 import com.igspharma.purchasing.SupplierService;
 import com.igspharma.purchasing.domain.Delivery;
@@ -50,6 +52,7 @@ public class PayablesService {
 
     private final SupplierInvoiceRepository invoices;
     private final SupplierPaymentRepository payments;
+    private final SupplierSettlementRepository settlements;
     private final SupplierRepository suppliers;
     private final DeliveryRepository deliveries;
     private final SupplierService supplierService;
@@ -124,6 +127,29 @@ public class PayablesService {
                 .filter(i -> i.getDeliveryIds() != null && i.getDeliveryIds().contains(deliveryId)).findFirst();
     }
 
+    /**
+     * Facture d'un BL validé : celle qui le porte déjà, sinon une facture créée pour ce seul BL (n° du BL du
+     * fournisseur, ou n° interne du BL si celui-ci est déjà pris), datée du jour de livraison, aux totaux du BL.
+     */
+    @Transactional
+    public SupplierInvoice invoiceForDelivery(UUID deliveryId) {
+        SupplierInvoice existing = invoiceOfDelivery(deliveryId).orElse(null);
+        if (existing != null) {
+            return existing;
+        }
+        Delivery d = deliveries.findById(deliveryId).orElseThrow(() -> ApiException.notFound("BL"));
+        if (d.getStatus() != DeliveryStatus.VALIDATED) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "BL " + d.getNumber() + " non validé");
+        }
+        Supplier s = supplierService.load(d.getSupplierId());
+        String ref = d.getSupplierReference() == null ? "" : d.getSupplierReference().trim();
+        String number = ref.isEmpty() || invoices.existsBySupplierIdAndSupplierInvoiceNumberIgnoreCaseAndStatusNot(s.getId(),
+                ref, SupplierInvoiceStatus.CANCELLED) ? d.getNumber() : ref;
+        LocalDate date = d.getDeliveredOn() != null ? d.getDeliveredOn() : LocalDate.now();
+        return load(create(new SupplierInvoiceRequest(s.getId(), number, date, null, null, null, d.getTotalHt(),
+                d.getTotalVat(), List.of(d.getId()), false, null, null)).id());
+    }
+
     /** Paiement d'une facture et ce que deviendra ce paiement si l'achat est supprimé. */
     public record PaymentUndo(UUID id, LocalDate date, String method, long amount, String reference, String effect,
                               String blocker) {
@@ -147,6 +173,17 @@ public class PayablesService {
             for (SupplierPayment p : payments.findByInvoiceIdOrderByPaymentDate(i.getId())) {
                 String effect;
                 String blocker = null;
+                SupplierSettlement group = p.getSettlementId() == null ? null : settlements.findById(p.getSettlementId()).orElse(null);
+                if (group != null) {
+                    // un seul chèque ou virement pour plusieurs factures : on ne le défait pas pour un seul BL
+                    blocker = "Payé par le règlement groupé " + group.getNumber()
+                            + (group.getSupplierInvoiceNumber() == null ? "" : " (facture " + group.getSupplierInvoiceNumber() + ")")
+                            + " avec d'autres BL : annulez d'abord ce règlement (Factures fournisseurs › Règlements groupés)";
+                    blockers.add(blocker);
+                    list.add(new PaymentUndo(p.getId(), p.getPaymentDate(), p.getMethod().name(), p.getAmount(), p.getReference(),
+                            "Part du règlement groupé " + group.getNumber(), blocker));
+                    continue;
+                }
                 switch (p.getMethod()) {
                     case CHEQUE -> {
                         Cheque c = p.getChequeId() == null ? null : treasury.cheque(p.getChequeId());
@@ -303,6 +340,85 @@ public class PayablesService {
         return get(invoiceId);
     }
 
+    /**
+     * Corrige la facture telle que le fournisseur l'a émise : sa TVA (le TTC ne change pas, le HT suit), son n° et son
+     * échéance. Les montants dus et payés ne bougent pas ; les règlements groupés qui la couvrent suivent (HT / TVA).
+     * La TVA des déclarations et de la comptabilité reste celle des BL : la réponse le signale quand elles diffèrent.
+     */
+    @Transactional
+    public FinanceDtos.SupplierInvoiceEditResponse edit(UUID invoiceId, FinanceDtos.SupplierInvoiceEditRequest req) {
+        SupplierInvoice i = load(invoiceId);
+        if (i.getStatus() == SupplierInvoiceStatus.CANCELLED) {
+            throw new ApiException(ErrorCode.CONFLICT, "Facture annulée : rien à corriger");
+        }
+        Map<String, Object> changes = new LinkedHashMap<>();
+        if (req.supplierInvoiceNumber() != null) {
+            String n = req.supplierInvoiceNumber().trim();
+            if (n.isEmpty()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "N° de facture obligatoire");
+            }
+            if (!n.equals(i.getSupplierInvoiceNumber())) {
+                checkNumberFree(supplierService.load(i.getSupplierId()), n, i.getId());
+                changes.put("numberBefore", i.getSupplierInvoiceNumber());
+                changes.put("numberAfter", n);
+                i.setSupplierInvoiceNumber(n);
+            }
+        }
+        if (req.totalVat() != null && req.totalVat() != i.getTotalVat()) {
+            long vat = req.totalVat();
+            if (vat > i.getTotalTtc()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "TVA de " + vat + " F supérieure au total de la facture ("
+                        + i.getTotalTtc() + " F TTC)");
+            }
+            if (i.isOpeningBalance()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Solde fournisseur repris à l'ouverture : il n'a pas de TVA");
+            }
+            long delta = vat - i.getTotalVat();
+            changes.put("vatBefore", i.getTotalVat());
+            changes.put("vatAfter", vat);
+            i.setTotalVat(vat);
+            i.setTotalHt(i.getTotalTtc() - vat);
+            for (SupplierSettlement st : settlements.search(i.getSupplierId(), Pageable.unpaged())) {
+                if (SupplierSettlement.ACTIVE.equals(st.getStatus()) && st.getInvoiceIds().contains(i.getId())) {
+                    st.setTotalVat(st.getTotalVat() + delta);
+                    st.setTotalHt(st.getTotalHt() - delta);
+                    settlements.save(st);
+                }
+            }
+        }
+        if (req.dueDate() != null && !req.dueDate().equals(i.getDueDate())) {
+            if (req.dueDate().isBefore(i.getInvoiceDate())) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "L'échéance ne peut pas précéder la date de la facture ("
+                        + i.getInvoiceDate().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")) + ")");
+            }
+            changes.put("dueBefore", String.valueOf(i.getDueDate()));
+            changes.put("dueAfter", req.dueDate().toString());
+            i.setDueDate(req.dueDate());
+        }
+        if (!changes.isEmpty()) {
+            invoices.save(i);
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("number", i.getNumber());
+            details.putAll(changes);
+            audit.record("SUPPLIER_INVOICE_EDITED", "SupplierInvoice", i.getId(), details);
+        }
+        return new FinanceDtos.SupplierInvoiceEditResponse(get(invoiceId), vatNote(i));
+    }
+
+    /** La TVA retenue par les déclarations vient des BL : avertit quand celle de la facture en diffère. */
+    private String vatNote(SupplierInvoice i) {
+        if (i.isOpeningBalance()) {
+            return null;
+        }
+        if (i.getDeliveryIds().isEmpty()) {
+            return i.getTotalVat() > 0 ? "Facture hors commande : sa TVA n'entre pas dans la déclaration de TVA, qui reprend "
+                    + "la TVA des BL et des dépenses" : null;
+        }
+        long blVat = deliveries.findAllById(i.getDeliveryIds()).stream().mapToLong(Delivery::getTotalVat).sum();
+        return blVat == i.getTotalVat() ? null : "TVA des BL : " + blVat + " F. Déclarations de TVA et comptabilité retiennent "
+                + "celle des BL : si elle est fausse, corrigez la ligne du BL (bouton « Corriger » du BL)";
+    }
+
     /** Solde d'ouverture d'un fournisseur (import des états financiers). */
     @Transactional
     public SupplierInvoice openingBalance(Supplier s, long amount, LocalDate date) {
@@ -429,6 +545,7 @@ public class PayablesService {
                 i.getDeliveryIds().isEmpty() ? 0 : i.getTotalTtc() - i.getDeliveriesTotal(), i.isOpeningBalance(),
                 i.getAttachmentMediaId(), i.getNotes(),
                 ps.stream().map(p -> new SupplierPaymentResponse(p.getId(), p.getInvoiceId(), p.getPaymentDate(), p.getAmount(),
-                        p.getMethod(), p.getBankAccountId(), p.getChequeId(), p.getReference(), p.getCreatedBy())).toList());
+                        p.getMethod(), p.getBankAccountId(), p.getChequeId(), p.getReference(), p.getCreatedBy(),
+                        p.getSettlementId())).toList());
     }
 }
