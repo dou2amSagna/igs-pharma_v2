@@ -28,7 +28,7 @@
         <commons-csv.version>1.14.1</commons-csv.version>
         <awssdk.version>2.59.11</awssdk.version>
         <bouncycastle.version>1.87</bouncycastle.version>
-        <openhtmltopdf.version>1.2.0</openhtmltopdf.version>
+        <openhtmltopdf.version>1.4.1</openhtmltopdf.version>
         <zxing.version>3.5.4</zxing.version>
         <archunit.version>1.4.1</archunit.version>
         <jacoco.version>0.8.13</jacoco.version>
