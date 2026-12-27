@@ -27,6 +27,7 @@
     <PageHead :title="cur.inventory.Title" :sub="cur.inventory.InvID + ' · ' + cur.inventory.KindLabel + (cur.inventory.Kind === 'dispensation' ? ' · délivrés du ' + fmtDate(cur.inventory.PeriodFrom) + ' au ' + fmtDate(cur.inventory.PeriodTo) : ' · ' + scopeLabel(cur.inventory))">
       <button class="btn ghost" @click="close"><AppIcon name="x" :size="15" />Liste</button>
       <button class="btn secondary" @click="exportXlsx"><AppIcon name="download" :size="15" />Excel</button>
+      <button v-if="st === 'Validated' && cur.owner" class="btn primary" @click="openReport(false)"><AppIcon name="doc" :size="15" />Rapport d'inventaire</button>
       <template v-if="canW">
         <button v-if="st === 'Draft'" class="btn primary" @click="act('start', 'Démarrer le comptage', 'Le stock de chaque lot est noté maintenant (« Début ») ; les rayons comptés sont verrouillés jusqu\'à la fin.')"><AppIcon name="play" :size="15" />Démarrer le comptage</button>
         <template v-if="st === 'Counting'">
@@ -268,9 +269,61 @@
       <button v-if="partly.length > 8" class="btn ghost sm" @click="partlyAll = !partlyAll">{{ partlyAll ? 'Réduire la liste' : 'Voir les ' + partly.length + ' articles' }}</button>
       <p class="fHint" style="margin:6px 0 0">Lots non comptés remis à zéro : {{ partlyLots }} lot(s) sur {{ partly.length }} article(s).</p>
     </div></div>
+    <!-- rapport d'inventaire : premier inventaire global, chiffres notés dans l'ancien logiciel (facultatifs) -->
+    <div v-if="reportBase && reportBase.legacyAsked" class="card" style="margin:10px 0"><div class="cardBody">
+      <b>Chiffres de l'ancien logiciel (facultatif)</b>
+      <p class="dlgText" style="margin:6px 0">Premier inventaire global de la pharmacie : notez les totaux affichés par l'ancien logiciel. Le rapport d'inventaire les compare au stock compté. Vous pourrez aussi les noter ou les corriger après la validation.</p>
+      <div class="legGrid">
+        <label>Ancien logiciel<input v-model="legacy.software" type="text" maxlength="80" placeholder="ex. PillTrack, Meditect, IGS v1"></label>
+        <label>Nombre de variétés<input v-model="legacy.varieties" type="number" min="0" step="1"></label>
+        <label>Quantité totale du stock<input v-model="legacy.quantity" type="number" min="0" step="any"></label>
+        <label>Prix public total (PPU)<input v-model="legacy.publicValue" type="number" min="0" step="1"></label>
+        <label>Prix de cession total (PCU)<input v-model="legacy.costValue" type="number" min="0" step="1"></label>
+        <label>Remarque<input v-model="legacy.note" type="text" maxlength="500" placeholder="ex. relevé du 30/11"></label>
+      </div>
+    </div></div>
+    <p v-else-if="reportBase && reportBase.previous" class="fHint">Le rapport d'inventaire comparera ce stock à celui de « {{ reportBase.previous.name }} », validé le {{ fmtDate(reportBase.previous.closedOn) }}.</p>
     <label v-if="cur.summary.overThreshold" class="switch"><input v-model="confirmGaps" type="checkbox"><span class="tr"></span>J'ai vérifié les produits dont l'écart dépasse le seuil</label>
     <template #footer><button class="btn primary" :disabled="dups.length > 0 && !confirmDups" :title="dups.length && !confirmDups ? 'Retirez les doublons ou confirmez-les' : ''" @click="validate"><AppIcon name="check" :size="15" />Valider</button></template>
   </AppModal>
+
+  <!-- rapport d'inventaire : résumé, puis PDF (au format des rapports, pour le comptable) -->
+  <AppModal v-if="rep" title="Rapport d'inventaire" icon="doc" size="lg" @close="rep = null">
+    <p v-if="rep.justValidated" class="dlgText"><b>Inventaire validé.</b> Le rapport reste disponible sur cet inventaire (bouton « Rapport d'inventaire ») : vous pouvez le retélécharger quand vous voulez.</p>
+    <p class="fHint" style="margin:0 0 8px">{{ rep.data.campaign.name }} · {{ rep.data.campaign.kindLabel }} · {{ rep.data.campaign.scopeLabel }}</p>
+    <div class="repGrid">
+      <div v-for="k in repKpis" :key="k.l" class="repKpi"><small>{{ k.l }}</small><b :style="{ color: k.bad ? 'var(--danger)' : '' }">{{ k.v }}</b><small>{{ k.s }}</small></div>
+    </div>
+    <h4 class="repH">Dates de péremption</h4>
+    <div v-for="b in repFig.expiry.buckets" :key="b.key" class="expRow">
+      <span>{{ b.label }}</span>
+      <span class="expBar"><i :style="{ width: expWidth(b) + '%', background: EXP_COLOR[b.key] || 'var(--brand)' }"></i></span>
+      <span class="num">{{ pctTxt(expPct(b)) }}</span>
+      <span class="num fHint" style="margin:0">{{ b.lots }} lot(s) · {{ m(b.cost) }}</span>
+    </div>
+    <p class="fHint" style="margin:6px 0 0">{{ expiryLine }}</p>
+    <template v-if="repCmp.source !== 'PARTIAL'">
+      <h4 class="repH">{{ repCmp.source === 'LEGACY' ? 'Comparaison avec l\'ancien logiciel' : repCmp.source === 'INVENTORY' ? 'Comparaison avec le dernier inventaire global' : 'Comparaison' }}</h4>
+      <p v-if="repCmp.source === 'NONE'" class="fHint" style="margin:0">Premier inventaire global : pas d'inventaire global précédent, et les chiffres de l'ancien logiciel ne sont pas notés.</p>
+      <div v-else class="tScroll"><table class="dt compact">
+        <thead><tr><th></th><th class="num">Cet inventaire</th><th class="num">{{ repCmp.source === 'LEGACY' ? repCmp.name : repCmp.name + (repCmp.closedOn ? ' (' + fmtDate(repCmp.closedOn) + ')' : '') }}</th><th class="num">Écart</th></tr></thead>
+        <tbody><tr v-for="r in repCmp.rows" :key="r.key"><td>{{ r.label }}</td><td class="num">{{ cmpVal(r, r.current) }}</td><td class="num">{{ r.previous === null ? 'non noté' : cmpVal(r, r.previous) }}</td>
+          <td class="num"><b :style="{ color: r.delta > 0 ? 'var(--price)' : r.delta < 0 ? 'var(--danger)' : '' }">{{ r.delta === null ? '-' : (r.delta > 0 ? '+' : '') + cmpVal(r, r.delta) + (r.deltaPct === null ? '' : ' (' + (r.deltaPct > 0 ? '+' : '') + pctTxt(r.deltaPct) + ')') }}</b></td></tr></tbody>
+      </table></div>
+      <button v-if="rep.base && rep.base.legacyAsked && canW" class="btn ghost sm" style="margin-top:6px" @click="editLegacy"><AppIcon name="edit" :size="14" />{{ repCmp.source === 'LEGACY' ? 'Modifier' : 'Noter' }} les chiffres de l'ancien logiciel</button>
+    </template>
+    <p v-if="repFig.pricesAt === 'NOW'" class="fHint" style="margin:8px 0 0">Inventaire validé avant la mise en place du rapport : valeurs calculées aux prix actuels des articles.</p>
+    <template #footer>
+      <button class="btn secondary" @click="viewPdf"><AppIcon name="eye" :size="15" />Voir le PDF</button>
+      <button class="btn secondary" @click="dlPdf"><AppIcon name="download" :size="15" />Télécharger</button>
+      <button class="btn secondary" @click="mailPdf"><AppIcon name="mail" :size="15" />E-mail</button>
+      <button class="btn wa" @click="waReport"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
+    </template>
+  </AppModal>
+  <div v-if="pdfUrl" class="pdfBack" @mousedown.self="closePdf"><div class="pdfModal">
+    <div class="pdfHead"><b>Rapport d'inventaire</b><span class="rowFlex" style="gap:6px"><button class="btn sm secondary" @click="printPdf"><AppIcon name="print" :size="14" />Imprimer</button><button class="btn sm secondary" @click="closePdf">Fermer</button></span></div>
+    <iframe :src="pdfUrl" title="Rapport d'inventaire"></iframe>
+  </div></div>
 </template>
 
 <script setup>
@@ -283,7 +336,8 @@ import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { useScanner } from '../stores/scanner.js';
-import { api } from '../api.js';
+import { api, fetchBlob } from '../api.js';
+import { downloadBlob } from '../utils/share.js';
 import { money, num, fmtNum, fmtDate } from '../utils/format.js';
 import { stockLabel } from '../utils/packaging.js';
 import { exportObjects } from '../utils/excel.js';
@@ -547,10 +601,118 @@ async function disconnect(c) {
 }
 async function validate() {
   const changes = cur.value.summary.rackChanges.filter((rc) => rackSel.value.includes(rc.productId));
-  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes, confirmDuplicates: confirmDups.value }));
-  if (r) { validateOpen.value = false; ui.toast(`Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate(); open(cur.value.inventory.InvID); }
+  const id = cur.value.inventory.InvID;
+  const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(id)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes, confirmDuplicates: confirmDups.value,
+    legacy: reportBase.value && reportBase.value.legacyAsked ? legacy.value : null }));
+  if (r) {
+    validateOpen.value = false; ui.toast(`Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate();
+    await open(id);
+    // le résumé et le rapport s'affichent tout de suite ; ils restent disponibles sur l'inventaire validé
+    openReport(true);
+  }
 }
-watch(validateOpen, (v) => { if (v && cur.value) { rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; confirmDups.value = false; partlyAll.value = false; } });
+// rapport d'inventaire : chiffres de l'ancien logiciel proposés au premier inventaire global
+const reportBase = ref(null);
+const emptyLegacy = () => ({ software: '', varieties: '', quantity: '', publicValue: '', costValue: '', note: '' });
+const legacy = ref(emptyLegacy());
+const fromLegacy = (l) => ({ ...emptyLegacy(), ...Object.fromEntries(Object.entries(l || {}).filter(([k]) => k in emptyLegacy()).map(([k, v]) => [k, v ?? ''])) });
+watch(validateOpen, (v) => {
+  if (v && cur.value) {
+    rackSel.value = cur.value.summary.rackChanges.map((x) => x.productId); confirmGaps.value = false; confirmDups.value = false; partlyAll.value = false;
+    reportBase.value = null; legacy.value = emptyLegacy();
+    api.get(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/report-base`).then((b) => { reportBase.value = b; legacy.value = fromLegacy(b.legacy); }).catch(() => {});
+  }
+});
+
+// ---------------------------------------------------------------- rapport d'inventaire
+const rep = ref(null);
+const repFig = computed(() => (rep.value ? rep.value.data.figures : {}));
+const repCmp = computed(() => (rep.value ? rep.value.data.comparison : {}));
+const EXP_COLOR = { EXPIRED: '#b91c1c', M3: '#ea580c', M6: '#d97706', NONE: '#9ca3af' };
+const pctTxt = (v) => (v === null || v === undefined ? '-' : String(Math.round(Number(v) * 10) / 10).replace('.', ',') + ' %');
+const byValue = computed(() => Number(repFig.value.costValue) > 0);
+const expPct = (b) => (byValue.value ? b.pctValue : b.pctQty);
+const expWidth = (b) => {
+  const max = Math.max(0, ...repFig.value.expiry.buckets.map((x) => Number(expPct(x)) || 0));
+  return max > 0 ? Math.round(((Number(expPct(b)) || 0) / max) * 100) : 0;
+};
+const repKpis = computed(() => {
+  const f = repFig.value;
+  const e = f.expiry || {};
+  return [
+    { l: 'Comptages', v: fmtNum(f.entries), s: f.counters + ' compteur(s)' },
+    { l: 'Variétés de produits', v: fmtNum(f.varieties), s: fmtNum(f.lots) + ' lot(s) compté(s)' },
+    { l: 'Boîtes comptées', v: fmtNum(f.boxes), s: f.looseUnits ? 'et ' + fmtNum(f.looseUnits) + ' unité(s) au détail' : 'boîtes entières' },
+    { l: 'Prix public total (PPU)', v: m(f.publicValue), s: f.publicHt !== f.publicValue ? 'HT ' + m(f.publicHt) : 'prix de vente' },
+    { l: 'Prix de cession total (PCU)', v: m(f.costValue), s: 'prix d\'achat' },
+    { l: 'Marge estimée', v: m(f.margin), s: f.marginRate === null ? 'si tout est vendu' : pctTxt(f.marginRate) + ' du prix public HT', bad: f.margin < 0 },
+    { l: 'Coefficient', v: f.coefficient === null ? '-' : String(f.coefficient).replace('.', ','), s: 'prix public / prix de cession' },
+    { l: 'Péremption sous 6 mois', v: pctTxt(e.within6Pct), s: fmtNum(e.within6Lots) + ' lot(s) · ' + m(e.within6Cost), bad: Number(e.within6Pct) >= 20 }
+  ];
+});
+const expiryLine = computed(() => {
+  const e = repFig.value.expiry || {};
+  return [e.expiredLots ? e.expiredLots + ' lot(s) déjà périmé(s) (' + m(e.expiredCost) + ')' : '', e.nextExpiry ? 'prochaine péremption le ' + fmtDate(e.nextExpiry) : '',
+    e.averageMonths !== null && e.averageMonths !== undefined ? 'durée de vie restante moyenne ' + String(e.averageMonths).replace('.', ',') + ' mois' : '',
+    e.undatedLots ? e.undatedLots + ' lot(s) sans date' : ''].filter(Boolean).join(' · ');
+});
+const cmpVal = (r, v) => (r.money ? m(v) : fmtNum(Math.round(Number(v) * 10) / 10));
+async function openReport(justValidated) {
+  const id = encodeURIComponent(cur.value.inventory.InvID);
+  const r = await ui.run('Rapport d\'inventaire...', () => Promise.all([api.get(`/inventories/${id}/report`), api.get(`/inventories/${id}/report-base`).catch(() => null)]));
+  if (r) rep.value = { data: r[0], base: r[1], justValidated: !!justValidated };
+}
+async function editLegacy() {
+  const l = fromLegacy(rep.value.data.legacy);
+  const f = await ui.form({ title: 'Chiffres de l\'ancien logiciel', icon: 'edit', okLabel: 'Enregistrer',
+    message: 'Totaux affichés par l\'ancien logiciel de la pharmacie, comparés au stock compté dans le rapport. Tout vider : les chiffres sont retirés.',
+    fields: [
+      { key: 'software', label: 'Ancien logiciel', value: l.software, placeholder: 'ex. PillTrack, Meditect, IGS v1' },
+      { key: 'varieties', label: 'Nombre de variétés', value: l.varieties, type: 'number' },
+      { key: 'quantity', label: 'Quantité totale du stock', value: l.quantity, type: 'number' },
+      { key: 'publicValue', label: 'Prix public total (PPU)', value: l.publicValue, type: 'number' },
+      { key: 'costValue', label: 'Prix de cession total (PCU)', value: l.costValue, type: 'number' },
+      { key: 'note', label: 'Remarque', value: l.note }
+    ] });
+  if (!f) return;
+  const ok = await ui.run('Enregistrement...', async () => { await api.put(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/legacy-figures`, f); return true; });
+  if (ok) { ui.toast('Chiffres de l\'ancien logiciel enregistrés.'); openReport(rep.value.justValidated); }
+}
+const pdfPath = () => '/inventories/' + cur.value.inventory.InvUUID + '/report/pdf';
+const pdfName = () => 'Rapport_inventaire_' + cur.value.inventory.InvID + '.pdf';
+const pdfUrl = ref('');
+function closePdf() { if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value); pdfUrl.value = ''; }
+async function viewPdf() {
+  const blob = await ui.run('Préparation du PDF...', () => fetchBlob(pdfPath()));
+  if (blob) { closePdf(); pdfUrl.value = URL.createObjectURL(blob); }
+}
+function printPdf() {
+  const w = window.open(pdfUrl.value, '_blank');
+  if (w) w.addEventListener('load', () => { try { w.print(); } catch (e) { /* le lecteur PDF imprime lui-même */ } });
+}
+async function dlPdf() {
+  const blob = await ui.run('Préparation du PDF...', () => fetchBlob(pdfPath()));
+  if (blob) downloadBlob(blob, pdfName());
+}
+const MAIL_KEY = 'igs-inv-report-mail';
+async function mailPdf() {
+  let last = '';
+  try { last = localStorage.getItem(MAIL_KEY) || ''; } catch (e) { /* stockage indisponible */ }
+  const f = await ui.form({ title: 'Envoyer le rapport par e-mail', icon: 'mail', okLabel: 'Envoyer',
+    message: 'Le PDF part en pièce jointe, au nom de la pharmacie (le destinataire peut répondre directement).',
+    fields: [{ key: 'to', label: 'Adresse e-mail (le comptable, par exemple)', value: last, type: 'email', required: true },
+      { key: 'message', label: 'Message (facultatif)', value: '', type: 'textarea' }] });
+  if (!f) return;
+  const r = await ui.run('Envoi...', () => api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/report-email`, f));
+  if (r) { try { localStorage.setItem(MAIL_KEY, f.to); } catch (e) { /* stockage indisponible */ } ui.toast('Rapport envoyé à ' + f.to + '.'); }
+}
+function waReport() {
+  const path = pdfPath();
+  const name = pdfName();
+  ui.sendPdf({ title: 'Rapport d\'inventaire par WhatsApp', make: async () => ({ blob: await fetchBlob(path), name }), phone: '',
+    caption: 'Rapport d\'inventaire · ' + cur.value.inventory.Title + ' · ' + (session.settings.BusinessName || ''), ref: 'inventory-' + cur.value.inventory.InvUUID });
+}
+onBeforeUnmount(closePdf);
 /** Doublon : garde la première (ou la dernière) saisie du groupe, retire les autres (tracé dans le journal). */
 async function removeDup(g, keep) {
   const drop = keep === 'last' ? g.counts.slice(0, -1) : g.counts.slice(1);
@@ -579,6 +741,22 @@ onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.ro
 
 <style scoped>
 .partly { max-height: 220px; overflow: auto; margin: 4px 0; }
+.legGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-top: 6px; }
+.legGrid label { display: grid; gap: 4px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.repGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 8px; }
+.repKpi { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 2px; background: var(--softer); }
+.repKpi small { color: var(--muted); font-size: 11.5px; }
+.repKpi b { font-size: 16px; }
+.repH { margin: 14px 0 6px; font-size: 13.5px; }
+.expRow { display: grid; grid-template-columns: 120px 1fr 60px 150px; gap: 8px; align-items: center; font-size: 12.5px; padding: 2px 0; }
+.expBar { height: 10px; background: var(--softer); border-radius: 5px; overflow: hidden; }
+.expBar i { display: block; height: 100%; border-radius: 5px; }
+.expRow .num { text-align: right; }
+@media (max-width: 560px) { .expRow { grid-template-columns: 95px 1fr 52px; } .expRow > :last-child { display: none; } }
+.pdfBack { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 80; display: grid; place-items: center; padding: 16px; }
+.pdfModal { width: min(980px, 100%); height: 92vh; background: var(--card, #fff); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.pdfHead { display: flex; justify-content: space-between; align-items: center; }
+.pdfModal iframe { flex: 1; width: 100%; border: 1px solid var(--line); border-radius: 8px; }
 .partlyRow { display: flex; flex-direction: column; padding: 5px 0; border-bottom: 1px solid var(--line, #e5e7eb); }
 .partlyRow small { color: var(--muted, #6b7280); }
 .fLab { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }

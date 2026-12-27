@@ -75,9 +75,14 @@ class WhatsAppAlertIT extends IntegrationTest {
     @Autowired PlatformWhatsAppConfig platform;
     @Autowired com.igspharma.dashboard.DailyReportService dailyReports;
     @Autowired com.igspharma.finance.MonthlyStatementJob monthly;
+    @Autowired WhatsAppSignupService signupService;
 
     private static final String PLATFORM_PHONE = "998877665544";
     private static final String PLATFORM_TOKEN = "EAAG-igs-platform-token-9876543210";
+    /** Jeton rendu par le faux serveur contre le code de l'inscription intégrée. */
+    private static final String SIGNUP_TOKEN = "EAAG-business-token-from-signup-123456";
+    private static final String APP_ID = "1828072978473669";
+    private static final String APP_SECRET = "0123456789abcdef0123456789abcdef";
 
     private Tenant demo;
 
@@ -87,14 +92,26 @@ class WhatsAppAlertIT extends IntegrationTest {
         graph.createContext("/", ex -> {
             byte[] in = ex.getRequestBody().readAllBytes();
             String type = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type"));
-            // envoi d'un PDF (multipart) : le corps n'est pas du JSON, on n'en garde que la taille
+            // envoi d'un PDF (multipart ou fichier brut) : le corps n'est pas du JSON, on n'en garde que la taille ;
+            // échange du code de l'inscription : formulaire, gardé en texte
             JsonNode body = in.length == 0 ? null : type.startsWith("multipart/")
-                    ? JSON.createObjectNode().put("multipartBytes", in.length) : JSON.readTree(in);
+                    ? JSON.createObjectNode().put("multipartBytes", in.length)
+                    : type.startsWith("application/x-www-form-urlencoded")
+                    ? JSON.createObjectNode().put("form", new String(in, StandardCharsets.UTF_8))
+                    : type.startsWith("application/json") ? JSON.readTree(in) : JSON.createObjectNode().put("bytes", in.length);
             CALLS.add(new GraphCall(ex.getRequestMethod(), ex.getRequestURI().getPath(),
                     ex.getRequestHeaders().getFirst("Authorization"), body));
             String path = ex.getRequestURI().getPath();
+            boolean post = "POST".equals(ex.getRequestMethod());
             byte[] out = (path.endsWith("/media")
                     ? "{\"id\":\"media-TEST-" + SEQ.incrementAndGet() + "\"}"
+                    : path.endsWith("/oauth/access_token")
+                    ? "{\"access_token\":\"" + SIGNUP_TOKEN + "\",\"token_type\":\"bearer\"}"
+                    : path.endsWith("/subscribed_apps") ? "{\"success\":true}"
+                    : path.endsWith("/uploads") ? "{\"id\":\"upload:SESSION-TEST\"}"
+                    : path.contains("/upload:") ? "{\"h\":\"4::HANDLE-TEST\"}"
+                    : post && path.endsWith("/message_templates")
+                    ? "{\"id\":\"tpl-" + SEQ.incrementAndGet() + "\",\"status\":\"PENDING\",\"category\":\"UTILITY\"}"
                     : path.endsWith("/message_templates")
                     // statut des modèles chez Meta : caisse approuvée, rapport du soir en attente
                     ? "{\"data\":[{\"name\":\"igs_caisse_ouverte\",\"status\":\"APPROVED\",\"category\":\"UTILITY\",\"language\":\"fr\"},"
@@ -390,6 +407,78 @@ class WhatsAppAlertIT extends IntegrationTest {
         assertThat(e.useTemplate(WaTemplates.CASH_OPENED)).isTrue();
         assertThat(e.useTemplate(WaTemplates.DAILY_REPORT)).as("en attente chez Meta").isFalse();
         assertThat(e.useTemplate(WaTemplates.PAYSLIP)).as("absent du compte Meta relu : message libre").isFalse();
+    }
+
+    /**
+     * Bouton « Connecter un numéro WhatsApp Business » : le code rendu par la fenêtre de Meta est échangé sur le serveur
+     * (clé secrète jamais envoyée au navigateur), le numéro devient celui d'IGS, puis les modèles manquants sont soumis à
+     * Meta dans son compte, avec un PDF d'exemple pour les en-têtes « document ».
+     */
+    @Test
+    void embeddedSignupConnectsTheNumberThenCreatesTheMissingTemplates() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(
+                        null, null, null, null, null, null, null, null, null, APP_ID, "987654321012", "pas-une-cle", null), "console-test")))
+                .isInstanceOf(ApiException.class);
+        var saved = as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(true, null, "v25.0", null, null, null, null,
+                "fr", null, APP_ID, "987654321012", APP_SECRET, null), "console-test"));
+        assertThat(saved.appId()).isEqualTo(APP_ID);
+        assertThat(saved.appSecretSet()).isTrue();
+        assertThat(as(null, () -> jdbc.queryForObject("select app_secret_enc from platform_whatsapp", String.class)))
+                .as("clé secrète chiffrée en base").doesNotContain(APP_SECRET);
+
+        String waba = "555666777888";
+        var r = as(null, () -> signupService.signup(new WhatsAppSignupService.SignupRequest("CODE-ES-123", waba, PLATFORM_PHONE,
+                "1656293519307645", true), "console-test"));
+        assertThat(r.ok()).isTrue();
+        assertThat(r.needsPin()).as("coexistence : numéro déjà enregistré par Meta").isFalse();
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.path()).isEqualTo("/v25.0/oauth/access_token");
+            assertThat(c.authorization()).isNull();
+            assertThat(c.body().path("form").asText()).contains("client_id=" + APP_ID, "client_secret=" + APP_SECRET, "code=CODE-ES-123");
+        });
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.path()).isEqualTo("/v25.0/" + waba + "/subscribed_apps");
+            assertThat(c.authorization()).isEqualTo("Bearer " + SIGNUP_TOKEN);
+        });
+        assertThat(CALLS).noneMatch(c -> c.path().endsWith("/register"));
+        var v = r.settings();
+        assertThat(v.configured()).isTrue();
+        assertThat(v.wabaId()).isEqualTo(waba);
+        assertThat(v.phoneNumberId()).isEqualTo(PLATFORM_PHONE);
+        assertThat(v.coexistence()).isTrue();
+        assertThat(v.onboardedAt()).isNotNull();
+        assertThat(v.templatesEnabled()).as("modèles pas encore créés dans ce compte").isFalse();
+        assertThat(v.tokenHint()).isEqualTo("…" + SIGNUP_TOKEN.substring(SIGNUP_TOKEN.length() - 4));
+        assertThat(as(null, () -> whatsapp.effective(null)).token()).isEqualTo(SIGNUP_TOKEN);
+
+        CALLS.clear();
+        var created = as(null, () -> signupService.createTemplates("console-test"));
+        // le faux compte contient déjà igs_caisse_ouverte et igs_rapport_fin_journee en fr
+        assertThat(created.existing()).isEqualTo(2);
+        assertThat(created.failed()).as("%s", created.templates()).isZero();
+        assertThat(created.created()).isEqualTo(WaTemplates.all().size() - 2);
+        assertThat(created.settings().templatesEnabled()).isTrue();
+        List<GraphCall> posts = CALLS.stream().filter(c -> c.method().equals("POST") && c.path().equals("/v25.0/" + waba + "/message_templates")).toList();
+        assertThat(posts).hasSize(WaTemplates.all().size() - 2)
+                .allSatisfy(c -> assertThat(c.authorization()).isEqualTo("Bearer " + SIGNUP_TOKEN))
+                .noneMatch(c -> c.body().path("name").asText().equals(WaTemplates.CASH_OPENED));
+        JsonNode closed = posts.stream().map(GraphCall::body).filter(b -> b.path("name").asText().equals(WaTemplates.CASH_CLOSED)).findFirst().orElseThrow();
+        assertThat(closed.path("category").asText()).isEqualTo("UTILITY");
+        assertThat(closed.path("language").asText()).isEqualTo("fr");
+        assertThat(closed.path("components").get(0).path("format").asText()).isEqualTo("DOCUMENT");
+        assertThat(closed.path("components").get(0).path("example").path("header_handle").get(0).asText()).isEqualTo("4::HANDLE-TEST");
+        assertThat(closed.path("components").get(1).path("example").path("body_text").get(0).size())
+                .isEqualTo(WaTemplates.get(WaTemplates.CASH_CLOSED).params());
+        JsonNode code = posts.stream().map(GraphCall::body).filter(b -> b.path("name").asText().equals(WaTemplates.ACCOUNT_CODE)).findFirst().orElseThrow();
+        assertThat(code.path("category").asText()).isEqualTo("AUTHENTICATION");
+        assertThat(code.path("components").get(1).path("buttons").get(0).path("otp_type").asText()).isEqualTo("COPY_CODE");
+        // un seul PDF d'exemple, envoyé par l'API d'envoi en plusieurs fois de l'application
+        assertThat(CALLS).filteredOn(c -> c.path().equals("/v25.0/" + APP_ID + "/uploads")).hasSize(1);
+        assertThat(CALLS).filteredOn(c -> c.path().equals("/v25.0/upload:SESSION-TEST")).singleElement()
+                .satisfies(c -> {
+                    assertThat(c.authorization()).isEqualTo("OAuth " + SIGNUP_TOKEN);
+                    assertThat(c.body().path("bytes").asInt()).isPositive();
+                });
     }
 
     @Test

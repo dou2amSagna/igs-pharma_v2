@@ -1020,7 +1020,7 @@ public class WhatsAppService {
     }
 
     /** Appel Graph sur un objet quelconque (numéro, compte WhatsApp Business…). */
-    private JsonNode graphObject(Effective e, String objectPath, String method, String jsonBody) throws Exception {
+    JsonNode graphObject(Effective e, String objectPath, String method, String jsonBody) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(props.whatsapp().graphBase() + "/" + e.version() + objectPath))
                 .timeout(Duration.ofSeconds(25))
                 .header("Authorization", "Bearer " + e.token());
@@ -1032,7 +1032,7 @@ public class WhatsAppService {
         return parse(http.send(b.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)));
     }
 
-    private JsonNode parse(HttpResponse<String> res) throws Exception {
+    JsonNode parse(HttpResponse<String> res) throws Exception {
         JsonNode j = res.body() == null || res.body().isBlank() ? mapper.createObjectNode() : mapper.readTree(res.body());
         if (res.statusCode() >= 300) {
             JsonNode err = j.path("error");

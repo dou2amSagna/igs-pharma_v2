@@ -121,11 +121,16 @@ public class InventoryService {
     /**
      * Options de clôture. {@code otherLotsToZero} : sans effet depuis la règle « article compté = quantité comptée »
      * (gardé pour les anciens écrans). {@code confirmDuplicates} : les comptages en double restants sont réels (deux
-     * emplacements) ; sans lui, la clôture est refusée tant qu'il en reste.
+     * emplacements) ; sans lui, la clôture est refusée tant qu'il en reste. {@code legacy} : chiffres de l'ancien
+     * logiciel, notés pour le rapport d'un inventaire global sans inventaire global avant lui (démarrage).
      */
-    public record CloseRequest(Boolean otherLotsToZero, Boolean confirmDuplicates) {
+    public record CloseRequest(Boolean otherLotsToZero, Boolean confirmDuplicates, @Valid InventoryReportService.LegacyFigures legacy) {
         public CloseRequest(Boolean otherLotsToZero) {
-            this(otherLotsToZero, null);
+            this(otherLotsToZero, null, null);
+        }
+
+        public CloseRequest(Boolean otherLotsToZero, Boolean confirmDuplicates) {
+            this(otherLotsToZero, confirmDuplicates, null);
         }
     }
 
@@ -138,6 +143,7 @@ public class InventoryService {
     private final AuditService audit;
     private final IdempotencyLocks idempotency;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final InventoryReportService reports;
 
     @Transactional(readOnly = true)
     public PageResponse<CampaignResponse> list(Pageable pageable) {
@@ -361,6 +367,8 @@ public class InventoryService {
         c.setStatus(InventoryCampaign.Status.CLOSED);
         c.setClosedAt(Instant.now());
         c.setClosedBy(TenantContext.actorName());
+        // rapport d'inventaire : chiffres figés aux prix de la validation (et chiffres de l'ancien logiciel)
+        reports.snapshot(c, req == null ? null : req.legacy());
         campaigns.save(c);
         disconnectCounters(c.getId());
         ResultsResponse res = results(id);

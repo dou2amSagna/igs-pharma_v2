@@ -239,12 +239,31 @@ route('PUT', '/inventories/:id/entries/:entryId', async ({ params, body }) => {
 route('POST', '/inventories/:id/validate', async ({ params, body }) => {
   const d = await detail(params.id);
   if (d.summary.overThreshold && !body.confirmGaps) throw new Error(d.summary.overThreshold + ' écart(s) au-delà du seuil : confirmez-les avant la validation.');
-  // un article compté prend la quantité comptée (ses lots non comptés passent à zéro) ; les doublons restants doivent être confirmés
-  await java.post('/inventories/' + params.id + '/close', { confirmDuplicates: !!body.confirmDuplicates });
+  // un article compté prend la quantité comptée (ses lots non comptés passent à zéro) ; les doublons restants doivent être confirmés ;
+  // premier inventaire global : chiffres de l'ancien logiciel pour le rapport (facultatifs)
+  await java.post('/inventories/' + params.id + '/close', { confirmDuplicates: !!body.confirmDuplicates, legacy: legacyOf(body.legacy) });
   setFinished(params.id, false);
   const r = await java.get('/inventories/' + params.id + '/results').catch(() => null);
   return { corrected: r ? r.linesWithGap : 0 };
 });
+
+// ---------------------------------------------------------------- rapport d'inventaire (PDF pour le comptable)
+/** Chiffres de l'ancien logiciel saisis (« 1 250 000 », « 12,5 ») ; rien de saisi : null. */
+function legacyOf(b) {
+  if (!b) return null;
+  const n = (v) => { const s = String(v ?? '').replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'); return s === '' || Number.isNaN(Number(s)) ? null : Number(s); };
+  const round = (v) => (v === null ? null : Math.round(v));
+  const out = { software: String(b.software || '').trim() || null, varieties: round(n(b.varieties)), quantity: n(b.quantity),
+    publicValue: round(n(b.publicValue)), costValue: round(n(b.costValue)), note: String(b.note || '').trim() || null };
+  return Object.values(out).some((v) => v !== null) ? out : null;
+}
+// avant la validation : inventaire global ou partiel, inventaire de comparaison, chiffres de l'ancien logiciel à noter
+route('GET', '/inventories/:id/report-base', async ({ params }) => java.get('/inventories/' + params.id + '/report/base'));
+// inventaire validé : chiffres (figés à la validation), comparaison ; le PDF est lu directement (/inventories/{id}/report/pdf)
+route('GET', '/inventories/:id/report', async ({ params }) => java.get('/inventories/' + params.id + '/report'));
+route('PUT', '/inventories/:id/legacy-figures', async ({ params, body }) => java.put('/inventories/' + params.id + '/legacy-figures', legacyOf(body)));
+route('POST', '/inventories/:id/report-email', async ({ params, body }) => java.post('/inventories/' + params.id + '/report/email',
+  { to: String(body.to || '').trim(), message: String(body.message || '').trim() || null }));
 
 // ---------------------------------------------------------------- téléphones compteurs (QR commun de l'équipe)
 route('POST', '/inventories/:id/qr', async ({ params }) => {

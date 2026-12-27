@@ -7,7 +7,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,6 +33,7 @@ import java.util.UUID;
 public class InventoryController {
 
     private final InventoryService service;
+    private final InventoryReportService reports;
 
     @PreAuthorize("hasAnyAuthority('PERM_inventory:count','PERM_inventory:validate')")
     @GetMapping
@@ -78,7 +83,7 @@ public class InventoryController {
     @PreAuthorize("hasAuthority('PERM_inventory:validate')")
     @PostMapping("/{id}/close")
     public InventoryService.ResultsResponse close(@PathVariable UUID id,
-                                                  @RequestBody(required = false) InventoryService.CloseRequest req) {
+                                                  @RequestBody(required = false) @Valid InventoryService.CloseRequest req) {
         return service.close(id, req);
     }
 
@@ -133,5 +138,46 @@ public class InventoryController {
     @GetMapping("/{id}/results")
     public InventoryService.ResultsResponse results(@PathVariable UUID id) {
         return service.results(id);
+    }
+
+    @Operation(summary = "Rapport d'un inventaire validé : comptages, variétés, boîtes, prix public et de cession, péremptions, marge "
+            + "estimée ; inventaire global comparé au précédent (ou aux chiffres de l'ancien logiciel)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @GetMapping("/{id}/report")
+    public java.util.Map<String, Object> report(@PathVariable UUID id) {
+        return reports.report(id);
+    }
+
+    @Operation(summary = "Rapport d'inventaire en PDF, au format des rapports (Administration › Format des documents)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @GetMapping("/{id}/report/pdf")
+    public ResponseEntity<byte[]> reportPdf(@PathVariable UUID id) {
+        InventoryReportService.Pdf pdf = reports.pdf(id);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename(pdf.fileName()).build().toString())
+                .body(pdf.content());
+    }
+
+    @Operation(summary = "Envoyer le rapport d'inventaire en PDF par e-mail (au comptable, par exemple)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PostMapping("/{id}/report/email")
+    public com.igspharma.documents.DocumentMailService.MailResult reportEmail(@PathVariable UUID id,
+                                                                              @Valid @RequestBody InventoryReportService.EmailRequest req) {
+        return reports.email(id, req);
+    }
+
+    @Operation(summary = "Avant la validation : inventaire global ou partiel, inventaire de comparaison, chiffres de l'ancien logiciel à noter")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @GetMapping("/{id}/report/base")
+    public InventoryReportService.Base reportBase(@PathVariable UUID id) {
+        return reports.base(id);
+    }
+
+    @Operation(summary = "Chiffres de l'ancien logiciel (inventaire global sans inventaire global avant lui) ; vide : retirés")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PutMapping("/{id}/legacy-figures")
+    public InventoryReportService.Base legacyFigures(@PathVariable UUID id,
+                                                     @Valid @RequestBody(required = false) InventoryReportService.LegacyFigures req) {
+        return reports.saveLegacy(id, req);
     }
 }

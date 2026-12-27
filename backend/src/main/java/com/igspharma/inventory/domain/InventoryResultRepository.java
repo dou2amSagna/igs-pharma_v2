@@ -7,4 +7,7 @@ import java.util.UUID;
 
 public interface InventoryResultRepository extends JpaRepository<InventoryResult, UUID> {
     List<InventoryResult> findByCampaignId(UUID campaignId);
+
+    /** L'inventaire a-t-il des lots comptés (rapport d'un inventaire validé avant les chiffres figés) ? */
+    boolean existsByCampaignIdAndCountedUnitsGreaterThan(UUID campaignId, int units);
 }

@@ -33,6 +33,8 @@ import java.util.Map;
 public class PlatformWhatsAppConfig {
 
     static final String PURPOSE = "whatsapp-platform-token";
+    /** Chiffrement de la clé secrète de l'application Meta (échange du code de l'inscription intégrée). */
+    static final String SECRET_PURPOSE = "whatsapp-platform-app-secret";
 
     private final JdbcTemplate jdbc;
     private final AppProperties props;
@@ -54,13 +56,32 @@ public class PlatformWhatsAppConfig {
                        boolean tokenSet, String tokenHint, boolean templatesEnabled, String documentTemplate,
                        String templateLang, boolean envAvailable, Map<String, Object> lastTest, Instant updatedAt,
                        String updatedBy, String wabaId, Instant templateCheckedAt,
-                       List<WhatsAppService.TemplateView> templates) {
+                       List<WhatsAppService.TemplateView> templates, String appId, String signupConfigId,
+                       boolean appSecretSet, String businessId, boolean coexistence, Instant onboardedAt,
+                       String onboardedBy, Map<String, Object> onboarding) {
     }
 
+    /**
+     * @param appId          identifiant de l'application Meta d'IGS (inscription intégrée)
+     * @param signupConfigId configuration « WhatsApp Embedded Signup » de Facebook Login for Business
+     * @param appSecret      clé secrète de l'application (chiffrée, jamais réaffichée ; vide = inchangée)
+     */
     public record SaveRequest(Boolean enabled, @Size(max = 30) String phoneNumberId, @Size(max = 10) String apiVersion,
                               @Size(max = 2000) String token, Boolean clearToken, Boolean templatesEnabled,
                               @Size(max = 120) String documentTemplate, @Size(max = 10) String templateLang,
-                              @Size(max = 30) String wabaId) {
+                              @Size(max = 30) String wabaId, @Size(max = 30) String appId,
+                              @Size(max = 30) String signupConfigId, @Size(max = 200) String appSecret,
+                              Boolean clearAppSecret) {
+
+        public SaveRequest(Boolean enabled, String phoneNumberId, String apiVersion, String token, Boolean clearToken,
+                           Boolean templatesEnabled, String documentTemplate, String templateLang, String wabaId) {
+            this(enabled, phoneNumberId, apiVersion, token, clearToken, templatesEnabled, documentTemplate, templateLang,
+                    wabaId, null, null, null, null);
+        }
+    }
+
+    /** Application Meta d'IGS, pour l'inscription intégrée (null pour un champ non renseigné). */
+    public record App(String appId, String configId, String secret, String version) {
     }
 
     private Map<String, Object> row() {
@@ -121,7 +142,65 @@ public class PlatformWhatsAppConfig {
                 r == null || r.get("updated_at") == null ? null : ((Timestamp) r.get("updated_at")).toInstant(),
                 r == null ? null : (String) r.get("updated_by"), r == null ? blank(props.whatsapp().wabaId()) : (String) r.get("waba_id"),
                 r == null || r.get("template_checked_at") == null ? null : ((Timestamp) r.get("template_checked_at")).toInstant(),
-                WhatsAppService.templateViews(statusOf(r, "status"), statusOf(r, "category")));
+                WhatsAppService.templateViews(statusOf(r, "status"), statusOf(r, "category")),
+                r == null ? null : (String) r.get("app_id"), r == null ? null : (String) r.get("signup_config_id"),
+                r != null && r.get("app_secret_enc") != null, r == null ? null : (String) r.get("business_id"),
+                r != null && Boolean.TRUE.equals(r.get("coexistence")),
+                r == null || r.get("onboarded_at") == null ? null : ((Timestamp) r.get("onboarded_at")).toInstant(),
+                r == null ? null : (String) r.get("onboarded_by"), json(r, "onboarding"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> json(Map<String, Object> r, String column) {
+        if (r == null || r.get(column) == null) {
+            return null;
+        }
+        try {
+            return mapper.readValue(r.get(column).toString(), Map.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Application Meta réglée dans la console, clé secrète déchiffrée. */
+    @Transactional(readOnly = true)
+    public App app() {
+        Map<String, Object> r = row();
+        if (r == null) {
+            return new App(null, null, null, WhatsAppService.DEFAULT_VERSION);
+        }
+        return new App(blank((String) r.get("app_id")), blank((String) r.get("signup_config_id")),
+                blank(SecretBox.open(props.jwt().secret(), SECRET_PURPOSE, (String) r.get("app_secret_enc"))),
+                r.get("api_version") == null ? WhatsAppService.DEFAULT_VERSION : (String) r.get("api_version"));
+    }
+
+    /**
+     * Numéro branché par l'inscription intégrée : il devient le numéro d'envoi d'IGS, avec le jeton obtenu pour son
+     * compte WhatsApp Business. Les modèles IGS n'existent pas encore dans ce compte : ils sont décochés et leurs
+     * statuts effacés, les messages partent en message libre jusqu'à leur création et leur approbation.
+     */
+    @Transactional
+    public void connect(String wabaId, String phoneId, String businessId, String token, boolean coexistence,
+                        Map<String, Object> onboarding, String by) {
+        jdbc.update("insert into platform_whatsapp (id) values (1) on conflict (id) do nothing");
+        try {
+            jdbc.update("""
+                            update platform_whatsapp set enabled = true, waba_id = ?, phone_number_id = ?, business_id = ?,
+                                   access_token_enc = ?, coexistence = ?, templates_enabled = false, template_status = null,
+                                   template_checked_at = null, onboarded_at = now(), onboarded_by = ?, onboarding = ?::jsonb,
+                                   updated_at = now(), updated_by = ?
+                            where id = 1""",
+                    wabaId, phoneId, businessId, SecretBox.seal(props.jwt().secret(), PURPOSE, token), coexistence, by,
+                    mapper.writeValueAsString(onboarding), by);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Modèles IGS soumis à Meta dans le compte qui envoie : ils servent dès que Meta les approuve. */
+    @Transactional
+    public void templatesSubmitted() {
+        jdbc.update("update platform_whatsapp set templates_enabled = true where id = 1");
     }
 
     /**
@@ -197,6 +276,29 @@ public class PlatformWhatsAppConfig {
         if (req.documentTemplate() != null) {
             jdbc.update("update platform_whatsapp set document_template = ? where id = 1", blank(req.documentTemplate()));
         }
+        if (req.appId() != null) {
+            String a = req.appId().trim();
+            if (!a.isEmpty() && !a.matches("\\d{6,20}")) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Identifiant de l'application Meta : chiffres uniquement (developers.facebook.com › Mes apps)");
+            }
+            jdbc.update("update platform_whatsapp set app_id = ? where id = 1", a.isEmpty() ? null : a);
+        }
+        if (req.signupConfigId() != null) {
+            String a = req.signupConfigId().trim();
+            if (!a.isEmpty() && !a.matches("\\d{6,20}")) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Identifiant de configuration : chiffres uniquement (Facebook Login for Business › Configurations)");
+            }
+            jdbc.update("update platform_whatsapp set signup_config_id = ? where id = 1", a.isEmpty() ? null : a);
+        }
+        if (Boolean.TRUE.equals(req.clearAppSecret())) {
+            jdbc.update("update platform_whatsapp set app_secret_enc = null where id = 1");
+        } else if (req.appSecret() != null && !req.appSecret().isBlank()) {
+            if (!req.appSecret().trim().matches("[0-9a-fA-F]{32}")) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Clé secrète de l'application : 32 caractères (Paramètres de l'app › Général › Clé secrète)");
+            }
+            jdbc.update("update platform_whatsapp set app_secret_enc = ? where id = 1",
+                    SecretBox.seal(props.jwt().secret(), SECRET_PURPOSE, req.appSecret().trim()));
+        }
         if (req.templateLang() != null && !req.templateLang().isBlank()) {
             if (!req.templateLang().trim().matches("[a-z]{2}(_[A-Z]{2})?")) {
                 throw new ApiException(ErrorCode.VALIDATION_FAILED, "Langue des modèles au format fr ou fr_FR");
@@ -207,6 +309,8 @@ public class PlatformWhatsAppConfig {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("enabled", req.enabled());
         details.put("token", req.token() != null && !req.token().isBlank() ? "remplacé" : Boolean.TRUE.equals(req.clearToken()) ? "retiré" : "inchangé");
+        details.put("appSecret", req.appSecret() != null && !req.appSecret().isBlank() ? "remplacée"
+                : Boolean.TRUE.equals(req.clearAppSecret()) ? "retirée" : "inchangée");
         audit.record("PLATFORM_WHATSAPP_SETTINGS", "Platform", null, details);
         return view();
     }
