@@ -4,7 +4,8 @@
     <style th:inline="text">
         @page { size: A4; margin: 14mm 14mm 16mm 14mm;
             @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
-        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #1f2937; }
+        /* sans marge basse : un rapport qui remplit juste sa page ne déborde pas sur une page blanche */
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #1f2937; margin-bottom: 0; }
         .header { width: 100%; }
         .name { font-size: 14pt; font-weight: bold; color: [[${h.color()}]]; }
         h1 { font-size: 15pt; color: [[${h.color()}]]; margin: 0; }
@@ -81,7 +82,7 @@
     </tr>
 </table>
 
-<div th:if="${cmpSource != 'PARTIAL'}">
+<div th:if="${cmpSource != 'PARTIAL' and cmpSource != 'IMPORTED'}">
     <h2 th:text="${cmpTitle}">Comparaison</h2>
     <p class="muted" th:if="${cmpEmpty != null}" th:text="${cmpEmpty}"/>
     <table class="lines" th:if="${!cmpRows.isEmpty()}">
@@ -124,8 +125,8 @@
     <p class="muted small" th:if="${soonMore != null}" th:text="${soonMore}"/>
 </div>
 
-<h2>Écarts avec le stock enregistré avant l'inventaire</h2>
-<table class="lines">
+<h2 th:if="${!gaps.isEmpty()}">Écarts avec le stock enregistré avant l'inventaire</h2>
+<table class="lines" th:if="${!gaps.isEmpty()}">
     <tr th:each="r : ${gaps}" th:class="${r.get(2) ? 'total' : ''}">
         <td th:text="${r.get(0)}"/><td class="right" th:text="${r.get(1)}"/>
     </tr>

@@ -302,7 +302,7 @@
       <span class="num fHint" style="margin:0">{{ b.lots }} lot(s) · {{ m(b.cost) }}</span>
     </div>
     <p class="fHint" style="margin:6px 0 0">{{ expiryLine }}</p>
-    <template v-if="repCmp.source !== 'PARTIAL'">
+    <template v-if="repCmp.source !== 'PARTIAL' && repCmp.source !== 'IMPORTED'">
       <h4 class="repH">{{ repCmp.source === 'LEGACY' ? 'Comparaison avec l\'ancien logiciel' : repCmp.source === 'INVENTORY' ? 'Comparaison avec le dernier inventaire global' : 'Comparaison' }}</h4>
       <p v-if="repCmp.source === 'NONE'" class="fHint" style="margin:0">Premier inventaire global : pas d'inventaire global précédent, et les chiffres de l'ancien logiciel ne sont pas notés.</p>
       <div v-else class="tScroll"><table class="dt compact">
@@ -312,7 +312,8 @@
       </table></div>
       <button v-if="rep.base && rep.base.legacyAsked && canW" class="btn ghost sm" style="margin-top:6px" @click="editLegacy"><AppIcon name="edit" :size="14" />{{ repCmp.source === 'LEGACY' ? 'Modifier' : 'Noter' }} les chiffres de l'ancien logiciel</button>
     </template>
-    <p v-if="repFig.pricesAt === 'NOW'" class="fHint" style="margin:8px 0 0">Inventaire validé avant la mise en place du rapport : valeurs calculées aux prix actuels des articles.</p>
+    <p v-if="repFig.basis === 'COUNTS'" class="fHint" style="margin:8px 0 0">Inventaire repris de l'ancien logiciel : chiffres calculés sur les comptages repris, aux prix actuels des articles (pas d'écarts ni de comparaison).</p>
+    <p v-else-if="repFig.pricesAt === 'NOW'" class="fHint" style="margin:8px 0 0">Inventaire validé avant la mise en place du rapport : valeurs calculées aux prix actuels des articles.</p>
     <template #footer>
       <button class="btn secondary" @click="viewPdf"><AppIcon name="eye" :size="15" />Voir le PDF</button>
       <button class="btn secondary" @click="dlPdf"><AppIcon name="download" :size="15" />Télécharger</button>
