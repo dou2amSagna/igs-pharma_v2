@@ -255,7 +255,10 @@ public class LeaveService {
         String intro = "Votre " + l.getType().toLowerCase(Locale.FRENCH) + " " + period + " a été annulé.";
         notifier.notify(e, new HrNotifier.Message("LEAVE_CANCELLED", "Absence annulée : " + l.getType().toLowerCase(Locale.FRENCH),
                 intro, List.of(), List.of(List.of("Type", l.getType()), List.of("Période", period)), blank(reason),
-                intro + (blank(reason) == null ? "" : "\nMotif : " + reason.trim()), "/me", "Voir mes congés"));
+                intro + (blank(reason) == null ? "" : "\nMotif : " + reason.trim()), "/me", "Voir mes congés")
+                .wa(com.igspharma.whatsapp.WaTemplates.LEAVE, HrNotifier.FIRST_NAME, l.getType().toLowerCase(Locale.FRENCH), FR.format(l.getDateFrom()),
+                        FR.format(l.getDateTo()), HrNotifier.PHARMACY, "absence annulée",
+                        blank(reason) == null ? "aucun" : reason.trim()));
         return view(l, e);
     }
 
@@ -314,7 +317,11 @@ public class LeaveService {
                 List.of("Décision", approved ? "Accordé" : "Refusé"));
         String text = intro + (note == null || note.isBlank() ? "" : "\nNote : " + note);
         return new HrNotifier.Message(approved ? "LEAVE_APPROVED" : "LEAVE_REFUSED", subject, intro, List.of(), table,
-                note, text, "/me", "Voir mes congés");
+                note, text, "/me", "Voir mes congés")
+                .wa(com.igspharma.whatsapp.WaTemplates.LEAVE, HrNotifier.FIRST_NAME, l.getType().toLowerCase(Locale.FRENCH), FR.format(l.getDateFrom()),
+                        FR.format(l.getDateTo()), HrNotifier.PHARMACY, approved
+                                ? "demande accordée (" + l.getDays().stripTrailingZeros().toPlainString() + " jour(s) ouvrable(s))"
+                                : "demande non accordée", note == null || note.isBlank() ? "aucun" : note);
     }
 
     private void notifyManagers(Employee e, Leave l) {

@@ -8,6 +8,8 @@ package com.igspharma.whatsapp;
 public interface WhatsAppAttachments {
 
     String RECEIPT = "RECEIPT";
+    /** Facture A4 d'une vente (réf. : identifiant de la vente). */
+    String INVOICE = "INVOICE";
     String CASH_REPORT = "CASH_REPORT";
     String STATEMENT = "STATEMENT";
     /** Bordereau de facturation d'un tiers payant (réf. : identifiant du bordereau). */

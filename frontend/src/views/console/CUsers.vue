@@ -126,9 +126,9 @@ async function credentials(title, user, r) {
     props.code ? `Code pharmacie : ${props.code}` : '', `Identifiant : ${user.username}`, `Mot de passe provisoire : ${r.temporaryPassword}`,
     'Il vous sera demandé de le changer à la première connexion.', `Connexion : ${link}`].filter(Boolean).join('\n');
   const phone = waNumber(user.whatsapp || user.phone);
-  const mail = r.emailSent
-    ? `Un e-mail a été mis en file d'envoi vers ${escH(user.email)}. S'il n'arrive pas, envoyez les identifiants par WhatsApp.`
-    : 'Aucun e-mail renseigné : transmettez les identifiants par WhatsApp ou de vive voix.';
+  const mail = (r.whatsappSent ? 'Les identifiants partent automatiquement sur son WhatsApp (message IGS Pharma). ' : '') + (r.emailSent
+    ? `Un e-mail a été mis en file d'envoi vers ${escH(user.email)}.` + (r.whatsappSent ? '' : ' S\'il n\'arrive pas, envoyez les identifiants par WhatsApp.')
+    : (r.whatsappSent ? '' : 'Aucun e-mail renseigné : transmettez les identifiants par WhatsApp ou de vive voix.'));
   for (;;) {
     const choice = await ui.ask({ title, icon: 'lock',
       message: `Identifiant : <b>${escH(user.username)}</b><br>Mot de passe provisoire : <b style="font-size:17px;letter-spacing:1px">${escH(r.temporaryPassword)}</b><br>${mail}`

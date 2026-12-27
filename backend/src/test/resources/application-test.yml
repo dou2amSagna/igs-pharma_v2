@@ -19,6 +19,9 @@ igs:
   products:
     zero-cron: "-"
     dormant-cron: "-"
+  # rapport de fin de journée lancé par les tests eux-mêmes (DailyReportIT)
+  reports:
+    daily-cron: "-"
   # aucun message WhatsApp ne part vers Meta pendant les tests : faux serveur Graph local (WhatsAppAlertIT)
   whatsapp:
     graph-url: http://127.0.0.1:18089

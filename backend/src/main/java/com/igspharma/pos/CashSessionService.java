@@ -171,13 +171,13 @@ public class CashSessionService {
                 "openingFloat", s.getOpeningFloat(), "team", String.valueOf(s.getTeam()),
                 "offlineNumber", String.valueOf(offlineNumber)));
         String during = offline ? " pendant une coupure d'internet" : "";
-        // WhatsApp automatique au titulaire (en arrière-plan, sans ouvrir WhatsApp sur le poste)
+        // WhatsApp automatique au titulaire (modèle igs_caisse_ouverte, en arrière-plan)
         ownerAlerts.alert("CASH_SESSION_OPENED", null, null, null,
-                "🟢 " + ownerAlerts.pharmacyName() + "\nCaisse " + s.getNumber() + " ouverte par " + seller.name()
-                        + " le " + ownerAlerts.time(at) + during
-                        + (s.getTeam() == null ? "" : " (équipe " + s.getTeam() + ")")
-                        + "\nFond de caisse : " + com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat()),
-                seller.userId(), "CashSession", s.getId().toString());
+                com.igspharma.whatsapp.WaTemplates.msg(com.igspharma.whatsapp.WaTemplates.CASH_OPENED, ownerAlerts.pharmacyName(),
+                        s.getNumber(), seller.name(), ownerAlerts.dateTime(at) + during,
+                        s.getTeam() == null ? "non précisée" : teamLabel(s.getTeam()).toLowerCase(java.util.Locale.FRENCH),
+                        com.igspharma.notification.OwnerAlertService.money(s.getOpeningFloat())),
+                seller.userId(), "CashSession", s.getId().toString(), null, null);
         // e-mail au titulaire pour chaque ouverture (archive de la pharmacie, même s'il ouvre lui-même)
         ownerAlerts.email("CASH_SESSION_OPENED", "Ouverture de la caisse " + s.getNumber() + " · " + ownerAlerts.pharmacyName(),
                 com.igspharma.notification.MailTemplates.card(ownerAlerts.pharmacyName(), "Caisse " + s.getNumber() + " ouverte")
@@ -303,8 +303,8 @@ public class CashSessionService {
             }
         }
         // le rapport de clôture complet part en PDF joint ; le message n'en garde que l'essentiel
-        ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, expected, counted, difference,
-                why), seller.userId(), "CashSession", s.getId().toString(),
+        ownerAlerts.alert("CASH_SESSION_CLOSED", null, null, null, closeReport(s, summary, counted, difference, why),
+                seller.userId(), "CashSession", s.getId().toString(),
                 com.igspharma.whatsapp.WhatsAppAttachments.CASH_REPORT, s.getId().toString());
         closeEmail(s, summary, expected, counted, difference, why);
         confirmStockControls(s.getId());
@@ -604,20 +604,17 @@ public class CashSessionService {
     }
 
     /** Légende du message WhatsApp qui porte le PDF du rapport de clôture (le détail est dans le PDF). */
-    private String closeReport(CashSession s, Map<String, Object> sum, long expected, long counted, long difference, String why) {
+    /** Message de clôture au titulaire (modèle igs_caisse_cloturee, rapport de clôture en PDF joint). */
+    private com.igspharma.whatsapp.WaTemplates.Msg closeReport(CashSession s, Map<String, Object> sum, long counted,
+                                                               long difference, String why) {
         long movesIn = ((Number) sum.getOrDefault("cashIn", 0L)).longValue();
         long movesOut = ((Number) sum.getOrDefault("cashOut", 0L)).longValue();
-        StringBuilder b = new StringBuilder();
-        b.append(difference == 0 ? "🔴 " : "⚠️ ").append(ownerAlerts.pharmacyName()).append(" · Caisse ").append(s.getNumber())
-                .append(" clôturée par ").append(s.getCashierName()).append(" le ")
-                .append(ownerAlerts.time(s.getClosedAt() == null ? Instant.now() : s.getClosedAt()))
-                .append("\nRecette nette espèces ").append(com.igspharma.notification.OwnerAlertService.money(
-                        netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)))
-                .append(difference == 0 ? " · aucun écart" : " · ÉCART " + (difference > 0 ? "+" : "")
-                        + com.igspharma.notification.OwnerAlertService.money(difference)
-                        + (why == null || why.isBlank() ? "" : " (" + why.trim() + ")"))
-                .append("\nRapport de clôture en PDF ci-joint.");
-        return b.toString();
+        String gap = difference == 0 ? "aucun écart" : (difference > 0 ? "+" : "")
+                + com.igspharma.notification.OwnerAlertService.money(difference)
+                + (why == null || why.isBlank() ? "" : " (motif : " + why.trim() + ")");
+        return com.igspharma.whatsapp.WaTemplates.msg(com.igspharma.whatsapp.WaTemplates.CASH_CLOSED, ownerAlerts.pharmacyName(),
+                s.getNumber(), s.getCashierName(), ownerAlerts.dateTime(s.getClosedAt() == null ? Instant.now() : s.getClosedAt()),
+                com.igspharma.notification.OwnerAlertService.money(netTakings(counted, s.getOpeningFloat(), movesIn, movesOut)), gap);
     }
 
     /**

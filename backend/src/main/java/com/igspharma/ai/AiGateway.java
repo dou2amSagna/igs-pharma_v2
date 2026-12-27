@@ -269,7 +269,15 @@ public class AiGateway {
             }
             String detail = providerMessage(res.body());
             log.warn("Assistant IA : {} a répondu {} ({})", label, s, detail);
-            String msg = switch (s) {
+            String lower = detail.toLowerCase(java.util.Locale.ROOT);
+            // plafond de dépense : celui du palier (429 enforced_spend_limit_reached) ou celui fixé par IGS (400)
+            boolean tierCap = s == 429 && (res.body().contains("enforced_spend_limit_reached") || lower.contains("usage threshold"));
+            boolean ownCap = s == 400 && lower.contains("reached your specified");
+            String msg = tierCap ? "Plafond mensuel de dépense du palier atteint chez " + label
+                    + " : l'IA reprend le 1er du mois, ou demandez un palier supérieur dans la console du fournisseur"
+                    : ownCap ? "Limite de dépense fixée chez " + label + " atteinte : relevez-la dans la console du fournisseur"
+                    + " ou attendez le mois prochain"
+                    : switch (s) {
                 case 401, 403 -> "Clé d'API refusée par " + label + " : vérifiez-la dans la console IGS";
                 case 404 -> "Modèle ou adresse introuvable chez " + label + " : vérifiez le nom du modèle dans la console";
                 case 413 -> "Document trop lourd pour " + label + " : envoyez moins de pages";

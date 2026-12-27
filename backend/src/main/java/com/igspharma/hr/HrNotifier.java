@@ -20,8 +20,9 @@ import java.util.UUID;
 
 /**
  * Notifications du personnel : mail automatique (file d'envoi, gabarit RH soigné), notification dans l'application
- * quand le salarié a un compte, et lien WhatsApp prêt à envoyer (wa.me + message rédigé) renvoyé à l'écran pour le
- * bouton « Informer via WhatsApp ». Chaque canal suit les réglages de la pharmacie et les préférences du salarié.
+ * quand le salarié a un compte, message WhatsApp automatique d'un modèle IGS (planning, congés, avances, épargne,
+ * bulletins, salaires, contrats) et lien WhatsApp prêt à envoyer (wa.me + message rédigé) pour le bouton « Informer via
+ * WhatsApp ». Chaque canal suit les réglages de la pharmacie et les préférences du salarié.
  */
 @Service
 @RequiredArgsConstructor
@@ -33,13 +34,36 @@ public class HrNotifier {
      * complète (WhatsApp, notification) ; {@code link} : page de l'application (bouton du mail).
      */
     public record Message(String type, String subject, String intro, List<String> headers, List<List<String>> table,
-                          String note, String text, String link, String cta) {
+                          String note, String text, String link, String cta, String waTemplate, List<String> waParams) {
+
+        public Message(String type, String subject, String intro, List<String> headers, List<List<String>> table,
+                       String note, String text, String link, String cta) {
+            this(type, subject, intro, headers, table, note, text, link, cta, null, null);
+        }
 
         /** Message simple (sans tableau). */
         public Message(String type, String subject, String text, String link) {
             this(type, subject, text, List.of(), List.of(), null, text, link, "Ouvrir IGS Pharma");
         }
+
+        /**
+         * Envoi WhatsApp automatique par le modèle IGS {@code template} ({@link com.igspharma.whatsapp.WaTemplates}).
+         * {@link #FIRST_NAME} et {@link #PHARMACY} sont remplacés par le prénom du salarié et le nom de la pharmacie.
+         * Sans modèle, le message n'a que le bouton « Informer via WhatsApp » (envoi à la main).
+         */
+        public Message wa(String template, Object... values) {
+            List<String> v = new ArrayList<>();
+            for (Object o : values) {
+                v.add(o == null ? null : o.toString());
+            }
+            return new Message(type, subject, intro, headers, table, note, text, link, cta, template, v);
+        }
     }
+
+    /** Variable remplacée par le prénom du salarié. */
+    public static final String FIRST_NAME = "{prenom}";
+    /** Variable remplacée par le nom de la pharmacie. */
+    public static final String PHARMACY = "{pharmacie}";
 
     /** Résultat par salarié : mail mis en file, lien WhatsApp à ouvrir (null si pas de téléphone ou refus). */
     /** @param whatsappSent message mis en file d'envoi automatique (WhatsApp Business de la pharmacie ou d'IGS) */
@@ -74,12 +98,17 @@ public class HrNotifier {
         boolean waSent = false;
         if (s.isNotifyWhatsapp() && e.isNotifyWhatsapp() && phone != null) {
             url = waUrl(phone, e.getFirstName(), m.text(), pharmacy);
-            // envoi automatique (WhatsApp Business de la pharmacie, sinon d'IGS) ; le lien wa.me reste pour renvoyer à la main
-            try {
-                waSent = whatsapp.queue("HR_MESSAGE", phone, e.fullName(), "Bonjour " + e.getFirstName() + ",\n" + m.text()
-                        + (m.link() == null || props.publicUrl() == null ? "" : "\n" + props.publicUrl().replaceAll("/$", "") + m.link()) + "\n— " + pharmacy, "Employee", e.getId().toString());
-            } catch (RuntimeException ex) {
-                waSent = false;
+            // envoi automatique par le modèle IGS du message (WhatsApp Business de la pharmacie, sinon d'IGS) ;
+            // le lien wa.me reste pour renvoyer à la main
+            if (m.waTemplate() != null) {
+                try {
+                    Object[] values = m.waParams().stream()
+                            .map(v -> FIRST_NAME.equals(v) ? e.getFirstName() : PHARMACY.equals(v) ? pharmacy : v).toArray();
+                    waSent = whatsapp.queue(m.type().startsWith("PLANNING") ? "PLANNING" : "HR_MESSAGE", phone, e.fullName(),
+                            com.igspharma.whatsapp.WaTemplates.msg(m.waTemplate(), values), "Employee", e.getId().toString());
+                } catch (RuntimeException ex) {
+                    waSent = false;
+                }
             }
         }
         return new Delivery(e.getId(), e.fullName(), mail, inApp, phone, url, waSent);

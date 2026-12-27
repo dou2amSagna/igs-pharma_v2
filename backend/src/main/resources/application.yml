@@ -141,10 +141,11 @@ igs:
   whatsapp:
     token: ${WA_TOKEN:}
     phone-id: ${WA_PHONE_ID:}
-    api-version: ${WA_API_VERSION:v21.0}
+    api-version: ${WA_API_VERSION:v25.0}
     template: ${WA_TEMPLATE:}
     template-lang: ${WA_TEMPLATE_LANG:fr}
-    alert-template: ${WA_ALERT_TEMPLATE:}
+    templates: ${WA_TEMPLATES:false}
+    waba-id: ${WA_WABA_ID:}
     graph-url: ${WA_GRAPH_URL:https://graph.facebook.com}
   # Appels audio / vidéo de la messagerie (WebRTC) : STUN public par défaut, TURN conseillé hors du réseau local
   calls:

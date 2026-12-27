@@ -756,7 +756,8 @@ public class PayrollService {
                 List.of("Net à payer", AdvanceService.fmt(s.getNetToPay()) + " FCFA"));
         String text = intro + "\nNet à payer : " + AdvanceService.fmt(s.getNetToPay()) + " FCFA.";
         return new HrNotifier.Message("PAYSLIP_AVAILABLE", "Bulletin de salaire de " + month, intro, List.of(), table, null, text,
-                "/me", "Voir mon bulletin");
+                "/me", "Voir mon bulletin")
+                .wa(com.igspharma.whatsapp.WaTemplates.PAYSLIP, HrNotifier.FIRST_NAME, month, HrNotifier.PHARMACY, AdvanceService.fmt(s.getNetToPay()) + " FCFA");
     }
 
     private HrNotifier.Message paidMessage(Payslip s, long amount, LocalDate date) {
@@ -767,7 +768,9 @@ public class PayrollService {
                 List.of("Net à payer du mois", AdvanceService.fmt(s.getNetToPay()) + " FCFA"));
         String text = intro + "\nMontant : " + AdvanceService.fmt(amount) + " FCFA.";
         return new HrNotifier.Message("SALARY_PAID", "Salaire de " + month + " versé", intro, List.of(), table, null, text,
-                "/me", "Voir mon bulletin");
+                "/me", "Voir mon bulletin")
+                .wa(com.igspharma.whatsapp.WaTemplates.SALARY, HrNotifier.FIRST_NAME, month, HrNotifier.PHARMACY,
+                        date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")), AdvanceService.fmt(amount) + " FCFA");
     }
 
     static String label(String period) {

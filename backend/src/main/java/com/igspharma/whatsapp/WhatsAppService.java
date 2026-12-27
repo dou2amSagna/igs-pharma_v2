@@ -49,68 +49,60 @@ import java.util.UUID;
 public class WhatsAppService {
 
     static final String PURPOSE = "whatsapp-token";
+    /** Chiffrement des variables en file (le mot de passe provisoire d'un compte en fait partie). */
+    static final String PARAMS_PURPOSE = "whatsapp-params";
     static final int MAX_ATTEMPTS = 5;
     /** Codes Meta « hors fenêtre de 24 h » / ré-engagement requis. */
     static final Set<Integer> OUTSIDE_WINDOW = Set.of(131047, 131026, 470);
 
-    /** Alertes au titulaire et leur réglage par défaut. */
+    static final String DEFAULT_VERSION = "v25.0";
+
+    /**
+     * Seuls envois automatiques (choix du 27/12/2026) : au titulaire l'ouverture et la clôture des caisses, le
+     * rapport de fin de journée et le résumé financier du mois (le 1er) ; au personnel ses accès, son planning et ses messages RH ; aux clients enregistrés leur
+     * reçu ou leur facture. Tout le reste (commandes et avoirs disponibles, relances, vœux, alertes de caisse…) se fait à
+     * la main depuis les écrans, par le bouton WhatsApp qui prépare le message.
+     */
     public static final Map<String, String> ALERTS = alerts();
 
     private static Map<String, String> alerts() {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("CASH_SESSION_OPENED", "Ouverture d'une caisse");
-        m.put("CASH_SESSION_CLOSED", "Clôture d'une caisse (rapport)");
-        m.put("CASH_GAP", "Écart de caisse à la clôture");
-        m.put("STOCK_CONTROL_GAP", "Écart de stock constaté à la caisse");
-        m.put("PRICE_OVERRIDE", "Prix modifié à la caisse");
-        m.put("DISCOUNT_GRANTED", "Remise accordée à la caisse");
-        m.put("SALE_CANCELLED", "Vente annulée / avoir");
-        m.put("SALE_CORRECTED", "Vente corrigée après la clôture de la caisse");
-        m.put("SHOP_ORDER", "Nouvelle commande de la boutique en ligne");
-        m.put("RX_NO_PRESCRIBER", "Produit sur liste vendu sans prescripteur");
-        m.put("RX_SELF_CHECKED", "Ordonnance validée par un vendeur sans le droit");
-        m.put("OUT_OF_STOCK_SALE", "Vente hors stock (stock à 0)");
-        m.put("DRAWER_OPENED", "Tiroir-caisse ouvert sans vente");
-        m.put("DELIVERY_CORRECTED", "BL modifié après enregistrement");
-        m.put("WATCHED_SALE", "Vente d'un produit suivi");
-        m.put("MONTHLY_STATEMENT", "Résumé financier du mois (le 1er)");
+        m.put("CASH_SESSION_CLOSED", "Clôture d'une caisse (rapport en PDF)");
+        m.put("DAILY_REPORT", "Rapport de fin de journée");
+        m.put("MONTHLY_STATEMENT", "Résumé financier du mois (le 1er, PDF joint)");
         // équipe : utilisateurs et salariés dont le WhatsApp (sinon le téléphone) est renseigné
-        m.put("HR_MESSAGE", "Messages RH à l'équipe (planning, congés, avances, épargne)");
+        m.put("ACCOUNT_ACCESS", "Accès au compte (création, nouveau mot de passe)");
+        m.put("PLANNING", "Planning publié et réponses aux demandes de changement");
+        m.put("HR_MESSAGE", "Messages RH (congés, avances, épargne, bulletins, salaires, contrats)");
         // clients enregistrés dont le WhatsApp (sinon le mobile) est renseigné
-        m.put("ORDER_READY", "Commande client disponible");
-        m.put("SALE_RECEIPT", "Reçu de vente au client enregistré");
-        m.put("AVOIR_READY", "Avoir client disponible (produit arrivé)");
-        m.put("CUSTOMER_REMINDER", "Relance d'un client débiteur (envoi automatique)");
-        m.put("CUSTOMER_CAMPAIGN", "Vœux et annonces aux clients (envoi automatique)");
+        m.put("SALE_RECEIPT", "Reçu ou facture après une vente");
         return m;
     }
 
     /** Destinataires de chaque envoi automatique : OWNER (titulaires), STAFF (équipe), CUSTOMER (clients). */
-    public static final Map<String, String> AUDIENCE = audience();
+    public static final Map<String, String> AUDIENCE = Map.of("CASH_SESSION_OPENED", "OWNER", "CASH_SESSION_CLOSED", "OWNER",
+            "DAILY_REPORT", "OWNER", "MONTHLY_STATEMENT", "OWNER", "ACCOUNT_ACCESS", "STAFF", "PLANNING", "STAFF", "HR_MESSAGE", "STAFF",
+            "SALE_RECEIPT", "CUSTOMER");
 
-    private static Map<String, String> audience() {
-        Map<String, String> m = new LinkedHashMap<>();
-        ALERTS.keySet().forEach(k -> m.put(k, "OWNER"));
-        m.put("HR_MESSAGE", "STAFF");
-        m.put("ORDER_READY", "CUSTOMER");
-        m.put("SALE_RECEIPT", "CUSTOMER");
-        m.put("AVOIR_READY", "CUSTOMER");
-        m.put("CUSTOMER_REMINDER", "CUSTOMER");
-        m.put("CUSTOMER_CAMPAIGN", "CUSTOMER");
-        return m;
+    /** Modèle du catalogue IGS affiché dans les réglages ; {@code metaStatus} : statut relu chez Meta (console). */
+    public record TemplateView(String name, String alert, String title, String header, String body, List<String> examples,
+                               String metaStatus, String metaCategory, String category) {
     }
 
     public record Settings(boolean configured, boolean enabled, String source, String phoneNumberId, String apiVersion,
-                           boolean tokenSet, String tokenHint, String alertTemplate, String documentTemplate,
+                           boolean tokenSet, String tokenHint, boolean templatesEnabled, String documentTemplate,
                            String templateLang, String extraNumbers, Map<String, Boolean> alerts,
                            Map<String, String> alertLabels, Map<String, Object> lastTest, boolean platformAvailable,
-                           Instant updatedAt, String updatedBy, Map<String, String> alertAudience, String platformLabel) {
+                           Instant updatedAt, String updatedBy, Map<String, String> alertAudience, String platformLabel,
+                           String dailyReportTime, String customerDocument, List<TemplateView> templates) {
     }
 
     public record SettingsRequest(Boolean enabled, @Size(max = 30) String phoneNumberId, @Size(max = 10) String apiVersion,
-                                  @Size(max = 2000) String token, Boolean clearToken, @Size(max = 120) String alertTemplate,
+                                  @Size(max = 2000) String token, Boolean clearToken, Boolean templatesEnabled,
                                   @Size(max = 120) String documentTemplate, @Size(max = 10) String templateLang,
-                                  @Size(max = 500) String extraNumbers, Map<String, Boolean> alerts) {
+                                  @Size(max = 500) String extraNumbers, Map<String, Boolean> alerts,
+                                  @Size(max = 5) String dailyReportTime, @Size(max = 10) String customerDocument) {
     }
 
     public record TestRequest(@Size(max = 30) String to) {
@@ -127,10 +119,28 @@ public class WhatsAppService {
     }
 
     /** Paramètres effectifs (pharmacie, sinon plateforme). */
-    record Effective(String token, String phoneId, String version, String alertTemplate, String documentTemplate,
-                     String lang, boolean enabled, String source) {
+    /**
+     * @param templates      les modèles IGS sont approuvés dans ce compte Meta (sinon messages libres)
+     * @param templateStatus statut de chaque modèle relu chez Meta (compte IGS), ou null s'il n'a pas été relu
+     */
+    record Effective(String token, String phoneId, String version, boolean templates, String documentTemplate,
+                     String lang, boolean enabled, String source, Map<String, String> templateStatus) {
         boolean ready() {
             return enabled && token != null && !token.isBlank() && phoneId != null && !phoneId.isBlank();
+        }
+
+        /**
+         * Le modèle part s'il est réglé : approuvé chez Meta quand les statuts y ont été relus (absent, en attente ou
+         * refusé : message libre), sinon à la confiance de la case « modèles approuvés ».
+         */
+        boolean useTemplate(String name) {
+            if (!templates || name == null) {
+                return false;
+            }
+            if (templateStatus == null || templateStatus.isEmpty()) {
+                return true;
+            }
+            return "APPROVED".equals(templateStatus.get(name));
         }
     }
 
@@ -191,16 +201,16 @@ public class WhatsAppService {
         String lang = r != null && r.get("template_lang") != null && own ? (String) r.get("template_lang")
                 : w != null ? w.lang() : "fr";
         if (own) {
-            return new Effective(ownToken, ownPhone, r.get("api_version") == null ? "v21.0" : (String) r.get("api_version"),
-                    blankToNull((String) r.get("alert_template")), blankToNull((String) r.get("document_template")), lang,
-                    enabled, "pharmacy");
+            return new Effective(ownToken, ownPhone, r.get("api_version") == null ? DEFAULT_VERSION : (String) r.get("api_version"),
+                    Boolean.TRUE.equals(r.get("templates_enabled")), blankToNull((String) r.get("document_template")), lang,
+                    enabled, "pharmacy", null);
         }
         if (w != null) {
             // compte IGS : ses modèles approuvés (ceux de la pharmacie appartiennent à son propre compte Meta)
-            return new Effective(w.token(), w.phoneId(), w.version(), w.alertTemplate(), w.documentTemplate(), lang, enabled,
-                    "platform");
+            return new Effective(w.token(), w.phoneId(), w.version(), w.templatesEnabled(), w.documentTemplate(), lang, enabled,
+                    "platform", w.templateStatus());
         }
-        return new Effective(null, null, "v21.0", null, null, lang, false, "");
+        return new Effective(null, null, DEFAULT_VERSION, false, null, lang, false, "", null);
     }
 
     private static String blankToNull(String s) {
@@ -218,12 +228,42 @@ public class WhatsAppService {
             lastTest = readJson(r.get("last_test").toString());
         }
         return new Settings(e.ready(), e.enabled(), e.source(), r == null ? null : (String) r.get("phone_number_id"),
-                r == null ? "v21.0" : (String) r.get("api_version"), token != null && !token.isBlank(),
+                r == null ? DEFAULT_VERSION : (String) r.get("api_version"), token != null && !token.isBlank(),
                 token == null || token.length() < 4 ? "" : "…" + token.substring(token.length() - 4),
-                r == null ? null : (String) r.get("alert_template"), r == null ? null : (String) r.get("document_template"),
+                r != null && Boolean.TRUE.equals(r.get("templates_enabled")), r == null ? null : (String) r.get("document_template"),
                 e.lang(), r == null ? null : (String) r.get("extra_numbers"), alerts, ALERTS, lastTest, platformAvailable(),
                 r == null || r.get("updated_at") == null ? null : ((Timestamp) r.get("updated_at")).toInstant(),
-                r == null ? null : (String) r.get("updated_by"), AUDIENCE, platform.describe(platform.current()));
+                r == null ? null : (String) r.get("updated_by"), AUDIENCE, platform.describe(platform.current()),
+                dailyReportTime(r), customerDocument(r), templateViews(e.templateStatus(), null));
+    }
+
+    /** Catalogue des modèles IGS, avec le statut relu chez Meta quand il est connu. */
+    static List<TemplateView> templateViews(Map<String, String> status, Map<String, String> category) {
+        List<TemplateView> out = new ArrayList<>();
+        for (WaTemplates.Def d : WaTemplates.all()) {
+            out.add(new TemplateView(d.name(), d.alert(), d.title(), d.header().name(), d.body(), d.examples(),
+                    status == null ? null : status.get(d.name()), category == null ? null : category.get(d.name()),
+                    d.category().name()));
+        }
+        return out;
+    }
+
+    /** Heure du rapport de fin de journée (HH:mm, 22:00 par défaut). */
+    static String dailyReportTime(Map<String, Object> r) {
+        Object v = r == null ? null : r.get("daily_report_time");
+        return v == null ? "22:00" : v.toString();
+    }
+
+    /** Pièce jointe au client après une vente : RECEIPT (reçu, par défaut) ou INVOICE (facture). */
+    static String customerDocument(Map<String, Object> r) {
+        Object v = r == null ? null : r.get("customer_document");
+        return v == null ? "RECEIPT" : v.toString();
+    }
+
+    /** Pièce jointe envoyée au client enregistré après une vente, réglage de la pharmacie courante. */
+    @Transactional(readOnly = true)
+    public String customerDocument() {
+        return customerDocument(row());
     }
 
     Map<String, Boolean> alertFlags(Map<String, Object> r) {
@@ -250,7 +290,7 @@ public class WhatsAppService {
         }
         if (req.apiVersion() != null && !req.apiVersion().isBlank()) {
             if (!req.apiVersion().trim().matches("v\\d{1,2}\\.\\d")) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Version de l'API au format v21.0");
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Version de l'API au format v25.0");
             }
             jdbc.update("update whatsapp_settings set api_version = ? where tenant_id = ?", req.apiVersion().trim(), tenant);
         }
@@ -263,8 +303,22 @@ public class WhatsAppService {
             jdbc.update("update whatsapp_settings set access_token_enc = ? where tenant_id = ?",
                     SecretBox.seal(props.jwt().secret(), PURPOSE, req.token().trim()), tenant);
         }
-        if (req.alertTemplate() != null) {
-            jdbc.update("update whatsapp_settings set alert_template = ? where tenant_id = ?", blankToNull(req.alertTemplate()), tenant);
+        if (req.templatesEnabled() != null) {
+            jdbc.update("update whatsapp_settings set templates_enabled = ? where tenant_id = ?", req.templatesEnabled(), tenant);
+        }
+        if (req.dailyReportTime() != null && !req.dailyReportTime().isBlank()) {
+            String t = req.dailyReportTime().trim();
+            if (!t.matches("([01]\\d|2[0-3]):[0-5]\\d")) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Heure du rapport de fin de journée au format 22:00");
+            }
+            jdbc.update("update whatsapp_settings set daily_report_time = ? where tenant_id = ?", t, tenant);
+        }
+        if (req.customerDocument() != null && !req.customerDocument().isBlank()) {
+            String d = req.customerDocument().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!d.equals("RECEIPT") && !d.equals("INVOICE")) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Document au client : RECEIPT (reçu) ou INVOICE (facture)");
+            }
+            jdbc.update("update whatsapp_settings set customer_document = ? where tenant_id = ?", d, tenant);
         }
         if (req.documentTemplate() != null) {
             jdbc.update("update whatsapp_settings set document_template = ? where tenant_id = ?", blankToNull(req.documentTemplate()), tenant);
@@ -312,12 +366,12 @@ public class WhatsAppService {
             String msg = "Numéro WhatsApp Business joignable : " + info.path("verified_name").asText("") + " "
                     + info.path("display_phone_number").asText("");
             if (to != null) {
-                SendResult s = deliver(e, to, "✅ Test IGS Pharma : les alertes WhatsApp de la pharmacie sont bien configurées.");
+                SendResult s = testMessage(e, to, "✅ Test IGS Pharma : les messages WhatsApp de la pharmacie sont bien configurés.");
                 if (!s.ok()) {
                     throw new IllegalStateException(s.error());
                 }
                 messageId = s.messageId();
-                msg += " · message d'essai envoyé au " + to + (s.via().equals("template") ? " (modèle approuvé)" : "");
+                msg += " · message d'essai envoyé au " + to + ("template".equals(s.via()) ? " (modèle hello_world de Meta)" : "");
             }
             result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
                     info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
@@ -385,44 +439,73 @@ public class WhatsAppService {
 
     // ------------------------------------------------------------------ file d'envoi
 
-    /** Ajoute un message à la file (dans la transaction de l'appelant). Retourne false si l'envoi automatique est coupé. */
-    public boolean queue(String alertType, String toNumber, String toName, String body, String refType, String refId) {
-        return queue(alertType, toNumber, toName, body, refType, refId, null, null);
+    /**
+     * Message automatique d'un modèle IGS ({@link WaTemplates}) mis en file, dans la transaction de l'appelant.
+     * Retourne false si rien n'est mis en file : numéro invalide, WhatsApp non configuré, envoi coupé par la pharmacie,
+     * ou type qui n'est pas un envoi automatique (il se fait à la main depuis l'écran).
+     */
+    public boolean queue(String alertType, String toNumber, String toName, WaTemplates.Msg msg, String refType, String refId) {
+        return queue(alertType, toNumber, toName, msg, refType, refId, null, null);
+    }
+
+    /** Comme ci-dessus, avec un PDF joint (voir {@link WhatsAppAttachments}), en en-tête du modèle. */
+    public boolean queue(String alertType, String toNumber, String toName, WaTemplates.Msg msg, String refType, String refId,
+                         String docKind, String docRef) {
+        String to = normPhone(toNumber);
+        if (to == null || msg == null || msg.def() == null) {
+            return false;
+        }
+        Map<String, Object> r = row();
+        Effective e = effective(r);
+        if (!e.ready() || alertType == null || !ALERTS.containsKey(alertType) || !alertFlags(r).getOrDefault(alertType, true)) {
+            return false;
+        }
+        String body = msg.def().renderMasked(msg.params());
+        jdbc.update("""
+                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id, account,
+                                             doc_kind, doc_ref, template, template_params)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, UUID.randomUUID(), TenantContext.requireTenantId(), alertType, to,
+                toName == null ? null : toName.substring(0, Math.min(160, toName.length())),
+                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId, e.source(), docKind, docRef,
+                msg.template(), SecretBox.seal(props.jwt().secret(), PARAMS_PURPOSE, json(msg.params())));
+        return true;
     }
 
     /**
-     * Comme {@link #queue(String, String, String, String, String, String)}, avec un PDF joint (voir
-     * {@link WhatsAppAttachments}) : le texte sert alors de légende au document.
+     * Ancien appel en texte libre : seul un type d'envoi automatique est accepté, et il part sans modèle (fenêtre de
+     * 24 h). Les envois automatiques passent désormais par {@link #queue(String, String, String, WaTemplates.Msg, String, String)}.
      */
-    public boolean queue(String alertType, String toNumber, String toName, String body, String refType, String refId,
-                         String docKind, String docRef) {
+    public boolean queue(String alertType, String toNumber, String toName, String body, String refType, String refId) {
         String to = normPhone(toNumber);
         if (to == null || body == null || body.isBlank()) {
             return false;
         }
         Map<String, Object> r = row();
         Effective e = effective(r);
-        if (!e.ready()) {
-            return false;
-        }
-        if (alertType != null && ALERTS.containsKey(alertType) && !alertFlags(r).getOrDefault(alertType, true)) {
+        if (!e.ready() || alertType == null || !ALERTS.containsKey(alertType) || !alertFlags(r).getOrDefault(alertType, true)) {
             return false;
         }
         jdbc.update("""
-                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id, account,
-                                             doc_kind, doc_ref)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                insert into whatsapp_outbox (id, tenant_id, alert_type, to_number, to_name, body, ref_type, ref_id, account)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID(), TenantContext.requireTenantId(), alertType, to,
                 toName == null ? null : toName.substring(0, Math.min(160, toName.length())),
-                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId, e.source(), docKind, docRef);
+                body.length() > 3900 ? body.substring(0, 3897) + "..." : body, refType, refId, e.source());
         return true;
     }
 
-    /** L'envoi automatique de ce type est-il possible (WhatsApp prêt et type non coupé par la pharmacie) ? */
+    /**
+     * L'envoi automatique de ce type est-il possible (WhatsApp prêt, type automatique et non coupé par la pharmacie) ?
+     * Sans type : WhatsApp Business est-il prêt ?
+     */
     @Transactional(readOnly = true)
     public boolean active(String alertType) {
         Map<String, Object> r = row();
-        return effective(r).ready() && (alertType == null || alertFlags(r).getOrDefault(alertType, true));
+        if (!effective(r).ready()) {
+            return false;
+        }
+        return alertType == null || (ALERTS.containsKey(alertType) && alertFlags(r).getOrDefault(alertType, true));
     }
 
     // ------------------------------------------------------------------ console : compte IGS
@@ -476,7 +559,8 @@ public class WhatsAppService {
         if (c == null) {
             return new TestResult(false, "Aucun compte IGS : saisissez l'identifiant du numéro et le jeton, ou réactivez le compte.", null, null, null, null);
         }
-        Effective e = new Effective(c.token(), c.phoneId(), c.version(), c.alertTemplate(), c.documentTemplate(), c.lang(), true, "platform");
+        Effective e = new Effective(c.token(), c.phoneId(), c.version(), c.templatesEnabled(), c.documentTemplate(), c.lang(), true,
+                "platform", c.templateStatus());
         TestResult result;
         try {
             JsonNode info = graph(e, "?fields=display_phone_number,verified_name,quality_rating", "GET", null);
@@ -485,17 +569,87 @@ public class WhatsAppService {
             String msg = "Numéro WhatsApp Business d'IGS joignable : " + info.path("verified_name").asText("") + " "
                     + info.path("display_phone_number").asText("") + " (qualité " + info.path("quality_rating").asText("?") + ")";
             if (to != null) {
-                SendResult sr = deliver(e, to, "✅ Test IGS Pharma : le compte WhatsApp Business général d'IGS est bien configuré.");
+                SendResult sr = testMessage(e, to, "✅ Test IGS Pharma : le compte WhatsApp Business général d'IGS est bien configuré.");
                 if (!sr.ok()) {
                     throw new IllegalStateException(sr.error());
                 }
                 messageId = sr.messageId();
-                msg += " · message d'essai envoyé au " + to + ("template".equals(sr.via()) ? " (modèle approuvé)" : "");
+                msg += " · message d'essai envoyé au " + to + ("template".equals(sr.via()) ? " (modèle hello_world de Meta)" : "");
             }
             result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
                     info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
         } catch (Exception ex) {
             result = new TestResult(false, "Échec du test : " + ex.getMessage(), null, null, null, null);
+        }
+        platform.recordTest(result.ok(), result.message());
+        return result;
+    }
+
+    /**
+     * Console : relit chez Meta le statut des modèles IGS du compte WhatsApp Business (WABA) d'IGS. Un modèle connu
+     * comme refusé ou en attente part alors en message libre, au lieu d'un envoi refusé par Meta.
+     */
+    public PlatformWhatsAppConfig.View syncPlatformTemplates() {
+        PlatformWhatsAppConfig.Conf c = platform.current();
+        if (c == null) {
+            throw new ApiException(ErrorCode.CONFLICT, "Aucun compte IGS : saisissez l'identifiant du numéro et le jeton.");
+        }
+        if (c.wabaId() == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Saisissez l'identifiant du compte WhatsApp Business (WABA)");
+        }
+        Effective e = new Effective(c.token(), c.phoneId(), c.version(), c.templatesEnabled(), c.documentTemplate(), c.lang(), true,
+                "platform", null);
+        Map<String, Map<String, String>> status = new LinkedHashMap<>();
+        try {
+            String next = "/" + c.wabaId() + "/message_templates?fields=name,status,category,language&limit=200";
+            for (int page = 0; next != null && page < 10; page++) {
+                JsonNode out = graphObject(e, next, "GET", null);
+                for (JsonNode t : out.path("data")) {
+                    String lang = t.path("language").asText("");
+                    if (lang.equalsIgnoreCase(c.lang()) || lang.toLowerCase(java.util.Locale.ROOT).startsWith(c.lang().toLowerCase(java.util.Locale.ROOT) + "_")) {
+                        status.put(t.path("name").asText(), Map.of("status", t.path("status").asText(""),
+                                "category", t.path("category").asText("")));
+                    }
+                }
+                String after = out.path("paging").path("cursors").path("after").asText(null);
+                next = out.path("paging").path("next").isMissingNode() || after == null ? null
+                        : "/" + c.wabaId() + "/message_templates?fields=name,status,category,language&limit=200&after=" + after;
+            }
+        } catch (GraphException ge) {
+            throw new ApiException(ErrorCode.CONFLICT, "Lecture des modèles refusée par Meta : " + ge.getMessage()
+                    + (ge.code == null ? "" : " (code " + ge.code + ")") + ". Le jeton doit avoir whatsapp_business_management.");
+        } catch (Exception ex) {
+            throw new ApiException(ErrorCode.CONFLICT, "Lecture des modèles impossible : " + ex.getMessage());
+        }
+        platform.recordTemplates(status);
+        audit.record("PLATFORM_WHATSAPP_TEMPLATES", "Platform", null, Map.of("templates", status.size()));
+        return platform.view();
+    }
+
+    /**
+     * Console : enregistre le numéro d'IGS sur l'API Cloud (après son ajout dans WhatsApp Manager), avec le code PIN
+     * à 6 chiffres de la validation en deux étapes. Inutile pour un numéro ajouté en coexistence avec l'application
+     * WhatsApp Business, que l'inscription intégrée de Meta enregistre.
+     */
+    public TestResult registerPlatformNumber(String pin) {
+        PlatformWhatsAppConfig.Conf c = platform.current();
+        if (c == null) {
+            throw new ApiException(ErrorCode.CONFLICT, "Aucun compte IGS : saisissez l'identifiant du numéro et le jeton.");
+        }
+        if (pin == null || !pin.matches("\\d{6}")) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Code PIN de 6 chiffres");
+        }
+        Effective e = new Effective(c.token(), c.phoneId(), c.version(), false, null, c.lang(), true, "platform", null);
+        TestResult result;
+        try {
+            graph(e, "/register", "POST", json(Map.of("messaging_product", "whatsapp", "pin", pin)));
+            result = new TestResult(true, "Numéro enregistré sur l'API WhatsApp Cloud.", null, null, null, null);
+            audit.record("PLATFORM_WHATSAPP_REGISTERED", "Platform", null, Map.of("phoneId", c.phoneId()));
+        } catch (GraphException ge) {
+            result = new TestResult(false, "Enregistrement refusé par Meta : " + ge.getMessage() + (ge.code == null ? "" : " (code " + ge.code + ")"),
+                    null, null, null, null);
+        } catch (Exception ex) {
+            result = new TestResult(false, "Enregistrement impossible : " + ex.getMessage(), null, null, null, null);
         }
         platform.recordTest(result.ok(), result.message());
         return result;
@@ -527,7 +681,8 @@ public class WhatsAppService {
     public void sendPending() {
         TenantContext.run(TenantContext.system(null, null), () -> {
             List<Map<String, Object>> batch = jdbc.queryForList("""
-                    select o.id, o.tenant_id, t.code as tenant_code, o.to_number, o.body, o.attempts, o.doc_kind, o.doc_ref
+                    select o.id, o.tenant_id, t.code as tenant_code, o.to_number, o.body, o.attempts, o.doc_kind, o.doc_ref,
+                           o.template, o.template_params
                     from whatsapp_outbox o join tenants t on t.id = o.tenant_id
                     where o.status = 'PENDING' and o.attempts < ? order by o.created_at limit 30
                     """, MAX_ATTEMPTS);
@@ -546,10 +701,18 @@ public class WhatsAppService {
                 }
                 WhatsAppAttachments.Attachment doc = attachment(tenant, (String) m.get("tenant_code"),
                         (String) m.get("doc_kind"), (String) m.get("doc_ref"));
-                SendResult s = doc == null ? deliver(e, (String) m.get("to_number"), (String) m.get("body"))
-                        : deliverDocument(e, (String) m.get("to_number"), (String) m.get("body"), doc);
+                WaTemplates.Msg msg = message((String) m.get("template"), (String) m.get("template_params"));
+                String to = (String) m.get("to_number");
+                SendResult s;
+                if (msg != null) {
+                    s = deliverTemplate(e, to, msg, doc);
+                } else {
+                    s = doc == null ? deliver(e, to, (String) m.get("body")) : deliverDocument(e, to, (String) m.get("body"), doc);
+                }
                 if (s.ok()) {
-                    jdbc.update("update whatsapp_outbox set status = 'SENT', via = ?, message_id = ?, sent_at = now(), attempts = attempts + 1 where id = ?",
+                    // variables effacées une fois le message parti (mot de passe provisoire)
+                    jdbc.update("update whatsapp_outbox set status = 'SENT', via = ?, message_id = ?, sent_at = now(), attempts = attempts + 1, "
+                                    + "template_params = null where id = ?",
                             s.via(), s.messageId(), id);
                 } else {
                     int attempts = ((Number) m.get("attempts")).intValue() + 1;
@@ -563,36 +726,106 @@ public class WhatsAppService {
         });
     }
 
-    /**
-     * Envoi : modèle approuvé s'il est réglé (fiable à toute heure), sinon texte libre (accepté seulement dans les
-     * 24 h qui suivent un message du destinataire au numéro de la pharmacie).
-     */
+    static final String WINDOW_HINT = "Le destinataire n'a pas écrit au numéro WhatsApp depuis 24 h : Meta n'accepte alors qu'un "
+            + "modèle approuvé. Créez les modèles IGS dans le compte Meta puis cochez « Modèles IGS approuvés » (console › WhatsApp "
+            + "pour le compte IGS, Paramètres › WhatsApp pour celui de la pharmacie), ou demandez au destinataire d'écrire « OK » au numéro.";
+
+    /** Message libre : accepté seulement dans les 24 h qui suivent un message du destinataire au numéro. */
     SendResult deliver(Effective e, String to, String body) {
         try {
             JsonNode out;
-            String via;
-            if (e.alertTemplate() != null) {
-                out = graph(e, "/messages", "POST", templateBody(e, to, body));
-                via = "template";
-            } else {
-                try {
-                    out = graph(e, "/messages", "POST", textBody(to, body));
-                    via = "text";
-                } catch (GraphException ge) {
-                    if (OUTSIDE_WINDOW.contains(ge.code)) {
-                        return new SendResult(false, "window", null, "text", "Le destinataire n'a pas écrit au numéro WhatsApp "
-                                + "de la pharmacie depuis 24 h : Meta exige un modèle approuvé (réglez « Modèle d'alerte » dans "
-                                + "Paramètres › WhatsApp Business) ou demandez au titulaire d'envoyer « OK » à ce numéro.");
-                    }
-                    throw ge;
+            try {
+                out = graph(e, "/messages", "POST", textBody(to, body));
+            } catch (GraphException ge) {
+                if (OUTSIDE_WINDOW.contains(ge.code)) {
+                    return new SendResult(false, "window", null, "text", WINDOW_HINT);
                 }
+                throw ge;
             }
             String id = out.path("messages").path(0).path("id").asText(null);
-            return new SendResult(true, "sent", id, via, null);
+            return new SendResult(true, "sent", id, "text", null);
         } catch (GraphException ge) {
             return new SendResult(false, "error", null, null, ge.getMessage() + (ge.code == null ? "" : " (code " + ge.code + ")"));
         } catch (Exception ex) {
             return new SendResult(false, "error", null, null, ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+        }
+    }
+
+    /**
+     * Message d'un modèle IGS : le modèle approuvé s'il est réglé pour ce compte (accepté à toute heure), avec le PDF
+     * en en-tête pour un modèle à document ; sinon le même texte en message libre (fenêtre de 24 h).
+     */
+    SendResult deliverTemplate(Effective e, String to, WaTemplates.Msg msg, WhatsAppAttachments.Attachment doc) {
+        WaTemplates.Def d = msg.def();
+        String text = d.render(msg.params());
+        boolean needsDoc = d.header() == WaTemplates.Header.DOCUMENT;
+        if (!e.useTemplate(d.name()) || (needsDoc && doc == null)) {
+            SendResult r = doc == null ? deliver(e, to, text) : deliverDocument(e, to, text, doc);
+            if (!r.ok() && "window".equals(r.status()) && e.templates()) {
+                String st = e.templateStatus() == null ? null : e.templateStatus().get(d.name());
+                String why = needsDoc && doc == null ? " sans son PDF" : st == null ? " absent du compte Meta qui envoie"
+                        : " pas encore approuvé par Meta (statut " + st + ")";
+                return new SendResult(false, "window", null, r.via(), "Modèle " + d.name() + why + " : " + WINDOW_HINT);
+            }
+            return r;
+        }
+        try {
+            String mediaId = null;
+            String name = null;
+            if (needsDoc) {
+                name = (doc.fileName() == null || doc.fileName().isBlank() ? "document.pdf" : doc.fileName()).replaceAll("[^\\w.\\- ]", "_");
+                mediaId = uploadPdf(e, doc.pdf(), name);
+            }
+            JsonNode out = graph(e, "/messages", "POST", templateMessageBody(e, to, msg, mediaId, name));
+            String id = out.path("messages").path(0).path("id").asText(null);
+            return new SendResult(true, "sent", id, needsDoc ? "doc-template" : "template", null);
+        } catch (GraphException ge) {
+            String hint = ge.code != null && ge.code == 132001 ? " : le modèle " + d.name() + " n'existe pas (ou pas en français) "
+                    + "dans le compte Meta qui envoie" : "";
+            return new SendResult(false, "error", null, null, ge.getMessage() + (ge.code == null ? "" : " (code " + ge.code + ")") + hint);
+        } catch (Exception ex) {
+            return new SendResult(false, "error", null, null, ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+        }
+    }
+
+    /** Corps de l'appel Graph d'un modèle IGS : en-tête document éventuel, puis les variables du corps dans l'ordre. */
+    private String templateMessageBody(Effective e, String to, WaTemplates.Msg msg, String mediaId, String fileName) {
+        List<Map<String, Object>> components = new ArrayList<>();
+        if (mediaId != null) {
+            components.add(Map.of("type", "header", "parameters", List.of(Map.of("type", "document",
+                    "document", Map.of("id", mediaId, "filename", fileName)))));
+        }
+        List<Map<String, Object>> params = new ArrayList<>();
+        for (String p : msg.params()) {
+            params.add(Map.of("type", "text", "text", WaTemplates.param(p, 1000)));
+        }
+        components.add(Map.of("type", "body", "parameters", params));
+        if (msg.def().category() == WaTemplates.Category.AUTHENTICATION) {
+            // bouton « Copier le code » d'un modèle Authentification : il reprend le code
+            components.add(Map.of("type", "button", "sub_type", "url", "index", "0",
+                    "parameters", List.of(Map.of("type", "text", "text", msg.params().get(0)))));
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("messaging_product", "whatsapp");
+        m.put("to", to);
+        m.put("type", "template");
+        m.put("template", Map.of("name", msg.template(), "language", Map.of("code", e.lang()), "components", components));
+        return json(m);
+    }
+
+    /** Modèle et variables d'un message en file (null : message libre, ou variables déjà effacées). */
+    @SuppressWarnings("unchecked")
+    private WaTemplates.Msg message(String template, String sealedParams) {
+        if (template == null || WaTemplates.get(template) == null || sealedParams == null) {
+            return null;
+        }
+        try {
+            String raw = SecretBox.open(props.jwt().secret(), PARAMS_PURPOSE, sealedParams);
+            List<String> params = raw == null ? null : mapper.readValue(raw, List.class);
+            return params == null ? null : new WaTemplates.Msg(template, List.copyOf(params));
+        } catch (Exception ex) {
+            log.warn("Variables du message WhatsApp illisibles ({}) : {}", template, ex.getMessage());
+            return null;
         }
     }
 
@@ -687,15 +920,26 @@ public class WhatsAppService {
         return s.length() > 1000 ? s.substring(0, 997) + "..." : s;
     }
 
-    private String templateBody(Effective e, String to, String body) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("messaging_product", "whatsapp");
-        m.put("to", to);
-        m.put("type", "template");
-        m.put("template", Map.of("name", e.alertTemplate(), "language", Map.of("code", e.lang()),
-                "components", List.of(Map.of("type", "body", "parameters",
-                        List.of(Map.of("type", "text", "text", templateParam(body)))))));
-        return json(m);
+    /**
+     * Message d'essai : texte libre, ou hors de la fenêtre de 24 h le modèle « hello_world » (anglais) que Meta crée
+     * dans chaque compte WhatsApp Business.
+     */
+    private SendResult testMessage(Effective e, String to, String text) {
+        SendResult s = deliver(e, to, text);
+        if (s.ok() || !"window".equals(s.status())) {
+            return s;
+        }
+        try {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("messaging_product", "whatsapp");
+            m.put("to", to);
+            m.put("type", "template");
+            m.put("template", Map.of("name", "hello_world", "language", Map.of("code", "en_US")));
+            JsonNode out = graph(e, "/messages", "POST", json(m));
+            return new SendResult(true, "sent", out.path("messages").path(0).path("id").asText(null), "template", null);
+        } catch (Exception ex) {
+            return s;
+        }
     }
 
     /** Envoi d'un PDF (facture, proforma, ticket) à un client, fichier joint. */
@@ -772,7 +1016,12 @@ public class WhatsAppService {
     }
 
     private JsonNode graph(Effective e, String path, String method, String jsonBody) throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(props.whatsapp().graphBase() + "/" + e.version() + "/" + e.phoneId() + path))
+        return graphObject(e, "/" + e.phoneId() + path, method, jsonBody);
+    }
+
+    /** Appel Graph sur un objet quelconque (numéro, compte WhatsApp Business…). */
+    private JsonNode graphObject(Effective e, String objectPath, String method, String jsonBody) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(props.whatsapp().graphBase() + "/" + e.version() + objectPath))
                 .timeout(Duration.ofSeconds(25))
                 .header("Authorization", "Bearer " + e.token());
         if ("POST".equals(method)) {

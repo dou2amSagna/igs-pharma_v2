@@ -21,7 +21,8 @@ async function showTemporary(username, r) {
   const choice = await useUi().ask({
     title: 'Mot de passe provisoire', icon: 'lock',
     message: `Identifiant : <b>${esc(username)}</b><br>Mot de passe provisoire : <b style="font-size:18px;letter-spacing:1px">${esc(r.temporaryPassword)}</b><br><br>`
-      + (r.emailSent ? `Un e-mail a aussi été mis en file d'envoi vers ${esc(u.email || '')}. S'il n'arrive pas, envoyez-le par WhatsApp.` : 'Communiquez-le à l\'utilisateur, par exemple par WhatsApp.')
+      + (r.whatsappSent ? 'Les accès partent automatiquement sur son WhatsApp (message IGS Pharma). ' : '')
+      + (r.emailSent ? `Un e-mail a aussi été mis en file d'envoi vers ${esc(u.email || '')}.` + (r.whatsappSent ? '' : ' S\'il n\'arrive pas, envoyez-le par WhatsApp.') : (r.whatsappSent ? '' : 'Communiquez-le à l\'utilisateur, par exemple par WhatsApp.'))
       + ` Il devra le changer à sa première connexion${until}.`,
     buttons: [{ label: 'Envoyer par WhatsApp', value: 'wa', cls: 'secondary' }, { label: 'C\'est noté', value: true, cls: 'primary' }]
   });

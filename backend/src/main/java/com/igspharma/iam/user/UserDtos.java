@@ -81,8 +81,9 @@ public final class UserDtos {
     }
 
     @Schema(description = "Le mot de passe provisoire n'est renvoyé que si l'utilisateur n'a pas d'email.")
+    /** @param whatsappSent accès envoyés automatiquement par WhatsApp (modèle igs_acces_compte) */
     public record CreatedUserResponse(UserResponse user, String temporaryPassword, Instant temporaryPasswordExpiresAt,
-                                      boolean emailSent) {
+                                      boolean emailSent, boolean whatsappSent) {
     }
 
     public record PermissionOverrideRequest(@NotBlank String permissionCode, @NotNull Boolean granted,

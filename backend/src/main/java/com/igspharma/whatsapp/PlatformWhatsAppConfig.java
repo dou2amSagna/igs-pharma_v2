@@ -39,21 +39,28 @@ public class PlatformWhatsAppConfig {
     private final ObjectMapper mapper;
     private final AuditService audit;
 
-    /** Paramètres d'envoi du compte IGS (null : aucun compte IGS disponible). */
-    public record Conf(String token, String phoneId, String version, String alertTemplate, String documentTemplate,
-                       String lang, String source) {
+    /**
+     * Paramètres d'envoi du compte IGS (null : aucun compte IGS disponible).
+     *
+     * @param templatesEnabled les modèles IGS sont approuvés dans ce compte
+     * @param templateStatus   statut de chaque modèle relu chez Meta (APPROVED, PENDING, REJECTED…), ou null
+     */
+    public record Conf(String token, String phoneId, String version, boolean templatesEnabled, String documentTemplate,
+                       String lang, String source, String wabaId, Map<String, String> templateStatus) {
     }
 
     /** Réglages affichés dans la console (sans le jeton). */
     public record View(boolean enabled, boolean configured, String source, String phoneNumberId, String apiVersion,
-                       boolean tokenSet, String tokenHint, String alertTemplate, String documentTemplate,
+                       boolean tokenSet, String tokenHint, boolean templatesEnabled, String documentTemplate,
                        String templateLang, boolean envAvailable, Map<String, Object> lastTest, Instant updatedAt,
-                       String updatedBy) {
+                       String updatedBy, String wabaId, Instant templateCheckedAt,
+                       List<WhatsAppService.TemplateView> templates) {
     }
 
     public record SaveRequest(Boolean enabled, @Size(max = 30) String phoneNumberId, @Size(max = 10) String apiVersion,
-                              @Size(max = 2000) String token, Boolean clearToken, @Size(max = 120) String alertTemplate,
-                              @Size(max = 120) String documentTemplate, @Size(max = 10) String templateLang) {
+                              @Size(max = 2000) String token, Boolean clearToken, Boolean templatesEnabled,
+                              @Size(max = 120) String documentTemplate, @Size(max = 10) String templateLang,
+                              @Size(max = 30) String wabaId) {
     }
 
     private Map<String, Object> row() {
@@ -68,8 +75,9 @@ public class PlatformWhatsAppConfig {
 
     private Conf env() {
         AppProperties.WhatsApp w = props.whatsapp();
-        return new Conf(w.token(), w.phoneId(), w.apiVersion() == null ? "v21.0" : w.apiVersion(), blank(w.alertTemplate()),
-                blank(w.template()), w.templateLang() == null ? "fr" : w.templateLang(), "env");
+        return new Conf(w.token(), w.phoneId(), w.apiVersion() == null ? WhatsAppService.DEFAULT_VERSION : w.apiVersion(),
+                w.templates(), blank(w.template()), w.templateLang() == null ? "fr" : w.templateLang(), "env", blank(w.wabaId()),
+                statusOf(row(), "status"));
     }
 
     /** Compte IGS en vigueur, ou null. */
@@ -82,9 +90,10 @@ public class PlatformWhatsAppConfig {
             String token = SecretBox.open(props.jwt().secret(), PURPOSE, (String) r.get("access_token_enc"));
             String phone = (String) r.get("phone_number_id");
             if (token != null && !token.isBlank() && phone != null && !phone.isBlank()) {
-                return new Conf(token, phone, r.get("api_version") == null ? "v21.0" : (String) r.get("api_version"),
-                        blank((String) r.get("alert_template")), blank((String) r.get("document_template")),
-                        r.get("template_lang") == null ? "fr" : (String) r.get("template_lang"), "console");
+                return new Conf(token, phone, r.get("api_version") == null ? WhatsAppService.DEFAULT_VERSION : (String) r.get("api_version"),
+                        Boolean.TRUE.equals(r.get("templates_enabled")), blank((String) r.get("document_template")),
+                        r.get("template_lang") == null ? "fr" : (String) r.get("template_lang"), "console",
+                        blank((String) r.get("waba_id")), statusOf(r, "status"));
             }
         }
         return envAvailable() ? env() : null;
@@ -104,12 +113,46 @@ public class PlatformWhatsAppConfig {
             }
         }
         return new View(r == null || Boolean.TRUE.equals(r.get("enabled")), c != null, c == null ? "" : c.source(),
-                r == null ? null : (String) r.get("phone_number_id"), r == null ? "v21.0" : (String) r.get("api_version"),
+                r == null ? null : (String) r.get("phone_number_id"), r == null ? WhatsAppService.DEFAULT_VERSION : (String) r.get("api_version"),
                 token != null && !token.isBlank(), token == null || token.length() < 4 ? "" : "…" + token.substring(token.length() - 4),
-                r == null ? null : (String) r.get("alert_template"), r == null ? null : (String) r.get("document_template"),
+                r == null ? props.whatsapp().templates() : Boolean.TRUE.equals(r.get("templates_enabled")),
+                r == null ? null : (String) r.get("document_template"),
                 r == null ? "fr" : (String) r.get("template_lang"), envAvailable(), lastTest,
                 r == null || r.get("updated_at") == null ? null : ((Timestamp) r.get("updated_at")).toInstant(),
-                r == null ? null : (String) r.get("updated_by"));
+                r == null ? null : (String) r.get("updated_by"), r == null ? blank(props.whatsapp().wabaId()) : (String) r.get("waba_id"),
+                r == null || r.get("template_checked_at") == null ? null : ((Timestamp) r.get("template_checked_at")).toInstant(),
+                WhatsAppService.templateViews(statusOf(r, "status"), statusOf(r, "category")));
+    }
+
+    /**
+     * Statut des modèles relu chez Meta : nom -> champ demandé (status ou category), ou null s'il n'a jamais été relu.
+     * Sans relecture, un modèle est envoyé dès que « modèles approuvés » est coché.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, String> statusOf(Map<String, Object> r, String field) {
+        if (r == null || r.get("template_status") == null) {
+            return null;
+        }
+        try {
+            Map<String, Map<String, String>> all = mapper.readValue(r.get("template_status").toString(), Map.class);
+            Map<String, String> out = new LinkedHashMap<>();
+            all.forEach((name, v) -> out.put(name, v.get(field)));
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Enregistre le statut des modèles relu chez Meta (nom -> {status, category}). */
+    @Transactional
+    public void recordTemplates(Map<String, Map<String, String>> status) {
+        jdbc.update("insert into platform_whatsapp (id) values (1) on conflict (id) do nothing");
+        try {
+            jdbc.update("update platform_whatsapp set template_status = ?::jsonb, template_checked_at = now() where id = 1",
+                    mapper.writeValueAsString(status));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Transactional
@@ -127,7 +170,7 @@ public class PlatformWhatsAppConfig {
         }
         if (req.apiVersion() != null && !req.apiVersion().isBlank()) {
             if (!req.apiVersion().trim().matches("v\\d{1,2}\\.\\d")) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Version de l'API au format v21.0");
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Version de l'API au format v25.0");
             }
             jdbc.update("update platform_whatsapp set api_version = ? where id = 1", req.apiVersion().trim());
         }
@@ -140,8 +183,16 @@ public class PlatformWhatsAppConfig {
             jdbc.update("update platform_whatsapp set access_token_enc = ? where id = 1",
                     SecretBox.seal(props.jwt().secret(), PURPOSE, req.token().trim()));
         }
-        if (req.alertTemplate() != null) {
-            jdbc.update("update platform_whatsapp set alert_template = ? where id = 1", blank(req.alertTemplate()));
+        if (req.templatesEnabled() != null) {
+            jdbc.update("update platform_whatsapp set templates_enabled = ? where id = 1", req.templatesEnabled());
+        }
+        if (req.wabaId() != null) {
+            String w = req.wabaId().trim();
+            if (!w.isEmpty() && !w.matches("\\d{6,20}")) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "Identifiant du compte WhatsApp Business : chiffres uniquement (Meta › WhatsApp › Configuration de l'API)");
+            }
+            jdbc.update("update platform_whatsapp set waba_id = ?, template_status = null, template_checked_at = null where id = 1",
+                    w.isEmpty() ? null : w);
         }
         if (req.documentTemplate() != null) {
             jdbc.update("update platform_whatsapp set document_template = ? where id = 1", blank(req.documentTemplate()));

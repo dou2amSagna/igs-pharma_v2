@@ -22,8 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * PDF joints aux messages WhatsApp automatiques : ticket de caisse du client, rapport de clôture et résumé financier
- * du titulaire. Appelé par la file d'envoi dans le contexte de la pharmacie du message.
+ * PDF joints aux messages WhatsApp : reçu ou facture du client, rapport de clôture et résumé financier du titulaire. Appelé par la file d'envoi dans le contexte de la pharmacie du message.
  */
 @Service
 @RequiredArgsConstructor
@@ -50,6 +49,10 @@ public class WhatsAppAttachmentRenderer implements WhatsAppAttachments {
             case RECEIPT -> {
                 UUID id = UUID.fromString(ref);
                 yield new Attachment(documents.receipt(id), "Recu_" + safe(number("sales", id)) + ".pdf");
+            }
+            case INVOICE -> {
+                UUID id = UUID.fromString(ref);
+                yield new Attachment(documents.invoice(id), "Facture_" + safe(number("sales", id)) + ".pdf");
             }
             case CASH_REPORT -> {
                 UUID id = UUID.fromString(ref);
