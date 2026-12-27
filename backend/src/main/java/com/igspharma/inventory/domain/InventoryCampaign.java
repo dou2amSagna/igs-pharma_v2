@@ -7,10 +7,13 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Setter;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Map;
 
 /** Campagne d'inventaire (comptage possible à plusieurs, simultanément, sur mobile). */
 @Getter
@@ -54,4 +57,12 @@ public class InventoryCampaign extends TenantAuditedEntity {
     private LocalDate periodTo;
     /** Péremption proposée aux compteurs quand le lot n'a pas de date connue (ajustable à chaque comptage). */
     private LocalDate defaultExpiry;
+    /** Chiffres du rapport, figés à la validation (comptages, valeurs, péremptions, marge) : voir InventoryReportService. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private Map<String, Object> report;
+    /** Chiffres de l'ancien logiciel (inventaire de démarrage sans inventaire global précédent). */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private Map<String, Object> legacyFigures;
 }

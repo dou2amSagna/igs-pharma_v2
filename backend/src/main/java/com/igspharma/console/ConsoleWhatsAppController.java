@@ -3,6 +3,7 @@ package com.igspharma.console;
 import com.igspharma.common.tenant.TenantContext;
 import com.igspharma.whatsapp.PlatformWhatsAppConfig;
 import com.igspharma.whatsapp.WhatsAppService;
+import com.igspharma.whatsapp.WhatsAppSignupService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -41,6 +42,7 @@ public class ConsoleWhatsAppController {
 
     private final WhatsAppService whatsapp;
     private final PlatformWhatsAppConfig platform;
+    private final WhatsAppSignupService signup;
 
     @Operation(summary = "Réglages du compte IGS (sans jeton), pharmacies par compte utilisé, 100 derniers messages")
     @GetMapping
@@ -67,6 +69,20 @@ public class ConsoleWhatsAppController {
     @PostMapping("/templates/sync")
     public PlatformWhatsAppConfig.View syncTemplates() {
         return whatsapp.syncPlatformTemplates();
+    }
+
+    @Operation(summary = "Branche le numéro choisi dans la fenêtre d'inscription de Meta (Embedded Signup, avec ou sans coexistence)")
+    @PreAuthorize(ConsoleRoles.WRITE)
+    @PostMapping("/signup")
+    public WhatsAppSignupService.SignupResult signup(@Valid @RequestBody WhatsAppSignupService.SignupRequest req) {
+        return signup.signup(req, TenantContext.actorName());
+    }
+
+    @Operation(summary = "Soumet à Meta les modèles IGS absents du compte WhatsApp Business d'IGS, puis relit leur statut")
+    @PreAuthorize(ConsoleRoles.WRITE)
+    @PostMapping("/templates/create")
+    public WhatsAppSignupService.CreateResult createTemplates() {
+        return signup.createTemplates(TenantContext.actorName());
     }
 
     @Operation(summary = "Enregistre le numéro d'IGS sur l'API Cloud (code PIN de la validation en deux étapes)")

@@ -1,0 +1,158 @@
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <style th:inline="text">
+        @page { size: A4; margin: 14mm 14mm 16mm 14mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #777; } }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #1f2937; }
+        .header { width: 100%; }
+        .name { font-size: 14pt; font-weight: bold; color: [[${h.color()}]]; }
+        h1 { font-size: 15pt; color: [[${h.color()}]]; margin: 0; }
+        h2 { font-size: 10.5pt; color: [[${h.color()}]]; border-bottom: 1px solid #d1d5db; padding-bottom: 3px; margin: 14px 0 6px 0; page-break-after: avoid; }
+        .muted { color: #6b7280; }
+        .small { font-size: 8pt; }
+        table { width: 100%; border-collapse: collapse; }
+        td, th { padding: 3px 5px; vertical-align: top; }
+        th { text-align: left; background: #f3f4f6; font-size: 8.5pt; }
+        .right { text-align: right; }
+        .kpi td { border: 1px solid #e5e7eb; padding: 6px; width: 25%; }
+        .kpi strong { font-size: 12pt; }
+        .lines td { border-bottom: 1px solid #f0f1f3; }
+        .total td { font-weight: bold; border-top: 1px solid #9ca3af; }
+        .bad { color: #b91c1c; font-weight: bold; }
+        .up { color: #047857; font-weight: bold; }
+        .down { color: #b91c1c; font-weight: bold; }
+        .bars td { border-bottom: 1px solid #f0f1f3; vertical-align: middle; }
+        .track { width: 100%; background: #f3f4f6; height: 9pt; }
+        .bar { height: 9pt; }
+        .soon td { border-bottom: 1px solid #f0f1f3; font-size: 8.5pt; }
+        .box { border: 1px solid #e5e7eb; padding: 8px; margin-top: 8px; }
+        .notes div { margin-bottom: 3px; }
+        .footer { margin-top: 10px; font-size: 8pt; color: #6b7280; text-align: center; }
+        [[${h.css()}]]
+    </style>
+</head>
+<body>
+<table class="header">
+    <tr>
+        <td style="width: 58%;">
+            <img th:if="${h.logo() != null}" th:src="${h.logo()}" style="max-height: 16mm; max-width: 55mm;"/>
+            <div class="name" th:text="${h.name()}">Pharmacie</div>
+            <div class="muted small" th:each="l : ${h.lines()}" th:text="${l}"/>
+            <div class="muted small" th:if="${h.legalName() != null}" th:text="${h.legalName()}"/>
+            <div class="muted small" th:if="${h.address() != null or h.city() != null}"
+                 th:text="${f.text(h.address()) + (h.address() != null and h.city() != null ? ', ' : '') + f.text(h.city())}"/>
+            <div class="muted small" th:if="${h.phone() != null or h.email() != null}"
+                 th:text="${(h.phone() != null ? 'Tél. ' + h.phone() : '') + (h.phone() != null and h.email() != null ? ' - ' : '') + f.text(h.email())}"/>
+            <div class="muted small" th:if="${h.dpmNumber() != null}" th:text="${'N° DPM ' + h.dpmNumber() + (h.arreteNumber() != null ? ' · Arrêté ' + h.arreteNumber() : '')}"/>
+            <div class="muted small" th:if="${!h.legalIds().isEmpty()}" th:text="${h.legalIds()}"/>
+        </td>
+        <td class="right">
+            <h1 class="doc-title" th:text="${title}">Rapport d'inventaire</h1>
+            <div><strong th:text="${name}"/></div>
+            <div class="muted" th:text="${number + ' · ' + kindLabel}"/>
+            <div class="muted" th:text="${scopeLabel}"/>
+            <div class="muted" th:if="${startedLine != null}" th:text="${startedLine}"/>
+            <div class="muted" th:text="${closedLine}"/>
+        </td>
+    </tr>
+</table>
+
+<h2>Chiffres clés</h2>
+<table class="kpi">
+    <tr>
+        <td th:each="k : ${kpis}"><div class="muted" th:text="${k.get('label')}"/><strong th:text="${k.get('value')}"/>
+            <div class="muted small" th:text="${k.get('sub')}"/></td>
+    </tr>
+</table>
+<table class="kpi" style="margin-top: 4px;">
+    <tr>
+        <td th:each="k, it : ${kpis2}"><div class="muted" th:text="${k.get('label')}"/>
+            <strong th:class="${it.index == 1 and marginNegative ? 'bad' : ''}" th:text="${k.get('value')}"/>
+            <div class="muted small" th:text="${k.get('sub')}"/></td>
+    </tr>
+</table>
+<p class="muted small" th:if="${counters != null}" th:text="${'Compteurs : ' + counters}"/>
+
+<h2>Valorisation du stock compté</h2>
+<table class="lines">
+    <tr th:each="r : ${values}" th:class="${r.get(2) ? 'total' : ''}">
+        <td th:text="${r.get(0)}"/><td class="right" th:text="${r.get(1) + ' ' + h.currency()}"/>
+    </tr>
+</table>
+
+<div th:if="${cmpSource != 'PARTIAL'}">
+    <h2 th:text="${cmpTitle}">Comparaison</h2>
+    <p class="muted" th:if="${cmpEmpty != null}" th:text="${cmpEmpty}"/>
+    <table class="lines" th:if="${!cmpRows.isEmpty()}">
+        <tr><th/><th class="right">Cet inventaire</th><th class="right" th:text="${cmpLabel}">Précédent</th><th class="right">Écart</th></tr>
+        <tr th:each="r : ${cmpRows}">
+            <td th:text="${r.get('label')}"/>
+            <td class="right" th:text="${r.get('current')}"/>
+            <td class="right" th:text="${r.get('previous')}"/>
+            <td class="right" th:classappend="${r.get('cls')}" th:text="${r.get('delta')}"/>
+        </tr>
+    </table>
+</div>
+
+<h2>Dates de péremption</h2>
+<table class="bars">
+    <tr><th style="width: 22%;">Échéance</th><th class="right" style="width: 9%;">Lots</th><th class="right" style="width: 11%;">Boîtes</th>
+        <th class="right" style="width: 16%;" th:text="${'Valeur PCU (' + h.currency() + ')'}">Valeur</th><th style="width: 32%;" th:text="${barBasis}">Part</th><th class="right" style="width: 10%;"/></tr>
+    <tr th:each="b : ${bars}">
+        <td th:text="${b.get('label')}"/>
+        <td class="right" th:text="${b.get('lots')}"/>
+        <td class="right" th:text="${b.get('qty')}"/>
+        <td class="right" th:text="${b.get('value')}"/>
+        <td><div class="track"><div class="bar" th:style="${'width: ' + b.get('width') + '%; background: ' + b.get('color') + ';'}"/></div></td>
+        <td class="right" th:text="${b.get('pct')}"/>
+    </tr>
+</table>
+<div class="box" th:if="${!expiryStats.isEmpty()}">
+    <div th:each="s : ${expiryStats}" th:text="${s}"/>
+</div>
+
+<div th:if="${!soon.isEmpty()}" style="page-break-inside: auto;">
+    <h2>À écouler en priorité (périmés ou péremption dans les 6 mois)</h2>
+    <table class="soon">
+        <tr><th>Article</th><th>Lot</th><th>Péremption</th><th class="right">Boîtes</th><th class="right" th:text="${'Valeur PCU (' + h.currency() + ')'}">Valeur</th></tr>
+        <tr th:each="s : ${soon}">
+            <td th:text="${s.get(0)}"/><td th:text="${s.get(1)}"/><td th:text="${s.get(2)}"/>
+            <td class="right" th:text="${s.get(3)}"/><td class="right" th:text="${s.get(4)}"/>
+        </tr>
+    </table>
+    <p class="muted small" th:if="${soonMore != null}" th:text="${soonMore}"/>
+</div>
+
+<h2>Écarts avec le stock enregistré avant l'inventaire</h2>
+<table class="lines">
+    <tr th:each="r : ${gaps}" th:class="${r.get(2) ? 'total' : ''}">
+        <td th:text="${r.get(0)}"/><td class="right" th:text="${r.get(1)}"/>
+    </tr>
+</table>
+
+<h2>Remarques</h2>
+<div class="notes muted small">
+    <div th:each="n : ${notes}" th:text="${n}"/>
+</div>
+
+<table style="margin-top: 12px; page-break-inside: avoid;">
+    <tr>
+        <td style="width: 50%;">
+            <div class="muted" th:text="${'Arrêté par : ' + closedBy}"/>
+            <div class="muted small" th:text="${'Édité le ' + f.dateTime(now)}"/>
+        </td>
+        <td style="text-align: center;">
+            <div class="muted">Signature et cachet</div>
+            <table th:if="${h.hasSeal()}" style="width: 100%;"><tr>
+                <td th:if="${h.signature() != null}" style="text-align: center; vertical-align: middle; padding: 2px;"><img th:src="${h.signature()}" style="max-width: 40mm; max-height: 20mm;"/></td>
+                <td th:if="${h.stamp() != null}" style="text-align: center; vertical-align: middle; padding: 2px;"><img th:src="${h.stamp()}" style="max-width: 36mm; max-height: 28mm;"/></td>
+            </tr></table>
+            <div th:if="${!h.hasSeal()}" style="border: 1px solid #d1d5db; height: 22mm;"/>
+            <div class="muted" th:if="${h.signer() != null}" th:text="${h.signer()}"/>
+        </td>
+    </tr>
+</table>
+<div class="footer" th:if="${h.footer() != null}" th:text="${h.footer()}"/>
+</body>
+</html>
