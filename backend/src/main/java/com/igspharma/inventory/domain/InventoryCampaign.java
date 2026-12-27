@@ -65,4 +65,7 @@ public class InventoryCampaign extends TenantAuditedEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private Map<String, Object> legacyFigures;
+    /** Référence dans l'ancien logiciel : inventaire repris (PillTrack, Meditect, IGS v1), écrite par la reprise seulement. */
+    @Column(updatable = false, insertable = false)
+    private String legacyRef;
 }

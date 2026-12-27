@@ -32,6 +32,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -116,12 +117,27 @@ public class InventoryReportService {
     private final InventoryReportRenderer renderer;
     private final DocumentMailService mail;
 
-    /** Inventaire global : tout le catalogue (inventaire de démarrage, ou de stock sans restriction de rayon). */
+    /**
+     * Inventaire global : tout le catalogue (inventaire de démarrage, ou de stock sans restriction de rayon). Un inventaire
+     * repris d'un ancien logiciel garde le périmètre noté là-bas (global : FULL), il n'a pas de rayons.
+     */
     static boolean global(InventoryCampaign c) {
         if (c.getScope() == InventoryCampaign.Scope.FULL) {
             return true;
         }
+        if (imported(c)) {
+            return false;
+        }
         return !"DISPENSATION".equals(c.getKind()) && (c.getZones() == null || c.getZones().isBlank()) && !c.isIncludeNoZone();
+    }
+
+    /** Inventaire repris d'un ancien logiciel (PillTrack, Meditect, IGS v1) : des comptages, pas de résultat de validation. */
+    static boolean imported(InventoryCampaign c) {
+        return c.getLegacyRef() != null && !c.getLegacyRef().isBlank();
+    }
+
+    /** Ligne comptée : un résultat de validation (unités), ou les comptages d'un lot d'un inventaire repris (boîtes et unités). */
+    private record Line(UUID productId, UUID batchId, int boxes, int units, LocalDate expiry) {
     }
 
     // ------------------------------------------------------------ validation
@@ -141,7 +157,7 @@ public class InventoryReportService {
     public Base base(UUID id) {
         InventoryCampaign c = load(id);
         InventoryCampaign prev = global(c) ? previousGlobal(c) : null;
-        return new Base(global(c), prev == null ? null : summary(prev), global(c) && prev == null, c.getLegacyFigures(),
+        return new Base(global(c), prev == null ? null : summary(prev), global(c) && !imported(c) && prev == null, c.getLegacyFigures(),
                 c.getStatus() == InventoryCampaign.Status.CLOSED);
     }
 
@@ -153,7 +169,9 @@ public class InventoryReportService {
             throw new ApiException(ErrorCode.CONFLICT, "Inventaire annulé");
         }
         if (!legacyAsked(c)) {
-            throw new ApiException(ErrorCode.CONFLICT, global(c)
+            throw new ApiException(ErrorCode.CONFLICT, imported(c)
+                    ? "Inventaire repris de l'ancien logiciel : pas de comparaison avec ses chiffres"
+                    : global(c)
                     ? "Un inventaire global a déjà été validé avant celui-ci : le rapport se compare à lui"
                     : "Inventaire partiel : pas de comparaison avec l'ancien logiciel");
         }
@@ -220,11 +238,14 @@ public class InventoryReportService {
         ZoneId zone = zone();
         LocalDate ref = (c.getClosedAt() != null ? c.getClosedAt() : Instant.now()).atZone(zone).toLocalDate();
         List<InventoryResult> all = results.findByCampaignId(c.getId());
-        List<InventoryResult> list = all.stream().filter(r -> r.getCountedUnits() > 0).toList();
         List<InventoryCount> entries = counts.findByCampaignId(c.getId());
-        Map<UUID, Product> prods = products.findAllById(list.stream().map(InventoryResult::getProductId).distinct().toList())
+        // inventaire repris d'un ancien logiciel : calculé sur ses comptages (il n'a pas de résultat de validation)
+        boolean fromCounts = all.isEmpty() && imported(c);
+        List<Line> list = fromCounts ? countLines(entries) : all.stream().filter(r -> r.getCountedUnits() > 0)
+                .map(r -> new Line(r.getProductId(), r.getBatchId(), 0, r.getCountedUnits(), r.getExpiryDate())).toList();
+        Map<UUID, Product> prods = products.findAllById(list.stream().map(Line::productId).distinct().toList())
                 .stream().collect(Collectors.toMap(Product::getId, Function.identity()));
-        Map<UUID, Batch> bats = batches.findAllById(list.stream().map(InventoryResult::getBatchId).filter(Objects::nonNull)
+        Map<UUID, Batch> bats = batches.findAllById(list.stream().map(Line::batchId).filter(Objects::nonNull)
                 .distinct().toList()).stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
 
         Map<String, Acc> buckets = new LinkedHashMap<>();
@@ -243,14 +264,14 @@ public class InventoryReportService {
         double datedQty = 0;
         LocalDate next = null;
         List<Map<String, Object>> soon = new ArrayList<>();
-        for (InventoryResult r : list) {
-            Product p = prods.get(r.getProductId());
+        for (Line r : list) {
+            Product p = prods.get(r.productId());
             if (p == null) {
                 continue;
             }
             int upb = p.effectiveUnitsPerBox();
-            int u = r.getCountedUnits();
-            Batch b = r.getBatchId() == null ? null : bats.get(r.getBatchId());
+            int u = r.boxes() * upb + r.units();
+            Batch b = r.batchId() == null ? null : bats.get(r.batchId());
             long boxCost = b != null && b.getPurchasePriceBox() > 0 ? b.getPurchasePriceBox() : p.getPurchasePriceBox();
             long cost = Math.round((double) boxCost * u / upb);
             long pub = Math.round((double) p.getSalePriceBox() * u / upb);
@@ -267,7 +288,10 @@ public class InventoryReportService {
                 noSale.add(p.getId());
             }
             total.add(qty, cost, pub);
-            LocalDate exp = r.getExpiryDate();
+            LocalDate exp = r.expiry();
+            if (exp == null && fromCounts && b != null) {
+                exp = b.getExpiryDate();
+            }
             buckets.get(bucket(exp, ref)).add(qty, cost, pub);
             if (exp != null) {
                 double months = Math.max(0, ChronoUnit.DAYS.between(ref, exp) / 30.4375);
@@ -297,6 +321,7 @@ public class InventoryReportService {
         f.put("computedAt", Instant.now().toString());
         f.put("pricesAt", atClose ? "CLOSE" : "NOW");
         f.put("referenceDate", ref.toString());
+        f.put("basis", fromCounts ? "COUNTS" : "RESULTS");
         f.put("entries", entries.size());
         Set<String> names = entries.stream().map(InventoryCount::getCountedByName).filter(Objects::nonNull)
                 .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toCollection(TreeSet::new));
@@ -340,8 +365,14 @@ public class InventoryReportService {
         exp.put("within6Lots", within6.lots);
         exp.put("within6Cost", within6.cost);
         exp.put("within6Public", within6.pub);
-        exp.put("within6Pct", total.cost > 0 ? round(100.0 * within6.cost / total.cost, 1)
-                : total.qty > 0 ? round(100.0 * within6.qty / total.qty, 1) : null);
+        // part de la valeur (sinon des boîtes) ; rien de compté avec une quantité : pas de part (null, pas 0)
+        Double within6Pct = null;
+        if (total.cost > 0) {
+            within6Pct = round(100.0 * within6.cost / total.cost, 1);
+        } else if (total.qty > 0) {
+            within6Pct = round(100.0 * within6.qty / total.qty, 1);
+        }
+        exp.put("within6Pct", within6Pct);
         exp.put("undatedLots", buckets.get("NONE").lots);
         exp.put("nextExpiry", next == null ? null : next.toString());
         double weight = datedCost > 0 ? datedCost : datedQty;
@@ -351,6 +382,7 @@ public class InventoryReportService {
         f.put("expiry", exp);
 
         Map<String, Object> gaps = new LinkedHashMap<>();
+        gaps.put("available", !fromCounts);
         long missing = all.stream().filter(r -> r.getValueDiff() < 0).mapToLong(InventoryResult::getValueDiff).sum();
         long surplus = all.stream().filter(r -> r.getValueDiff() > 0).mapToLong(InventoryResult::getValueDiff).sum();
         gaps.put("lines", all.size());
@@ -388,6 +420,23 @@ public class InventoryReportService {
         return f;
     }
 
+    /** Comptages d'un inventaire repris, regroupés par lot : un lot compté à deux endroits forme une seule ligne. */
+    private static List<Line> countLines(List<InventoryCount> entries) {
+        Map<List<Object>, int[]> sums = new LinkedHashMap<>();
+        for (InventoryCount k : entries) {
+            int[] sum = sums.computeIfAbsent(Arrays.asList(k.getProductId(), k.getBatchId(), k.getExpiryDate()), x -> new int[2]);
+            sum[0] += k.getCountedBoxes();
+            sum[1] += k.getCountedUnits();
+        }
+        List<Line> out = new ArrayList<>();
+        sums.forEach((key, sum) -> {
+            if (sum[0] > 0 || sum[1] > 0) {
+                out.add(new Line((UUID) key.get(0), (UUID) key.get(1), sum[0], sum[1], (LocalDate) key.get(2)));
+            }
+        });
+        return out;
+    }
+
     private static String bucket(LocalDate exp, LocalDate ref) {
         if (exp == null) {
             return "NONE";
@@ -417,6 +466,10 @@ public class InventoryReportService {
         Map<String, Object> out = new LinkedHashMap<>();
         if (!global(c)) {
             out.put("source", "PARTIAL");
+            return out;
+        }
+        if (imported(c)) {
+            out.put("source", "IMPORTED");
             return out;
         }
         InventoryCampaign prev = previousGlobal(c);
@@ -480,7 +533,7 @@ public class InventoryReportService {
     }
 
     private boolean legacyAsked(InventoryCampaign c) {
-        return global(c) && previousGlobal(c) == null;
+        return global(c) && !imported(c) && previousGlobal(c) == null;
     }
 
     private Map<String, Object> summary(InventoryCampaign c) {
@@ -506,6 +559,7 @@ public class InventoryReportService {
         m.put("zones", zones);
         m.put("scopeLabel", "DISPENSATION".equals(c.getKind()) ? "Médicaments délivrés du " + day(c.getPeriodFrom()) + " au " + day(c.getPeriodTo())
                 : g ? "Inventaire global (tout le stock)"
+                : zones.isEmpty() && !c.isIncludeNoZone() ? "Inventaire partiel"
                 : "Inventaire partiel : " + String.join(", ", zones) + (c.isIncludeNoZone() ? (zones.isEmpty() ? "" : ", ") + "articles sans rayon" : ""));
         m.put("startedAt", c.getStartedAt() == null ? null : c.getStartedAt().toString());
         m.put("closedAt", c.getClosedAt() == null ? null : c.getClosedAt().toString());

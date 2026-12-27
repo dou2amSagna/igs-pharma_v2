@@ -247,4 +247,59 @@ class InventoryReportIT extends IntegrationTest {
         assertThat(d(m(again.get("figures")).get("costValue"))).isEqualTo(15_000);
         assertThat(as(() -> reports.pdf(partial)).content().length).isGreaterThan(1000);
     }
+
+    @Test
+    void anInventoryImportedFromTheOldSoftwareIsComputedFromItsCountsAndAnInventoryWithoutCountedLotStillHasAReport() {
+        UUID p = product("RAP-I");
+        LocalDate soon = LocalDate.now().plusMonths(2);
+
+        // reprise d'un inventaire global de l'ancien logiciel : des comptages, sans résultat de validation (ni chiffres figés)
+        UUID imported = campaign("Inventaire du 9 août 2025", "OPENING", InventoryCampaign.Scope.FULL, List.of());
+        count(imported, p, 2, 1, soon);
+        count(imported, p, 1, 0, soon);
+        as(() -> inventory.close(imported, new InventoryService.CloseRequest(null, true, null)));
+        as(() -> jdbc.update("delete from inventory_results where campaign_id = ?", imported));
+        as(() -> jdbc.update("update inventory_campaigns set report = null, legacy_figures = null, legacy_ref = 'MD-INV-1' where id = ?", imported));
+
+        var base = as(() -> reports.base(imported));
+        assertThat(base.global()).isTrue();
+        assertThat(base.legacyAsked()).isFalse();
+        Map<String, Object> r = as(() -> reports.report(imported));
+        Map<String, Object> f = m(r.get("figures"));
+        assertThat(f).containsEntry("basis", "COUNTS").containsEntry("entries", 2).containsEntry("varieties", 1).containsEntry("lots", 1);
+        // le même lot compté deux fois : 3 boîtes et 1 plaquette (10 plaquettes), cession 10 000, public 15 000
+        assertThat(d(f.get("boxes"))).isEqualTo(3);
+        assertThat(d(f.get("looseUnits"))).isEqualTo(1);
+        assertThat(d(f.get("costValue"))).isEqualTo(10_000);
+        assertThat(d(f.get("publicValue"))).isEqualTo(15_000);
+        assertThat(d(m(f.get("expiry")).get("within6Pct"))).isEqualTo(100);
+        assertThat(m(f.get("gaps")).get("available")).isEqualTo(false);
+        assertThat(m(r.get("comparison")).get("source")).isEqualTo("IMPORTED");
+        assertThatThrownBy(() -> as(() -> reports.saveLegacy(imported,
+                new InventoryReportService.LegacyFigures("Meditect", 1, null, 1L, 1L, null))))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.CONFLICT));
+        assertThat(as(() -> reports.pdf(imported)).content().length).isGreaterThan(1000);
+
+        // un inventaire repris sans rayon mais partiel dans l'ancien logiciel reste partiel
+        as(() -> jdbc.update("update inventory_campaigns set scope = 'PARTIAL' where id = ?", imported));
+        assertThat(as(() -> reports.base(imported)).global()).isFalse();
+        Map<String, Object> asPartial = as(() -> reports.report(imported));
+        assertThat(m(asPartial.get("comparison")).get("source")).isEqualTo("PARTIAL");
+        assertThat(m(asPartial.get("campaign")).get("scopeLabel")).isEqualTo("Inventaire partiel");
+
+        // le premier inventaire global fait dans IGS ne se compare pas à une reprise : l'ancien logiciel est proposé
+        UUID next = campaign("Inventaire annuel", "STOCK", InventoryCampaign.Scope.PARTIAL, List.of());
+        assertThat(as(() -> reports.base(next)).legacyAsked()).isTrue();
+
+        // inventaire validé sans aucun lot compté avec une quantité : rapport vide, sans erreur (part « sous 6 mois » absente)
+        UUID empty = campaign("Rayon R20", "STOCK", InventoryCampaign.Scope.PARTIAL, List.of("R20"));
+        count(empty, p, 1, 0, null);
+        as(() -> inventory.close(empty));
+        as(() -> jdbc.update("delete from inventory_results where campaign_id = ?", empty));
+        as(() -> jdbc.update("update inventory_campaigns set report = null where id = ?", empty));
+        Map<String, Object> none = m(as(() -> reports.report(empty)).get("figures"));
+        assertThat(none).containsEntry("basis", "RESULTS").containsEntry("lots", 0);
+        assertThat(m(none.get("expiry")).get("within6Pct")).isNull();
+        assertThat(as(() -> reports.pdf(empty)).content().length).isGreaterThan(1000);
+    }
 }

@@ -87,7 +87,8 @@ public class InventoryReportRenderer {
         values.add(row("Marge estimée si tout le stock compté est vendu" + (rate == null ? "" : " (" + pct(rate) + ")"), f.money(lng(fig.get("margin"))), true));
         m.put("values", values);
         Map<String, Object> gaps = map(fig.get("gaps"));
-        m.put("gaps", List.of(
+        // inventaire repris d'un ancien logiciel : pas de stock noté avant le comptage, donc pas d'écarts
+        m.put("gaps", Boolean.FALSE.equals(gaps.get("available")) ? List.of() : List.of(
                 row("Lots corrigés (écart entre le stock et le comptage)", f.money(lng(gaps.get("linesWithGap"))) + " / " + f.money(lng(gaps.get("lines"))), false),
                 row("Manquants (au prix de cession)", f.money(lng(gaps.get("missingValue"))), false),
                 row("Excédents (au prix de cession)", f.money(lng(gaps.get("surplusValue"))), false),
@@ -175,10 +176,14 @@ public class InventoryReportRenderer {
 
         // remarques
         List<String> notes = new ArrayList<>();
+        boolean fromCounts = "COUNTS".equals(fig.get("basis"));
         if (lng(fig.get("lots")) == 0) {
-            notes.add("Aucun lot compté avec une quantité dans les résultats de cet inventaire (rien n'a été compté, ou inventaire repris d'un ancien logiciel sans résultat de validation).");
+            notes.add("Aucun lot compté avec une quantité dans cet inventaire.");
         }
-        if ("NOW".equals(fig.get("pricesAt"))) {
+        if (fromCounts) {
+            notes.add("Inventaire repris de l'ancien logiciel : chiffres calculés sur les comptages repris, aux prix actuels des articles. "
+                    + "Le stock d'avant le comptage n'a pas été repris : pas d'écarts ni de comparaison.");
+        } else if ("NOW".equals(fig.get("pricesAt"))) {
             notes.add("Inventaire validé avant la mise en place de ce rapport : les valeurs sont calculées aux prix actuels des articles.");
         }
         if ("INVENTORY".equals(source) && "NOW".equals(cmp.get("pricesAt"))) {
