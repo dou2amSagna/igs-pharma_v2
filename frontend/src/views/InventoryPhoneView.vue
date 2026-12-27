@@ -49,7 +49,8 @@
             <b>⚠ Déjà compté</b>
             <p v-for="c in prevSame" :key="c.EntryID" style="margin:2px 0">{{ fmt(c.Qty) }} boîte(s){{ c.ExpiryDate ? ' · ' + monthTxt(c.ExpiryDate) : '' }} par <b>{{ c.Mine ? 'vous' : c.CounterName }}</b> à {{ (c.CountedAt || '').slice(11, 16) }}{{ c.Zone ? ' (' + c.Zone + ')' : '' }}</p>
             <p v-if="sentHere && !prevSame.length" style="margin:2px 0">Compté depuis ce téléphone (en cours d'envoi).</p>
-            <p class="hint" style="margin:4px 0 0">Mêmes boîtes ? Ne les ajoutez pas une seconde fois{{ prevMine.length ? ' : remplacez votre comptage' : '' }}. Ajoutez seulement des boîtes rangées ailleurs.</p>
+            <p v-if="prevSame.some((c) => c.Locked)" class="hint" style="margin:4px 0 0"><b>Déjà validé.</b> Reprise de l'inventaire : comptez seulement les boîtes trouvées en plus, elles s'ajoutent au stock.</p>
+            <p v-else class="hint" style="margin:4px 0 0">Mêmes boîtes ? Ne les ajoutez pas une seconde fois{{ prevMine.length ? ' : remplacez votre comptage' : '' }}. Ajoutez seulement des boîtes rangées ailleurs.</p>
           </div>
           <p v-else-if="prevOther.length" class="hint">Autres lots de cet article déjà comptés : {{ prevOther.map((c) => fmt(c.Qty) + ' (' + (c.LotNo || 'sans n°') + ')').join(', ') }}.</p>
           <label>Zone</label>
@@ -119,7 +120,8 @@
             <b>Mes comptages</b>
             <div v-for="q in queue" :key="q.clientKey" class="entry"><span>{{ itemName(q.itemId) }} · {{ q.qty }} · {{ q.zone }}<template v-if="q.expiryDate"> · pér. {{ monthTxt(q.expiryDate) }}</template></span><span class="pend">À envoyer</span></div>
             <div v-for="e in st.mine" :key="e.EntryID" class="entry"><span>{{ e.ProductName }} ({{ e.LotNo || '-' }}) · <b>{{ fmt(e.Qty) }}</b> · {{ e.Zone }} · {{ e.CountedAt.slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template></span>
-              <span class="row3"><button @click="fix(e, 'correct')">Corriger</button><button @click="fix(e, 'recount')">Recompter</button><button @click="other(e)">Autre zone</button></span></div>
+              <span v-if="e.Locked" class="row3"><small>validé</small></span>
+              <span v-else class="row3"><button @click="fix(e, 'correct')">Corriger</button><button @click="fix(e, 'recount')">Recompter</button><button @click="other(e)">Autre zone</button></span></div>
             <button v-if="queue.length" class="btn ghost" @click="flush">Envoyer maintenant</button>
           </div>
           <button class="btn primary big" @click="finish">J'ai terminé mon comptage</button>
@@ -195,7 +197,8 @@ const zone = ref('');
 const prev = ref([]);
 const sentHere = ref(false);
 const prevSame = computed(() => (item.value ? prev.value.filter((c) => c.ItemID === item.value.itemId) : []));
-const prevMine = computed(() => prevSame.value.filter((c) => c.Mine));
+// comptages de cette personne qu'elle peut remplacer (pas ceux déjà validés, pendant une reprise)
+const prevMine = computed(() => prevSame.value.filter((c) => c.Mine && !c.Locked));
 const prevOther = computed(() => (item.value ? prev.value.filter((c) => c.ItemID !== item.value.itemId) : []));
 // quantité préremplie à 1 (la boîte qu'on a en main) et péremption préremplie (date du lot, sinon celle de l'inventaire)
 const qty = ref(1);

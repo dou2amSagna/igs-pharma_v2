@@ -55,6 +55,7 @@
             <div class="muted" th:text="${scopeLabel}"/>
             <div class="muted" th:if="${startedLine != null}" th:text="${startedLine}"/>
             <div class="muted" th:text="${closedLine}"/>
+            <div class="muted" th:if="${completedLine != null}" th:text="${completedLine}"/>
         </td>
     </tr>
 </table>

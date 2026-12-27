@@ -564,6 +564,10 @@ public class InventoryReportService {
         m.put("startedAt", c.getStartedAt() == null ? null : c.getStartedAt().toString());
         m.put("closedAt", c.getClosedAt() == null ? null : c.getClosedAt().toString());
         m.put("closedBy", c.getClosedBy());
+        // reprise validée : comptages ajoutés après la première validation
+        m.put("completedAt", c.getCompletedAt() == null ? null : c.getCompletedAt().toString());
+        m.put("completedBy", c.getCompletedBy());
+        m.put("reopenCount", c.getReopenCount());
         m.put("createdBy", c.getCreatedBy());
         return m;
     }

@@ -31,7 +31,10 @@ function campaignRow(c) {
     ValidatedAt: dt(c.closedAt), ValidatedBy: c.closedBy || '', Notes: c.notes || '', Counted: Number(c.countLines) || 0,
     PeriodFrom: day(c.periodFrom || c.plannedFor), PeriodTo: day(c.periodTo || c.plannedFor), qrActive: false,
     // péremption proposée aux compteurs quand le lot n'a pas de date connue
-    DefaultExpiry: c.defaultExpiry || ''
+    DefaultExpiry: c.defaultExpiry || '',
+    // reprise d'un inventaire validé (comptages ajoutés après la validation) ; inventaire repris de l'ancien logiciel
+    Resuming: c.status === 'IN_PROGRESS' && !!c.reopenedAt, ReopenedAt: dt(c.reopenedAt), ReopenCount: Number(c.reopenCount) || 0,
+    CompletedAt: dt(c.completedAt), CompletedBy: c.completedBy || '', Imported: !!c.imported
   };
 }
 /** Articles du périmètre (null : tout le catalogue suivi en stock). */
@@ -71,6 +74,8 @@ route('POST', '/inventories/:id/start', async ({ params }) => { await java.post(
 route('POST', '/inventories/:id/cancel', async ({ params }) => { await java.post('/inventories/' + params.id + '/cancel', {}); setFinished(params.id, false); return {}; });
 route('POST', '/inventories/:id/finish', async ({ params }) => { setFinished(params.id, true); return {}; });
 route('POST', '/inventories/:id/reopen', async ({ params }) => { setFinished(params.id, false); return {}; });
+// reprise d'un inventaire validé : il repasse en comptage, seuls les nouveaux comptages seront appliqués
+route('POST', '/inventories/:id/resume', async ({ params }) => { await java.post('/inventories/' + params.id + '/reopen', {}); setFinished(params.id, false); return {}; });
 route('PUT', '/inventories/:id/default-expiry', async ({ params, body }) => {
   const d = expiryOf(body.defaultExpiry);
   if (!d) throw new Error('Choisissez le mois et l\'année.');
@@ -94,13 +99,28 @@ async function detail(id) {
   ]);
   const byKey = {};
   counts.forEach((x) => { const k = x.productId + '|' + (x.batchId || ''); (byKey[k] = byKey[k] || []).push(x); });
+  // reprise : comptages déjà validés (verrouillés) ; pour un article déjà validé, les boîtes de la reprise s'ajoutent à son stock
+  const since = c.status === 'IN_PROGRESS' && c.reopenedAt ? Date.parse(c.reopenedAt) : null;
+  const locked = (x) => since !== null && Date.parse(x.countedAt) <= since;
+  const validatedProducts = new Set(counts.filter(locked).map((x) => x.productId));
   const items = [];
   const seen = new Set();
   const perBox = (p) => (Number(p.UnitsPerBox) > 1 ? Number(p.UnitsPerBox) : 1);
   const entriesOf = (k, p) => (byKey[k] || []).map((x) => ({
     EntryID: x.id, Qty: Math.round((x.boxes + x.units / perBox(p)) * 10000) / 10000, Zone: p.RackLocation || '', CounterName: x.countedBy || '', CountedAt: dt(x.countedAt), History: '',
-    ExpiryDate: x.expiryDate || ''
+    ExpiryDate: x.expiryDate || '', Locked: locked(x) ? 'YES' : 'NO'
   }));
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  // écart d'un lot ; reprise d'un article déjà validé : stock du moment + boîtes de la reprise (compté), écart = ces boîtes
+  const tally = (p, entries, expected) => {
+    if (!entries.length) return { counted: null, gap: null };
+    if (validatedProducts.has(p.ProductID || p.productId)) {
+      const added = r4(entries.filter((x) => x.Locked !== 'YES').reduce((a, x) => a + x.Qty, 0));
+      return { counted: r4(Number(expected) + added), gap: added };
+    }
+    const counted = r4(entries.reduce((a, x) => a + x.Qty, 0));
+    return { counted, gap: r4(counted - expected) };
+  };
   // lot déclaré (boîte dont le lot n'est pas dans la liste) : compté sans n° de lot
   const extra = new Set(declared(id));
   catalog.filter((p) => p.StockTracking === 'YES' && (!scope || scope.has(p.ProductID) || byKey[p.ProductID + '|'])).forEach((p) => {
@@ -111,9 +131,9 @@ async function detail(id) {
       seen.add(k);
       const entries = entriesOf(k, p);
       if (p.Status !== 'Active' && !entries.length) return;
-      const counted = entries.length ? Math.round(entries.reduce((a, e) => a + e.Qty, 0) * 10000) / 10000 : null;
+      const { counted, gap } = tally(p, entries, l.Qty);
       items.push({ ItemID: k, ProductID: p.ProductID, ProductName: p.ProductName, UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName, LotNo: l.LotNo, ExpiryDate: l.ExpiryDate, Zone: p.RackLocation || '', StartQty: l.Qty,
-        Declared: l.LotNo === '(lot déclaré)' ? 'YES' : 'NO', counted, expected: l.Qty, gap: counted === null ? null : Math.round((counted - l.Qty) * 10000) / 10000, constat: '', pendingSales: [], entries,
+        Declared: l.LotNo === '(lot déclaré)' ? 'YES' : 'NO', counted, expected: l.Qty, gap, constat: '', pendingSales: [], entries,
         countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
     });
   });
@@ -122,8 +142,8 @@ async function detail(id) {
     const x = byKey[k][0];
     const p = catalog.find((q) => q.ProductID === x.productId) || { ProductName: x.productName, UnitsPerBox: 0 };
     const entries = entriesOf(k, p);
-    const counted = entries.reduce((a, e) => a + e.Qty, 0);
-    items.push({ ItemID: k, ProductID: x.productId, ProductName: x.productName, UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName, LotNo: '', ExpiryDate: '', Zone: '', StartQty: 0, Declared: 'YES', counted, expected: 0, gap: counted, constat: '', pendingSales: [], entries,
+    const { counted, gap } = tally({ productId: x.productId }, entries, 0);
+    items.push({ ItemID: k, ProductID: x.productId, ProductName: x.productName, UnitsPerBox: p.UnitsPerBox, UnitName: p.UnitName, LotNo: '', ExpiryDate: '', Zone: '', StartQty: 0, Declared: 'YES', counted, expected: 0, gap, constat: '', pendingSales: [], entries,
       countedBy: [...new Set(entries.map((e) => e.CounterName).filter(Boolean))], before: null, during: null, after: null });
   });
   items.sort((a, b) => a.ProductName.localeCompare(b.ProductName, 'fr') || (a.ExpiryDate || '').localeCompare(b.ExpiryDate || ''));

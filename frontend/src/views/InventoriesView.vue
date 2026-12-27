@@ -27,6 +27,7 @@
     <PageHead :title="cur.inventory.Title" :sub="cur.inventory.InvID + ' · ' + cur.inventory.KindLabel + (cur.inventory.Kind === 'dispensation' ? ' · délivrés du ' + fmtDate(cur.inventory.PeriodFrom) + ' au ' + fmtDate(cur.inventory.PeriodTo) : ' · ' + scopeLabel(cur.inventory))">
       <button class="btn ghost" @click="close"><AppIcon name="x" :size="15" />Liste</button>
       <button class="btn secondary" @click="exportXlsx"><AppIcon name="download" :size="15" />Excel</button>
+      <button v-if="st === 'Validated' && cur.owner && canW && !cur.inventory.Imported" class="btn secondary" @click="resume"><AppIcon name="refresh" :size="15" />Reprendre l'inventaire</button>
       <button v-if="st === 'Validated' && cur.owner" class="btn primary" @click="openReport(false)"><AppIcon name="doc" :size="15" />Rapport d'inventaire</button>
       <template v-if="canW">
         <button v-if="st === 'Draft'" class="btn primary" @click="act('start', 'Démarrer le comptage', 'Le stock de chaque lot est noté maintenant (« Début ») ; les rayons comptés sont verrouillés jusqu\'à la fin.')"><AppIcon name="play" :size="15" />Démarrer le comptage</button>
@@ -40,13 +41,14 @@
       </template>
       <template v-if="cur.owner">
         <button v-if="st === 'ToValidate'" class="btn secondary" @click="act('reopen', 'Rouvrir le comptage', 'L\'équipe pourra de nouveau compter.')"><AppIcon name="refresh" :size="15" />Rouvrir</button>
-        <button v-if="st === 'ToValidate' || st === 'Counting'" class="btn primary" @click="validateOpen = true"><AppIcon name="check" :size="15" />Valider et corriger le stock</button>
-        <button v-if="['Draft', 'Counting', 'ToValidate'].includes(st)" class="btn danger" @click="act('cancel', 'Annuler l\'inventaire', 'Il est fermé sans toucher au stock ; les téléphones sont déconnectés.', true)"><AppIcon name="x" :size="15" />Annuler</button>
+        <button v-if="st === 'ToValidate' || st === 'Counting'" class="btn primary" @click="validateOpen = true"><AppIcon name="check" :size="15" />{{ resuming ? 'Valider la reprise' : 'Valider et corriger le stock' }}</button>
+        <button v-if="resuming" class="btn danger" @click="act('cancel', 'Annuler la reprise', 'Les comptages faits pendant la reprise sont retirés ; l\'inventaire redevient validé, sans toucher au stock. Les fiches créées restent au catalogue.', true)"><AppIcon name="x" :size="15" />Annuler la reprise</button>
+        <button v-else-if="['Draft', 'Counting', 'ToValidate'].includes(st)" class="btn danger" @click="act('cancel', 'Annuler l\'inventaire', 'Il est fermé sans toucher au stock ; les téléphones sont déconnectés.', true)"><AppIcon name="x" :size="15" />Annuler</button>
       </template>
     </PageHead>
 
     <div class="sumChips">
-      <div class="sumChip">État<b>{{ IST[st] }}</b></div>
+      <div class="sumChip">État<b>{{ resuming ? 'Reprise en cours' : IST[st] }}</b></div>
       <div class="sumChip">Lots<b>{{ cur.summary.lots }}</b></div>
       <div class="sumChip">Comptés<b>{{ cur.summary.counted }} / {{ cur.summary.lots }}</b></div>
       <div v-if="cur.inventory.Mode === 'check'" class="sumChip">Lots attendus trouvés<b>{{ cur.summary.found }} / {{ cur.summary.expectedFound }}</b></div>
@@ -61,6 +63,13 @@
       <div v-if="cur.inventory.DefaultExpiry && ['Draft', 'Counting', 'ToValidate'].includes(st)" class="sumChip" title="Proposée aux compteurs quand le lot n'a pas de date connue ; ils l'ajustent en lisant la boîte">Péremption proposée<b>{{ monthTxt(cur.inventory.DefaultExpiry) }}</b></div>
       <button v-if="canW && cur.inventory.DefaultExpiry && ['Draft', 'Counting', 'ToValidate'].includes(st)" class="btn ghost sm" @click="setDefaultExpiry">Modifier</button>
     </div>
+
+    <!-- reprise d'un inventaire validé -->
+    <div v-if="resuming" class="card mb14" style="border-color:var(--primary)"><div class="cardBody" style="line-height:1.6">
+      <b>Reprise de l'inventaire validé le {{ whenTxt(cur.inventory.ValidatedAt) }}</b>
+      <p class="fHint" style="margin:4px 0 0">Comptez ce qui n'a pas encore été compté : articles créés depuis la validation, produits inconnus devenus des fiches, boîtes oubliées. Les comptages déjà validés ne se modifient plus.
+        À la validation de la reprise, <b>un article compté pour la première fois prend la quantité comptée</b> ; <b>pour un article déjà compté, les boîtes saisies s'ajoutent</b> à son stock du moment (les ventes et réceptions faites depuis sont gardées). Les articles non comptés pendant la reprise ne changent pas.</p>
+    </div></div>
 
     <!-- compteurs -->
     <div v-if="cur.counters.length" class="card mb14">
@@ -85,7 +94,11 @@
       <div class="cardBody">
         <div v-for="u in cur.unknowns.filter((x) => x.Status === 'Pending')" :key="u.UnkID" class="tRow" style="flex-wrap:wrap;gap:6px">
           <span class="tl"><b>{{ u.Name || '(sans nom)' }}</b> · code {{ u.Barcode || '-' }} · lot {{ u.LotNo || '-' }} {{ u.ExpiryDate }} · {{ fmtNum(u.Qty) }} boîte(s) · {{ u.Zone }} · signalé par {{ u.CounterName }}</span>
-          <span v-if="cur.owner" class="rowFlex" style="gap:5px"><button class="btn secondary sm" @click="resolve(u, 'link')">Associer à une fiche</button><button class="btn primary sm" @click="resolve(u, 'create')">Créer la fiche</button><button class="btn ghost sm" @click="resolve(u, 'dismiss')">Écarter</button></span>
+          <span v-if="cur.owner" class="rowFlex" style="gap:5px"><template v-if="st !== 'Validated'"><button class="btn secondary sm" @click="resolve(u, 'link')">Associer à une fiche</button><button class="btn primary sm" @click="resolve(u, 'create')">Créer la fiche</button></template><button class="btn ghost sm" @click="resolve(u, 'dismiss')">Écarter</button></span>
+        </div>
+        <div v-if="st === 'Validated' && cur.owner" class="rowFlex" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+          <span class="fHint" style="margin:0">Inventaire validé : reprenez-le pour créer ces fiches (ou les associer à une fiche existante) et ajouter leur comptage au stock.</span>
+          <button v-if="canW && !cur.inventory.Imported" class="btn primary sm" @click="resume"><AppIcon name="refresh" :size="14" />Reprendre l'inventaire</button>
         </div>
       </div>
     </div>
@@ -138,7 +151,8 @@
             <div v-if="!it.entries.length" class="fHint">Pas encore compté.</div>
             <div v-for="e in it.entries" :key="e.EntryID" class="tRow">
               <span class="tl">{{ qn(it, e.Qty) || '0' }} · {{ e.Zone || 'sans rayon' }} · {{ e.CounterName }} · {{ (e.CountedAt || '').slice(11, 16) }}<template v-if="e.ExpiryDate"> · pér. {{ monthTxt(e.ExpiryDate) }}</template><small v-for="(hh, i) in JSON.parse(e.History || '[]')" :key="i" style="display:block;color:var(--muted)">{{ hh.action }} {{ hh.from }} → {{ hh.to }} par {{ hh.by }} à {{ hh.at.slice(11, 16) }}</small></span>
-              <span v-if="canCount" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="change(e, 'correct')">Corriger</button><button class="btn ghost sm" @click="change(e, 'recount')">Recompter</button></span>
+              <span v-if="e.Locked === 'YES'" class="pill ok" title="Compté avant la reprise : déjà appliqué au stock">validé</span>
+              <span v-else-if="canCount" class="rowFlex" style="gap:4px"><button class="btn ghost sm" @click="change(e, 'correct')">Corriger</button><button class="btn ghost sm" @click="change(e, 'recount')">Recompter</button></span>
             </div>
             <div v-for="ps in (it.pendingSales || [])" :key="ps.ledgerId" class="tRow" style="color:var(--warn-ink)">
               <span class="tl">⚠ {{ fmtNum(ps.qty) }} vendu(s) à {{ ps.at.slice(11, 16) }} ({{ ps.ref }}) pendant le comptage</span>
@@ -233,13 +247,19 @@
   </AppModal>
 
   <!-- validation -->
-  <AppModal v-if="validateOpen && cur" title="Valider et corriger le stock" icon="check" size="lg" @close="validateOpen = false">
+  <AppModal v-if="validateOpen && cur" :title="resuming ? 'Valider la reprise de l\'inventaire' : 'Valider et corriger le stock'" icon="check" size="lg" @close="validateOpen = false">
     <p v-if="stillCounting.length" class="dlgText" style="color:var(--danger)"><b>{{ stillCounting.join(', ') }}</b> n'a pas encore indiqué avoir terminé : vérifiez que ses comptages sont bien arrivés (compteurs en haut de la page) avant de valider.</p>
+    <template v-if="resuming">
+      <p class="dlgText"><b>Seuls les comptages faits pendant la reprise sont appliqués.</b> Un article compté pour la première fois prend la quantité comptée (ses lots non comptés passent à zéro) ; pour un article déjà compté et validé, les boîtes saisies s'ajoutent à son stock du moment. Les articles non comptés pendant la reprise ne changent pas, même en inventaire de démarrage. Le rapport d'inventaire est recalculé.</p>
+      <div class="sumChips"><div class="sumChip">Articles comptés pendant la reprise<b>{{ resumeProducts }}</b></div><div class="sumChip">Écarts au-delà du seuil<b>{{ cur.summary.overThreshold }}</b></div></div>
+    </template>
+    <template v-else>
     <p class="dlgText"><b>Chaque article compté prend exactement la quantité comptée</b> : c'est comme si on le remettait à zéro avant d'ajouter les comptages. Ses lots non comptés (et un stock négatif) passent à zéro ; les articles non comptés ne changent pas. Aucun lot n'est créé pour un article qui en a déjà un. La validation est définitive.</p>
     <p class="dlgText">Péremptions lues sur les boîtes : les boîtes vont sur le lot de leur date, sinon sur un lot sans date (qui la prend), sinon sur le lot de la date la plus proche, qui garde la date la plus proche. Tous les téléphones compteurs sont déconnectés.</p>
     <p v-if="cur.summary.zeroUncounted" class="dlgText" style="color:var(--danger)"><b>Inventaire de démarrage (ou global de l'ancienne version) : chaque lot en stock qui n'a pas été compté passe à zéro.</b></p>
     <div class="sumChips"><div class="sumChip">Lots comptés<b>{{ cur.summary.counted }}</b></div><div class="sumChip">Non comptés ({{ cur.summary.zeroUncounted ? 'mis à zéro' : 'inchangés' }})<b>{{ cur.summary.toCount }}</b></div>
       <div v-if="cur.inventory.Mode === 'count'" class="sumChip">Écarts au-delà du seuil<b>{{ cur.summary.overThreshold }}</b></div><div class="sumChip">Ventes sans décision (comptées « avant »)<b>{{ cur.summary.pendingDecisions }}</b></div></div>
+    </template>
     <div v-if="cur.summary.rackChanges.length" class="card" style="margin:10px 0"><div class="cardBody">
       <b>Trouvés dans un autre rayon que celui de leur fiche</b>
       <label v-for="rc in cur.summary.rackChanges" :key="rc.productId" class="switch" style="display:flex;margin-top:6px"><input v-model="rackSel" type="checkbox" :value="rc.productId"><span class="tr"></span>{{ rc.name }} : {{ rc.from || 'sans rayon' }} → {{ rc.to }}</label>
@@ -253,7 +273,8 @@
           <small>{{ g.kind === 'EXACT' ? 'Même quantité saisie ' + g.counts.length + ' fois' : 'Même compteur, même rayon, quantités différentes' }} :
             {{ g.counts.map((x) => qn(g, x.qty) + ' par ' + x.by + ' à ' + (x.at || '').slice(11, 16) + (x.zone ? ' (' + x.zone + ')' : '')).join(' ; ') }}</small>
           <span v-if="canW" class="rowFlex" style="gap:5px;margin-top:4px">
-            <button v-if="g.kind === 'EXACT'" class="btn secondary sm" @click="removeDup(g, 'first')">Retirer le doublon (garder 1 saisie)</button>
+            <template v-if="g.counts.some((x) => lockedIds.has(x.id))"><small>Comptage déjà validé : il reste.</small><button class="btn secondary sm" @click="removeDup(g, 'resume')">Retirer la saisie de la reprise</button></template>
+            <button v-else-if="g.kind === 'EXACT'" class="btn secondary sm" @click="removeDup(g, 'first')">Retirer le doublon (garder 1 saisie)</button>
             <template v-else><button class="btn secondary sm" @click="removeDup(g, 'last')">Garder la dernière saisie</button><button class="btn ghost sm" @click="removeDup(g, 'first')">Garder la première</button></template>
           </span>
         </div>
@@ -288,6 +309,9 @@
   </AppModal>
 
   <!-- rapport d'inventaire : résumé, puis PDF (au format des rapports, pour le comptable) -->
+  <!-- produit inconnu : fiche créée depuis l'inventaire (préremplie), puis associée : son comptage rejoint l'inventaire -->
+  <ProductModal v-if="newFor" :prefill="newFor.prefill" @close="newFor = null" @saved="unknownCreated" />
+
   <AppModal v-if="rep" title="Rapport d'inventaire" icon="doc" size="lg" @close="rep = null">
     <p v-if="rep.justValidated" class="dlgText"><b>Inventaire validé.</b> Le rapport reste disponible sur cet inventaire (bouton « Rapport d'inventaire ») : vous pouvez le retélécharger quand vous voulez.</p>
     <p class="fHint" style="margin:0 0 8px">{{ rep.data.campaign.name }} · {{ rep.data.campaign.kindLabel }} · {{ rep.data.campaign.scopeLabel }}</p>
@@ -333,6 +357,7 @@ import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import DataTable from '../components/DataTable.vue';
+import ProductModal from '../components/ProductModal.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -391,12 +416,19 @@ const rackSel = ref([]);
 const confirmDups = ref(false);
 const dups = computed(() => (cur.value && cur.value.duplicates) || []);
 const dupItems = computed(() => new Set(dups.value.map((g) => g.itemId)));
+// reprise : comptages déjà validés (ils ne se retirent plus)
+const lockedIds = computed(() => new Set((cur.value ? cur.value.items : []).flatMap((it) => it.entries.filter((e) => e.Locked === 'YES').map((e) => e.EntryID))));
 const partlyAll = ref(false);
 const partly = computed(() => (cur.value && cur.value.summary.partlyCounted) || []);
 const partlyLots = computed(() => partly.value.reduce((a, x) => a + (Number(x.restLots) || 0), 0));
 let timer = null;
 const canW = computed(() => session.canWrite('inventories'));
 const st = computed(() => (cur.value ? cur.value.inventory.Status : ''));
+// reprise d'un inventaire validé en cours : seuls les nouveaux comptages seront appliqués
+const resuming = computed(() => !!(cur.value && cur.value.inventory.Resuming));
+const resumeProducts = computed(() => (cur.value ? new Set(cur.value.items.filter((it) => it.entries.some((x) => x.Locked !== 'YES')).map((it) => it.ProductID)).size : 0));
+// « 26/12/2026 à 22:53 » (date et heure de la validation)
+const whenTxt = (v) => (v ? fmtDate(String(v).slice(0, 10)) + ' à ' + String(v).slice(11, 16) : '');
 const canCount = computed(() => canW.value && ['Counting', 'ToValidate'].includes(st.value) && (st.value === 'Counting' || cur.value.owner));
 const pageCount = computed(() => Math.max(1, Math.ceil(shown.value.length / PER)));
 const pageRows = computed(() => shown.value.slice((page.value - 1) * PER, page.value * PER));
@@ -519,7 +551,10 @@ async function count(it) {
   // déjà compté : prévenir avant d'ajouter une saisie (sinon les mêmes boîtes comptent deux fois)
   if (it.entries.length && cur.value.inventory.Mode !== 'check') {
     const prev = it.entries.map((e) => `${qn(it, e.Qty)} par ${e.CounterName || '?'} à ${(e.CountedAt || '').slice(11, 16)}`).join('<br>');
-    if (!(await ui.confirm('Déjà compté', `<b>${it.ProductName}</b> (lot ${it.LotNo || '-'}) est déjà compté :<br>${prev}<br><br>Mêmes boîtes ? Utilisez « Recompter » sur la saisie existante. Ajoutez un comptage seulement pour des boîtes rangées ailleurs.`, 'Ajouter (autre emplacement)'))) return;
+    const validated = it.entries.some((e) => e.Locked === 'YES');
+    const tip = validated ? 'Comptage déjà validé : comptez seulement les boîtes trouvées en plus, elles s\'ajoutent à son stock à la validation de la reprise.'
+      : 'Mêmes boîtes ? Utilisez « Recompter » sur la saisie existante. Ajoutez un comptage seulement pour des boîtes rangées ailleurs.';
+    if (!(await ui.confirm('Déjà compté', `<b>${it.ProductName}</b> (lot ${it.LotNo || '-'}) est déjà compté :<br>${prev}<br><br>${tip}`, validated ? 'Ajouter des boîtes en plus' : 'Ajouter (autre emplacement)'))) return;
   }
   // péremption préremplie : date du lot, sinon celle proposée pour l'inventaire ; ajustable à la lecture de la boîte
   const base = it.ExpiryDate || cur.value.inventory.DefaultExpiry || '';
@@ -566,23 +601,49 @@ async function unknownForm() {
   const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/unknowns`, f); return true; });
   if (ok) open(cur.value.inventory.InvID, true);
 }
+const sameName = (a, b) => String(a || '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b || '').trim().toLowerCase().replace(/\s+/g, ' ');
 async function resolve(u, action) {
   let body = { action };
   if (action === 'link') {
     await pos.ensureCatalog();
-    const f = await ui.form({ title: 'Associer ' + (u.Name || u.Barcode), icon: 'check', okLabel: 'Associer', message: 'Le code lu devient un code de cette fiche et le comptage rejoint l\'inventaire.', fields: [{ key: 'name', label: 'Fiche existante', type: 'text', value: '', options: pos.products.map((p) => p.ProductName) }] });
+    // fiche du même nom (créée depuis, par exemple) proposée d'office
+    const same = pos.products.find((p) => sameName(p.ProductName, u.Name));
+    const f = await ui.form({ title: 'Associer ' + (u.Name || u.Barcode), icon: 'check', okLabel: 'Associer', message: 'Le code lu devient un code de cette fiche et le comptage rejoint l\'inventaire.', fields: [{ key: 'name', label: 'Fiche existante', type: 'text', value: same ? same.ProductName : '', options: pos.products.map((p) => p.ProductName) }] });
     if (!f) return;
     const p = pos.products.find((x) => x.ProductName === f.name);
     if (!p) { ui.toast('Choisissez une fiche de la liste.', true); return; }
     body.productId = p.ProductID;
   }
   if (action === 'create') {
-    const price = await ui.prompt('Créer la fiche', 'Prix de vente (0 = « prix à fixer »)', 0, { type: 'number' });
-    if (price === null) return;
-    body.price = num(price);
+    await pos.ensureCatalog();
+    const same = pos.products.find((p) => sameName(p.ProductName, u.Name));
+    if (same && !(await ui.confirm('Fiche déjà au catalogue', `« <b>${same.ProductName}</b> » existe déjà. Créer quand même une nouvelle fiche ? (Sinon, choisissez « Associer à une fiche ».)`, 'Créer quand même'))) return;
+    // fiche complète, préremplie avec ce que le compteur a lu ; pas de stock initial : il vient du comptage
+    newFor.value = { unknown: u, prefill: { source: 'inventory', ProductName: u.Name || '', Barcode: u.Barcode || '', RackLocation: u.Zone || '', refQuery: u.Name || u.Barcode || '' } };
+    return;
   }
   const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/unknowns/${u.UnkID}`, body); return true; });
   if (ok) { pos.invalidate(); open(cur.value.inventory.InvID, true); }
+}
+// fiche créée depuis l'inventaire : associée au produit signalé, son comptage rejoint l'inventaire
+const newFor = ref(null);
+async function unknownCreated(r) {
+  const u = newFor.value && newFor.value.unknown;
+  newFor.value = null;
+  const pid = r && r.product && r.product.ProductID;
+  if (!u || !pid) return;
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/unknowns/${u.UnkID}`, { action: 'link', productId: pid }); return true; });
+  if (ok) ui.toast(`Fiche « ${r.product.ProductName} » créée : ${fmtNum(u.Qty)} boîte(s) ajoutée(s) à l'inventaire.`);
+  pos.invalidate();
+  open(cur.value.inventory.InvID, true);
+}
+// reprendre un inventaire validé : il repasse en comptage, seuls les nouveaux comptages seront appliqués
+async function resume() {
+  const msg = 'L\'inventaire repasse en comptage pour ajouter ce qui n\'a pas été compté (articles créés depuis, produits inconnus à créer ou associer, boîtes oubliées). Les comptages déjà validés ne se modifient plus.<br><br>'
+    + 'À la validation de la reprise : <b>un article compté pour la première fois prend la quantité comptée</b> ; <b>pour un article déjà compté, les boîtes saisies s\'ajoutent</b> à son stock du moment (les ventes faites depuis sont gardées). Rien d\'autre ne change, même en inventaire de démarrage.';
+  if (!(await ui.confirm('Reprendre l\'inventaire', msg, 'Reprendre'))) return;
+  const ok = await ui.run('...', async () => { await api.post(`/inventories/${encodeURIComponent(cur.value.inventory.InvID)}/resume`, {}); return true; });
+  if (ok) { ui.toast('Inventaire repris : ajoutez les comptages, puis validez la reprise.'); open(cur.value.inventory.InvID); }
 }
 async function part(c) {
   const all = zones.value.length ? zones.value : (await api.get('/zones')).rows.map((z) => z.Name);
@@ -606,7 +667,7 @@ async function validate() {
   const r = await ui.run('Validation...', () => api.post(`/inventories/${encodeURIComponent(id)}/validate`, { confirmGaps: confirmGaps.value, rackChanges: changes, confirmDuplicates: confirmDups.value,
     legacy: reportBase.value && reportBase.value.legacyAsked ? legacy.value : null }));
   if (r) {
-    validateOpen.value = false; ui.toast(`Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate();
+    validateOpen.value = false; ui.toast(resuming.value ? 'Reprise validée : les nouveaux comptages sont au stock.' : `Inventaire validé : ${r.corrected} lot(s) corrigé(s).`); pos.invalidate();
     await open(id);
     // le résumé et le rapport s'affichent tout de suite ; ils restent disponibles sur l'inventaire validé
     openReport(true);
@@ -716,7 +777,7 @@ function waReport() {
 onBeforeUnmount(closePdf);
 /** Doublon : garde la première (ou la dernière) saisie du groupe, retire les autres (tracé dans le journal). */
 async function removeDup(g, keep) {
-  const drop = keep === 'last' ? g.counts.slice(0, -1) : g.counts.slice(1);
+  const drop = keep === 'resume' ? g.counts.filter((x) => !lockedIds.value.has(x.id)) : keep === 'last' ? g.counts.slice(0, -1) : g.counts.slice(1);
   const what = drop.map((x) => qn(g, x.qty) + ' par ' + x.by + ' à ' + (x.at || '').slice(11, 16)).join(', ');
   if (!(await ui.confirm('Retirer ' + drop.length + ' saisie(s)', `<b>${g.name}</b> : retirer ${what} ? La saisie gardée compte seule.`, 'Retirer', true))) return;
   const id = encodeURIComponent(cur.value.inventory.InvID);

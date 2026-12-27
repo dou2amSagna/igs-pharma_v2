@@ -56,6 +56,10 @@ public class InventoryReportRenderer {
         m.put("startedLine", started == null ? null : "Comptage commencé le " + f.dateTime(started));
         String by = text(c.get("closedBy"));
         m.put("closedLine", "Validé le " + f.dateTime(closed) + (by.isEmpty() ? "" : " par " + by));
+        Instant completed = instant(c.get("completedAt"));
+        String completedBy = text(c.get("completedBy"));
+        m.put("completedLine", completed == null ? null
+                : "Complété (reprise) le " + f.dateTime(completed) + (completedBy.isEmpty() ? "" : " par " + completedBy));
         m.put("closedBy", by);
 
         // chiffres clés
