@@ -10,4 +10,7 @@ public interface InventoryResultRepository extends JpaRepository<InventoryResult
 
     /** L'inventaire a-t-il des lots comptés (rapport d'un inventaire validé avant les chiffres figés) ? */
     boolean existsByCampaignIdAndCountedUnitsGreaterThan(UUID campaignId, int units);
+
+    /** Résultat d'un lot (reprise d'un inventaire validé : le changement de stock s'y cumule). */
+    java.util.Optional<InventoryResult> findFirstByCampaignIdAndBatchId(UUID campaignId, UUID batchId);
 }

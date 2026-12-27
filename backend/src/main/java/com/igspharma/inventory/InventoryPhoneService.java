@@ -304,11 +304,17 @@ public class InventoryPhoneService {
 
     private void apply(UUID countId, UUID campaignId, UUID deviceId, CorrectRequest req) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
-                select k.product_id, p.units_per_box, p.retail_enabled from inventory_counts k join products p on p.id = k.product_id
+                select k.product_id, p.units_per_box, p.retail_enabled, k.counted_at, c.reopened_at
+                from inventory_counts k join products p on p.id = k.product_id join inventory_campaigns c on c.id = k.campaign_id
                 where k.id = ? and k.campaign_id = ? and (cast(? as uuid) is null or k.device_id in (%s))
                 """.formatted(SAME_NAME), countId, campaignId, deviceId, deviceId);
         if (rows.isEmpty()) {
             throw ApiException.notFound("Comptage");
+        }
+        // reprise d'un inventaire validé : un comptage déjà validé ne se corrige ni ne se recompte
+        if (rows.get(0).get("reopened_at") instanceof Timestamp reopened && rows.get(0).get("counted_at") instanceof Timestamp at
+                && !at.after(reopened)) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, InventoryService.VALIDATED_COUNT);
         }
         int[] bu = split(req.qty(), rows.get(0));
         boolean recount = "recount".equals(req.mode());
@@ -393,6 +399,10 @@ public class InventoryPhoneService {
                 if (req.productId() == null) {
                     throw new ApiException(ErrorCode.VALIDATION_FAILED, "Choisissez la fiche à associer");
                 }
+                if ("CLOSED".equals(jdbc.queryForObject("select status from inventory_campaigns where id = ?", String.class, campaignId))) {
+                    throw new ApiException(ErrorCode.INVENTORY_NOT_OPEN,
+                            "Inventaire validé : cliquez sur « Reprendre l'inventaire » pour associer ce produit et ajouter son comptage");
+                }
                 requireCounting(campaignId);
                 Map<String, Object> p = jdbc.queryForMap("select units_per_box, retail_enabled from products where id = ?", req.productId());
                 int[] bu = split((BigDecimal) rows.get(0).get("qty"), p);
@@ -410,8 +420,9 @@ public class InventoryPhoneService {
                 jdbc.update("update inventory_unknowns set status = 'LINKED', product_id = ?, resolved_by = ?, resolved_at = now() where id = ?",
                         req.productId(), TenantContext.actorName(), unknownId);
             }
+            // la fiche se crée depuis l'écran de l'inventaire (fiche produit préremplie), puis elle est associée (« link »)
             case "create" -> throw new ApiException(ErrorCode.VALIDATION_FAILED,
-                    "Créez la fiche dans Produits, puis revenez ici et choisissez « Associer à une fiche »");
+                    "Créez la fiche (bouton « Créer la fiche » de l'inventaire), puis associez-la");
             default -> throw new ApiException(ErrorCode.VALIDATION_FAILED, "Action inconnue");
         }
         audit.record("INVENTORY_UNKNOWN_" + action.toUpperCase(Locale.ROOT), "Inventory", campaignId, Map.of("unknown", unknownId.toString()));
@@ -592,8 +603,9 @@ public class InventoryPhoneService {
             counter.put("rangeTo", c.rangeTo());
             List<Map<String, Object>> mine = jdbc.query("""
                     select k.id, k.product_id, k.batch_id, p.name, p.units_per_box, p.retail_enabled, b.lot_number,
-                           k.counted_boxes, k.counted_units, k.counted_at, sh.name as shelf, k.expiry_date
-                    from inventory_counts k join products p on p.id = k.product_id
+                           k.counted_boxes, k.counted_units, k.counted_at, sh.name as shelf, k.expiry_date,
+                           (ic.status = 'IN_PROGRESS' and ic.reopened_at is not null and k.counted_at <= ic.reopened_at) as locked
+                    from inventory_counts k join products p on p.id = k.product_id join inventory_campaigns ic on ic.id = k.campaign_id
                     left join batches b on b.id = k.batch_id left join shelves sh on sh.id = k.shelf_id
                     where k.campaign_id = ? and k.device_id in (%s) order by k.counted_at desc limit 300
                     """.formatted(SAME_NAME), (rs, i) -> {
@@ -608,6 +620,8 @@ public class InventoryPhoneService {
                 m.put("Zone", rs.getString("shelf") == null ? "" : rs.getString("shelf"));
                 m.put("CountedAt", local(rs.getTimestamp("counted_at")));
                 m.put("ExpiryDate", rs.getDate("expiry_date") == null ? "" : rs.getDate("expiry_date").toString());
+                // reprise d'un inventaire validé : comptage déjà appliqué au stock, il ne se modifie plus
+                m.put("Locked", rs.getBoolean("locked"));
                 return m;
             }, c.campaignId(), c.id());
             List<String> counted = jdbc.queryForList("""
@@ -672,8 +686,9 @@ public class InventoryPhoneService {
             List<Map<String, Object>> rows = jdbc.query("""
                     select k.id, k.product_id, k.batch_id, b.lot_number, p.units_per_box, k.counted_boxes, k.counted_units,
                            k.counted_by_name, k.counted_at, coalesce(k.expiry_date, b.expiry_date) as expiry, sh.name as shelf,
-                           k.device_id in (%s) as mine
-                    from inventory_counts k join products p on p.id = k.product_id
+                           k.device_id in (%s) as mine,
+                           (ic.status = 'IN_PROGRESS' and ic.reopened_at is not null and k.counted_at <= ic.reopened_at) as locked
+                    from inventory_counts k join products p on p.id = k.product_id join inventory_campaigns ic on ic.id = k.campaign_id
                     left join batches b on b.id = k.batch_id left join shelves sh on sh.id = k.shelf_id
                     where k.campaign_id = ? and k.product_id = ? order by k.counted_at
                     """.formatted(SAME_NAME), (rs, i) -> {
@@ -689,6 +704,7 @@ public class InventoryPhoneService {
                 m.put("CountedAt", local(rs.getTimestamp("counted_at")));
                 m.put("Zone", rs.getString("shelf") == null ? "" : rs.getString("shelf"));
                 m.put("Mine", rs.getBoolean("mine"));
+                m.put("Locked", rs.getBoolean("locked"));
                 return m;
             }, c.id(), c.campaignId(), productId);
             return Map.of("ok", true, "counts", rows);

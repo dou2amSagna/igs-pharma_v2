@@ -13,7 +13,7 @@
         <div class="field" style="margin-top:8px"><input v-model="f.ImageURL" type="text" placeholder="ou coller l'URL d'une image" @change="pending = null"></div>
       </div>
     </div>
-    <p v-if="fromPurchase" class="fHint mb14">Fiche créée depuis le bon de livraison : le stock entrera avec le BL (lot, péremption et quantité de la ligne).</p>
+    <p v-if="fromPurchase" class="fHint mb14">{{ pre.source === 'inventory' ? 'Fiche créée depuis l\'inventaire : le stock vient du comptage (boîtes, lot et péremption lus par le compteur).' : 'Fiche créée depuis le bon de livraison : le stock entrera avec le BL (lot, péremption et quantité de la ligne).' }}</p>
     <div v-if="!p.ProductID" class="refSearch"><label>Chercher dans le catalogue de référence (la fiche se remplit)</label>
       <input ref="refEl" v-model="refQ" type="search" placeholder="Nom, code ou code-barres… ex. amoxicilline" @input="searchRef" @focus="searchRef" @blur="hideRefSoon">
       <div v-if="refRows.length" class="refList"><button v-for="r in refRows" :key="r.Code" type="button" @mousedown.prevent @click="useRef(r)"><b>{{ r.Name }} {{ r.Dosage }}</b> <span>{{ r.Form }} · {{ r.Category }}{{ r.List ? ' · liste ' + r.List : '' }}{{ r.Price ? ' · ' + money(r.Price, session.settings) : '' }}</span></button></div></div>
@@ -103,6 +103,7 @@ import { fileToBase64, money } from '../utils/format.js';
 
 // prefill : nouvelle fiche ouverte depuis un BL (Achats) { ProductName, Barcode, PurchasePrice, SellingPrice, supplierId,
 // supplierCode, refQuery } ; le catalogue de référence est cherché tout de suite, pas de stock initial (il vient du BL).
+// Depuis l'inventaire (produit inconnu) : { source: 'inventory', ProductName, Barcode, RackLocation, refQuery }, le stock vient du comptage.
 const props = defineProps({ product: { type: Object, default: null }, prefill: { type: Object, default: null } });
 const emit = defineEmits(['close', 'saved']);
 const session = useSession();
@@ -110,7 +111,7 @@ const pos = usePos();
 const ui = useUi();
 const pre = (!props.product && props.prefill) || null;
 const fromPurchase = !!pre;
-const p = props.product || (pre ? { ProductName: pre.ProductName || '', Barcode: pre.Barcode || '', PurchasePrice: pre.PurchasePrice ?? '', SellingPrice: pre.SellingPrice ?? '' } : {});
+const p = props.product || (pre ? { ProductName: pre.ProductName || '', Barcode: pre.Barcode || '', PurchasePrice: pre.PurchasePrice ?? '', SellingPrice: pre.SellingPrice ?? '', RackLocation: pre.RackLocation || '' } : {});
 const busy = ref(false);
 // produit suivi : oui par défaut au-delà de 5 000 F la boîte (nouvelle fiche), tant qu'il n'est pas choisi à la main
 const WATCHED_MIN_PRICE = 5000;

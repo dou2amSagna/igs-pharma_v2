@@ -110,11 +110,20 @@ public class InventoryController {
         return service.countsOfProduct(id, productId);
     }
 
-    @Operation(summary = "Annuler : stock inchangé, QR code désactivé et téléphones déconnectés")
+    @Operation(summary = "Annuler : stock inchangé, QR code désactivé et téléphones déconnectés. Pendant une reprise : "
+            + "les comptages de la reprise sont retirés et l'inventaire redevient validé")
     @PreAuthorize("hasAuthority('PERM_inventory:validate')")
     @PostMapping("/{id}/cancel")
     public InventoryService.CampaignResponse cancel(@PathVariable UUID id) {
         return service.cancel(id);
+    }
+
+    @Operation(summary = "Reprendre un inventaire validé pour y ajouter des comptages : seuls les comptages de la reprise "
+            + "seront appliqués (article compté pour la première fois : quantité comptée ; article déjà validé : boîtes en plus)")
+    @PreAuthorize("hasAuthority('PERM_inventory:validate')")
+    @PostMapping("/{id}/reopen")
+    public InventoryService.CampaignResponse reopen(@PathVariable UUID id) {
+        return service.reopen(id);
     }
 
     @Operation(summary = "Péremption proposée aux compteurs quand le lot n'a pas de date (ajustable à chaque comptage)")

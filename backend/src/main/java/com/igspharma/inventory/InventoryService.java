@@ -72,7 +72,13 @@ public class InventoryService {
                                    InventoryCampaign.Scope scope, InventoryCampaign.Status status, LocalDate plannedFor,
                                    Instant startedAt, Instant closedAt, String closedBy, String notes, long countLines,
                                    Instant createdAt, String createdBy, String kind, List<String> zones,
-                                   boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo, LocalDate defaultExpiry) {
+                                   boolean includeNoZone, LocalDate periodFrom, LocalDate periodTo, LocalDate defaultExpiry,
+                                   Instant reopenedAt, String reopenedBy, int reopenCount, Instant completedAt, String completedBy,
+                                   boolean imported) {
+        /** Reprise d'un inventaire validé en cours : seuls les comptages faits depuis la reprise seront appliqués. */
+        public boolean resuming() {
+            return status == InventoryCampaign.Status.IN_PROGRESS && reopenedAt != null;
+        }
     }
 
     public record DefaultExpiryRequest(@NotNull LocalDate defaultExpiry) {
@@ -207,11 +213,220 @@ public class InventoryService {
         if (c.getStatus() == InventoryCampaign.Status.CLOSED) {
             throw new ApiException(ErrorCode.INVENTORY_STATE, "Inventaire déjà clôturé");
         }
+        if (resuming(c)) {
+            return cancelResume(c);
+        }
         c.setStatus(InventoryCampaign.Status.CANCELLED);
         campaigns.save(c);
         disconnectCounters(c.getId());
         audit.record("INVENTORY_CANCELLED", "Inventory", c.getId(), Map.of());
         return toResponse(c);
+    }
+
+    // ------------------------------------------------------------ reprise d'un inventaire validé
+
+    static boolean resuming(InventoryCampaign c) {
+        return c.getStatus() == InventoryCampaign.Status.IN_PROGRESS && c.getReopenedAt() != null;
+    }
+
+    /** Comptage déjà validé (fait avant la reprise en cours) : il ne se modifie plus. */
+    static boolean validatedCount(InventoryCampaign c, Instant countedAt) {
+        return c.getReopenedAt() != null && countedAt != null && !countedAt.isAfter(c.getReopenedAt());
+    }
+
+    /**
+     * Reprise d'un inventaire validé, pour y ajouter des comptages (articles créés après la validation, produits
+     * inconnus devenus des fiches, boîtes oubliées) : il repasse en comptage. Les comptages déjà validés ne se
+     * modifient plus ; la validation de la reprise n'applique que les nouveaux (voir {@link #closeResume}).
+     */
+    @Transactional
+    public CampaignResponse reopen(UUID id) {
+        InventoryCampaign c = load(id);
+        if (c.getStatus() != InventoryCampaign.Status.CLOSED) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, "Seul un inventaire validé peut être repris");
+        }
+        if (InventoryReportService.imported(c)) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, "Inventaire repris de l'ancien logiciel : faites un nouvel inventaire dans IGS");
+        }
+        c.setStatus(InventoryCampaign.Status.IN_PROGRESS);
+        c.setReopenedAt(Instant.now());
+        c.setReopenedBy(TenantContext.actorName());
+        c.setReopenCount(c.getReopenCount() + 1);
+        campaigns.save(c);
+        audit.record("INVENTORY_REOPENED", "Inventory", c.getId(), Map.of("reopenCount", c.getReopenCount()));
+        return toResponse(c);
+    }
+
+    /**
+     * Reprise annulée : ses comptages (jamais appliqués) sont retirés, les produits inconnus associés pendant la reprise
+     * redeviennent à traiter (les fiches créées restent au catalogue) ; l'inventaire redevient validé, stock inchangé.
+     */
+    private CampaignResponse cancelResume(InventoryCampaign c) {
+        Instant since = c.getReopenedAt();
+        List<InventoryCount> fresh = counts.findByCampaignId(c.getId()).stream().filter(k -> !validatedCount(c, k.getCountedAt())).toList();
+        counts.deleteAll(fresh);
+        int unknowns = jdbc.update("""
+                update inventory_unknowns set status = 'PENDING', product_id = null, resolved_by = null, resolved_at = null
+                where campaign_id = ? and status = 'LINKED' and resolved_at > ?
+                """, c.getId(), java.sql.Timestamp.from(since));
+        c.setStatus(InventoryCampaign.Status.CLOSED);
+        campaigns.save(c);
+        disconnectCounters(c.getId());
+        audit.record("INVENTORY_REOPEN_CANCELLED", "Inventory", c.getId(), Map.of("countsRemoved", fresh.size(), "unknownsReset", unknowns));
+        return toResponse(c);
+    }
+
+    /**
+     * Validation d'une reprise : seuls les comptages faits depuis la reprise touchent au stock, article par article ;
+     * les articles non comptés pendant la reprise ne changent pas (aucune remise à zéro, même en inventaire de démarrage).
+     * <ul>
+     *   <li>Article compté pour la première fois : il prend la quantité comptée, comme à une validation ordinaire
+     *       ({@link #place}).</li>
+     *   <li>Article déjà compté et validé : les boîtes de la reprise s'ajoutent à son stock du moment (les ventes et
+     *       réceptions faites depuis la validation sont gardées), voir {@link #placeExtra}.</li>
+     * </ul>
+     * Les résultats de l'inventaire cumulent les changements de stock ; le rapport est recalculé. closedAt garde la
+     * première validation, completedAt note celle de la reprise.
+     */
+    private ResultsResponse closeResume(InventoryCampaign c, CloseRequest req, int confirmedDuplicates) {
+        List<InventoryCount> all = counts.findByCampaignId(c.getId());
+        Set<UUID> validatedProducts = all.stream().filter(k -> validatedCount(c, k.getCountedAt()))
+                .map(InventoryCount::getProductId).collect(Collectors.toSet());
+        Map<UUID, List<InventoryCount>> fresh = all.stream().filter(k -> !validatedCount(c, k.getCountedAt()))
+                .collect(Collectors.groupingBy(InventoryCount::getProductId));
+        Map<UUID, Product> prods = products.findAllById(fresh.keySet()).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+        String ref = c.getId().toString();
+        int[] stats = {0, 0, 0, 0};
+        int added = 0;
+        int first = 0;
+        for (Map.Entry<UUID, List<InventoryCount>> e : fresh.entrySet()) {
+            Product p = prods.get(e.getKey());
+            if (p == null) {
+                continue;
+            }
+            int upb = p.effectiveUnitsPerBox();
+            List<Batch> lots = new ArrayList<>(batches.lockByProductFefo(p.getId()));
+            Map<UUID, Integer> before = new HashMap<>();
+            lots.forEach(b -> before.put(b.getId(), b.totalUnits(upb)));
+            if (validatedProducts.contains(p.getId())) {
+                added++;
+                Map<UUID, Integer> extra = placeExtra(p, lots, e.getValue(), stats);
+                for (Batch b : lots) {
+                    int plus = extra.getOrDefault(b.getId(), 0);
+                    if (plus > 0) {
+                        int exp = before.getOrDefault(b.getId(), 0);
+                        setBatchUnits(p, b, exp + plus, ref);
+                        mergeResult(c, p, b, exp, exp + plus);
+                    }
+                }
+            } else {
+                first++;
+                Map<UUID, Integer> counted = place(p, lots, e.getValue(), stats);
+                for (Batch b : lots) {
+                    int exp = before.getOrDefault(b.getId(), 0);
+                    int now = Math.max(0, counted.getOrDefault(b.getId(), 0));
+                    if (exp != now) {
+                        setBatchUnits(p, b, now, ref);
+                    }
+                    if (!counted.containsKey(b.getId()) && exp != 0) {
+                        stats[3]++;
+                    }
+                    if (exp != 0 || counted.containsKey(b.getId())) {
+                        mergeResult(c, p, b, exp, now);
+                    }
+                }
+            }
+        }
+        c.setStatus(InventoryCampaign.Status.CLOSED);
+        c.setCompletedAt(Instant.now());
+        c.setCompletedBy(TenantContext.actorName());
+        reports.snapshot(c, req == null ? null : req.legacy());
+        campaigns.save(c);
+        disconnectCounters(c.getId());
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("reopenCount", c.getReopenCount());
+        details.put("counts", fresh.values().stream().mapToInt(List::size).sum());
+        details.put("productsFirstCounted", first);
+        details.put("productsAdded", added);
+        details.put("lotsDated", stats[0]);
+        details.put("datesMerged", stats[1]);
+        details.put("lotsCreated", stats[2]);
+        details.put("uncountedLotsZeroed", stats[3]);
+        details.put("duplicatesConfirmed", confirmedDuplicates);
+        audit.record("INVENTORY_COMPLETED", "Inventory", c.getId(), details);
+        return results(c.getId());
+    }
+
+    /**
+     * Boîtes comptées pendant la reprise d'un article déjà validé, à ajouter lot par lot : le lot compté ; sinon le lot
+     * de la date lue ; sinon (autre date) le lot de la date la plus proche, qui garde la date la plus proche ; sans date,
+     * le lot de la péremption la plus lointaine ; l'article n'a aucun lot : un lot est créé. Un lot sans date prend la
+     * date lue. Le lot « à régulariser » ne reçoit jamais de boîtes.
+     *
+     * @return unités à ajouter par lot
+     */
+    private Map<UUID, Integer> placeExtra(Product p, List<Batch> lots, List<InventoryCount> pc, int[] stats) {
+        int upb = p.effectiveUnitsPerBox();
+        Map<UUID, Integer> extra = new LinkedHashMap<>();
+        List<Batch> regular = new ArrayList<>(lots.stream().filter(b -> !b.isDeficit()).toList());
+        for (InventoryCount ic : pc) {
+            int u = ic.getCountedBoxes() * upb + ic.getCountedUnits();
+            if (u <= 0) {
+                continue;
+            }
+            LocalDate d = ic.getExpiryDate();
+            Batch t = ic.getBatchId() == null ? null
+                    : regular.stream().filter(b -> b.getId().equals(ic.getBatchId())).findFirst().orElse(null);
+            if (t == null && d != null) {
+                t = regular.stream().filter(b -> d.equals(b.getExpiryDate())).findFirst().orElse(null);
+            }
+            if (t == null && d != null && regular.stream().anyMatch(b -> b.getExpiryDate() != null)) {
+                t = regular.stream().filter(b -> b.getExpiryDate() != null)
+                        .min(Comparator.comparing((Batch b) -> Math.abs(java.time.temporal.ChronoUnit.DAYS.between(d, b.getExpiryDate()))))
+                        .orElseThrow();
+            }
+            if (t == null && !regular.isEmpty()) {
+                t = regular.stream().max(Comparator.comparing(Batch::getExpiryDate, Comparator.nullsFirst(Comparator.<LocalDate>naturalOrder())))
+                        .orElseThrow();
+            }
+            if (t == null) {
+                t = newLot(p, null, d);
+                regular.add(t);
+                lots.add(t);
+                stats[2]++;
+            } else if (d != null && t.getExpiryDate() == null) {
+                t.setExpiryDate(d);
+                batches.save(t);
+                stats[0]++;
+            } else if (d != null && !d.equals(t.getExpiryDate())) {
+                merge(t, d, stats);
+            }
+            if (!t.getId().equals(ic.getBatchId())) {
+                ic.setBatchId(t.getId());
+                counts.save(ic);
+            }
+            extra.merge(t.getId(), u, Integer::sum);
+        }
+        return extra;
+    }
+
+    /**
+     * Résultat d'un lot touché par une reprise : ajouté s'il n'existe pas ; sinon il cumule le changement de stock
+     * (compté et écart augmentent d'autant, le stock attendu reste celui d'avant la première validation).
+     */
+    private void mergeResult(InventoryCampaign c, Product p, Batch b, int before, int now) {
+        InventoryResult r = results.findFirstByCampaignIdAndBatchId(c.getId(), b.getId()).orElse(null);
+        if (r == null) {
+            saveResult(c, p, b, before, now);
+            return;
+        }
+        int change = now - before;
+        r.setCountedUnits(r.getCountedUnits() + change);
+        r.setDiffUnits(r.getCountedUnits() - r.getExpectedUnits());
+        r.setValueDiff((long) r.getDiffUnits() * r.getUnitCost());
+        r.setExpiryDate(b.getExpiryDate());
+        results.save(r);
     }
 
     /** Péremption proposée aux compteurs (lots sans date connue) : modifiable tant que l'inventaire n'est pas fermé. */
@@ -324,6 +539,9 @@ public class InventoryService {
                     + (exact > 0 ? " (dont " + exact + " avec la même quantité)" : "")
                     + " : retirez les saisies en double ou confirmez-les avant la validation",
                     com.igspharma.common.api.GlobalExceptionHandler.details("groups", dups.size(), "exact", exact));
+        }
+        if (resuming(c)) {
+            return closeResume(c, req, dups.size());
         }
         List<InventoryCount> all = counts.findByCampaignId(id);
         Map<UUID, List<InventoryCount>> byProduct = all.stream().collect(Collectors.groupingBy(InventoryCount::getProductId));
@@ -581,7 +799,7 @@ public class InventoryService {
     /** Comptages suspects d'un inventaire en cours ou clôturé : à retirer ou confirmer avant la validation. */
     @Transactional(readOnly = true)
     public List<DuplicateGroup> duplicates(UUID id) {
-        load(id);
+        InventoryCampaign campaign = load(id);
         record Row(UUID id, UUID productId, String productName, UUID batchId, String lotNumber, LocalDate expiry, int boxes,
                    int units, String by, Instant at, UUID shelfId, String shelf) {
         }
@@ -620,8 +838,20 @@ public class InventoryService {
                     g.stream().map(dc).toList()));
         });
         out.sort(Comparator.comparing(DuplicateGroup::productName, String.CASE_INSENSITIVE_ORDER));
+        // reprise : les doublons déjà confirmés à la validation ne reviennent pas, seuls comptent ceux de la reprise.
+        // Ajouter des boîtes à un comptage validé (même compteur, même rayon, autre quantité) est l'usage normal de la
+        // reprise : seule une même quantité recomptée reste signalée, ou deux saisies de la reprise au même endroit.
+        if (resuming(campaign)) {
+            out.removeIf(g -> {
+                long fresh = g.counts().stream().filter(x -> !validatedCount(campaign, x.countedAt())).count();
+                return fresh == 0 || (DUP_SAME_PLACE.equals(g.kind()) && g.counts().stream()
+                        .filter(x -> !inExact.contains(x.id()) && !validatedCount(campaign, x.countedAt())).count() < 2);
+            });
+        }
         return out;
     }
+
+    static final String VALIDATED_COUNT = "Comptage déjà validé : il ne se modifie plus. Pendant la reprise, comptez seulement les boîtes en plus.";
 
     /** Retire une saisie (doublon) d'un inventaire en cours ; tracé dans le journal. */
     @Transactional
@@ -632,6 +862,9 @@ public class InventoryService {
         }
         InventoryCount ic = counts.findById(countId).filter(x -> x.getCampaignId().equals(id))
                 .orElseThrow(() -> ApiException.notFound("Comptage"));
+        if (validatedCount(c, ic.getCountedAt())) {
+            throw new ApiException(ErrorCode.INVENTORY_STATE, VALIDATED_COUNT);
+        }
         counts.delete(ic);
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("count", countId.toString());
@@ -728,7 +961,8 @@ public class InventoryService {
         return new CampaignResponse(c.getId(), c.getName(), c.getLocation(), c.getScope(), c.getStatus(),
                 c.getPlannedFor(), c.getStartedAt(), c.getClosedAt(), c.getClosedBy(), c.getNotes(),
                 counts.countByCampaignId(c.getId()), c.getCreatedAt(), c.getCreatedBy(), c.getKind(), zonesOf(c),
-                c.isIncludeNoZone(), c.getPeriodFrom(), c.getPeriodTo(), c.getDefaultExpiry());
+                c.isIncludeNoZone(), c.getPeriodFrom(), c.getPeriodTo(), c.getDefaultExpiry(), c.getReopenedAt(),
+                c.getReopenedBy(), c.getReopenCount(), c.getCompletedAt(), c.getCompletedBy(), InventoryReportService.imported(c));
     }
 
     static List<String> zonesOf(InventoryCampaign c) {

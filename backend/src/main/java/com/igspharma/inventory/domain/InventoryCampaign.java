@@ -44,6 +44,13 @@ public class InventoryCampaign extends TenantAuditedEntity {
     private Instant startedAt;
     private Instant closedAt;
     private String closedBy;
+    /** Dernière reprise d'un inventaire validé : les comptages faits après cette heure sont ceux de la reprise. */
+    private Instant reopenedAt;
+    private String reopenedBy;
+    private int reopenCount;
+    /** Validation de la dernière reprise (closedAt garde la première validation). */
+    private Instant completedAt;
+    private String completedBy;
     private String notes;
     /** STOCK, DISPENSATION (médicaments délivrés sur la période) ou OPENING (stock de départ). */
     @Column(nullable = false)
