@@ -36,6 +36,9 @@ public class ConsoleWhatsAppController {
     public record TestRequest(@Size(max = 30) String to) {
     }
 
+    public record RegisterRequest(@Size(max = 6) String pin) {
+    }
+
     private final WhatsAppService whatsapp;
     private final PlatformWhatsAppConfig platform;
 
@@ -57,6 +60,20 @@ public class ConsoleWhatsAppController {
     @PostMapping("/test")
     public WhatsAppService.TestResult test(@Valid @RequestBody(required = false) TestRequest req) {
         return whatsapp.testPlatform(req == null ? null : req.to());
+    }
+
+    @Operation(summary = "Relit chez Meta le statut des modèles IGS du compte WhatsApp Business d'IGS")
+    @PreAuthorize(ConsoleRoles.WRITE)
+    @PostMapping("/templates/sync")
+    public PlatformWhatsAppConfig.View syncTemplates() {
+        return whatsapp.syncPlatformTemplates();
+    }
+
+    @Operation(summary = "Enregistre le numéro d'IGS sur l'API Cloud (code PIN de la validation en deux étapes)")
+    @PreAuthorize(ConsoleRoles.WRITE)
+    @PostMapping("/register")
+    public WhatsAppService.TestResult register(@Valid @RequestBody RegisterRequest req) {
+        return whatsapp.registerPlatformNumber(req.pin());
     }
 
     @Operation(summary = "Remet en file un message en échec (toute pharmacie)")

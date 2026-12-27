@@ -59,6 +59,7 @@ public class UserManagementService {
     private final AppProperties props;
     private final PermissionResolver resolver;
     private final org.springframework.beans.factory.ObjectProvider<com.igspharma.notification.OwnerAlertService> owners;
+    private final org.springframework.beans.factory.ObjectProvider<com.igspharma.whatsapp.WhatsAppService> whatsapp;
 
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> search(String q, User.Status status, Pageable pageable) {
@@ -107,11 +108,12 @@ public class UserManagementService {
         u.setTempPasswordExpiresAt(expires);
         users.save(u);
         boolean emailSent = sendCredentials(tenant, u, temp, "USER_CREATED");
+        boolean waSent = whatsappCredentials(tenant, u, temp, true);
         accountCreatedOwnerEmail(tenant, u);
         audit.record("USER_CREATED", "User", u.getId(), Map.of("username", u.getUsername(),
                 "roles", u.getRoles().stream().map(Role::getCode).toList()));
-        // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre par WhatsApp si l'e-mail n'arrive pas
-        return new CreatedUserResponse(UserResponse.of(u), temp, expires, emailSent);
+        // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre lui-même si rien n'arrive
+        return new CreatedUserResponse(UserResponse.of(u), temp, expires, emailSent, waSent);
     }
 
     /** Création du compte titulaire lors de la création d'une pharmacie (console). */
@@ -236,10 +238,12 @@ public class UserManagementService {
         u.setLockedUntil(null);
         users.save(u);
         refreshTokens.revokeSubject(RefreshToken.Realm.TENANT, u.getId(), "PASSWORD_RESET");
-        boolean emailSent = sendCredentials(currentTenant(), u, temp, "PASSWORD_RESET");
+        Tenant tenant = currentTenant();
+        boolean emailSent = sendCredentials(tenant, u, temp, "PASSWORD_RESET");
+        boolean waSent = whatsappCredentials(tenant, u, temp, false);
         audit.record("USER_PASSWORD_RESET", "User", u.getId(), Map.of("username", u.getUsername()));
-        // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre par WhatsApp si l'e-mail n'arrive pas
-        return new CreatedUserResponse(UserResponse.of(u), temp, expires, emailSent);
+        // le mot de passe provisoire est aussi rendu à l'auteur de l'action : il peut le transmettre lui-même si rien n'arrive
+        return new CreatedUserResponse(UserResponse.of(u), temp, expires, emailSent, waSent);
     }
 
     @Transactional
@@ -371,6 +375,37 @@ public class UserManagementService {
                         u.getUsername(), temp, props.publicUrl() + "/login", hours);
         notifications.queueEmail(tenant.getId(), messageType, u.getEmail(), subject, html);
         return true;
+    }
+
+    /**
+     * Accès au compte par WhatsApp (modèle igs_acces_compte) au WhatsApp de l'utilisateur, sinon à son téléphone :
+     * code pharmacie, identifiant et mot de passe provisoire. Le mot de passe est chiffré dans la file et effacé une
+     * fois le message parti ; le journal des envois ne le montre pas.
+     */
+    /**
+     * Accès par WhatsApp : à la création, un message avec l'identifiant, le code pharmacie et l'adresse (modèle
+     * Utilitaire), puis le mot de passe provisoire seul (modèle Authentification : Meta refuse un mot de passe dans
+     * un modèle Utilitaire). À la réinitialisation, le second message seul.
+     */
+    private boolean whatsappCredentials(Tenant tenant, User u, String temp, boolean created) {
+        com.igspharma.whatsapp.WhatsAppService wa = whatsapp.getIfAvailable();
+        String to = u.getWhatsapp() != null && !u.getWhatsapp().isBlank() ? u.getWhatsapp() : u.getPhone();
+        if (wa == null || com.igspharma.whatsapp.WhatsAppService.normPhone(to) == null) {
+            return false;
+        }
+        try {
+            String login = props.publicUrl() == null ? "IGS Pharma" : props.publicUrl().replaceAll("/$", "") + "/login";
+            if (created && !wa.queue("ACCOUNT_ACCESS", to, u.fullName(), com.igspharma.whatsapp.WaTemplates.msg(
+                    com.igspharma.whatsapp.WaTemplates.ACCOUNT_ACCESS, u.getFirstName(), tenant.getName(), u.getUsername(),
+                    tenant.getCode(), login, props.security().tempPasswordTtl().toHours()), "User", u.getId().toString())) {
+                return false;
+            }
+            return wa.queue("ACCOUNT_ACCESS", to, u.fullName(), com.igspharma.whatsapp.WaTemplates.msg(
+                    com.igspharma.whatsapp.WaTemplates.ACCOUNT_CODE, temp), "User", u.getId().toString());
+        } catch (RuntimeException e) {
+            // l'e-mail et l'écran gardent les accès : le WhatsApp est un plus
+            return false;
+        }
     }
 
     private Set<Role> resolveRoles(Set<UUID> roleIds) {

@@ -143,7 +143,9 @@ public class AdvanceService {
         Employee e = employees.load(a.getEmployeeId());
         String text = "Votre demande d'avance de " + fmt(a.getAmount()) + " FCFA n'a pas été accordée." + (note == null || note.isBlank() ? "" : "\nNote : " + note);
         HrNotifier.Delivery d = notifier.notify(e, new HrNotifier.Message("ADVANCE_REFUSED", "Demande d'avance refusée",
-                "Votre demande d'avance de " + fmt(a.getAmount()) + " FCFA n'a pas été accordée.", List.of(), List.of(), note, text, "/me", "Ouvrir Mon espace"));
+                "Votre demande d'avance de " + fmt(a.getAmount()) + " FCFA n'a pas été accordée.", List.of(), List.of(), note, text, "/me", "Ouvrir Mon espace")
+                .wa(com.igspharma.whatsapp.WaTemplates.ADVANCE, HrNotifier.FIRST_NAME, fmt(a.getAmount()) + " FCFA", HrNotifier.PHARMACY,
+                        "demande non accordée", note == null || note.isBlank() ? "aucune" : note));
         return new AdvanceResult(view(a, e), d);
     }
 
@@ -184,7 +186,10 @@ public class AdvanceService {
         List<List<String>> table = List.of(List.of("Montant", fmt(a.getAmount()) + " FCFA"),
                 List.of("Versée le", a.getPaidDate() == null ? "" : a.getPaidDate().toString()),
                 List.of("Référence", a.getNumber()));
-        return new HrNotifier.Message("ADVANCE_PAID", "Avance sur salaire versée", intro, List.of(), table, null, intro, "/me", "Ouvrir Mon espace");
+        return new HrNotifier.Message("ADVANCE_PAID", "Avance sur salaire versée", intro, List.of(), table, null, intro, "/me", "Ouvrir Mon espace")
+                .wa(com.igspharma.whatsapp.WaTemplates.ADVANCE, HrNotifier.FIRST_NAME, fmt(a.getAmount()) + " FCFA", HrNotifier.PHARMACY,
+                        "avance versée" + (a.getPaidDate() == null ? "" : " le " + a.getPaidDate().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))),
+                        "retenue sur votre prochain bulletin de salaire");
     }
 
     // ------------------------------------------------------------------ épargne
@@ -241,7 +246,9 @@ public class AdvanceService {
         String intro = "Votre épargne de " + fmt(r.amount()) + " FCFA vous a été remise le " + date + ". Solde restant : " + fmt(bal - r.amount()) + " FCFA.";
         HrNotifier.Delivery d = notifier.notify(e, new HrNotifier.Message("SAVINGS_GIVEN", "Épargne remise", intro, List.of(),
                 List.of(List.of("Montant remis", fmt(r.amount()) + " FCFA"), List.of("Solde restant", fmt(bal - r.amount()) + " FCFA")),
-                null, intro, "/me", "Ouvrir Mon espace"));
+                null, intro, "/me", "Ouvrir Mon espace")
+                .wa(com.igspharma.whatsapp.WaTemplates.SAVINGS, HrNotifier.FIRST_NAME, HrNotifier.PHARMACY, fmt(r.amount()) + " FCFA",
+                        date.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")), fmt(bal - r.amount()) + " FCFA"));
         return new AdvanceResult(null, d);
     }
 

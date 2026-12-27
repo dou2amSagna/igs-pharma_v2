@@ -146,10 +146,11 @@ services:
       # WhatsApp Business (Cloud API Meta) : valeurs par défaut, chaque pharmacie peut saisir les siennes
       WA_TOKEN: ${WA_TOKEN:-}
       WA_PHONE_ID: ${WA_PHONE_ID:-}
-      WA_API_VERSION: ${WA_API_VERSION:-v21.0}
+      WA_API_VERSION: ${WA_API_VERSION:-v25.0}
       WA_TEMPLATE: ${WA_TEMPLATE:-}
       WA_TEMPLATE_LANG: ${WA_TEMPLATE_LANG:-fr}
-      WA_ALERT_TEMPLATE: ${WA_ALERT_TEMPLATE:-}
+      WA_TEMPLATES: ${WA_TEMPLATES:-false}
+      WA_WABA_ID: ${WA_WABA_ID:-}
       # Appels audio / vidéo (WebRTC) : serveur TURN conseillé pour les appels hors du Wi-Fi de la pharmacie
       CALL_TURN_URLS: ${CALL_TURN_URLS:-}
       CALL_TURN_USERNAME: ${CALL_TURN_USERNAME:-}

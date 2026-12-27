@@ -2,6 +2,7 @@ package com.igspharma.notification;
 
 import com.igspharma.iam.User;
 import com.igspharma.iam.UserRepository;
+import com.igspharma.whatsapp.WaTemplates;
 import com.igspharma.whatsapp.WhatsAppService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -13,8 +14,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Alertes au(x) titulaire(s) : notification dans l'application et, si WhatsApp Business est configuré, message
- * WhatsApp envoyé automatiquement en arrière-plan (file d'envoi) — sans ouvrir WhatsApp sur le poste.
+ * Alertes au(x) titulaire(s) : notification dans l'application et, pour les seuls envois automatiques retenus
+ * (ouverture et clôture de caisse, rapport de fin de journée : {@link WhatsAppService#ALERTS}), message WhatsApp d'un
+ * modèle approuvé envoyé en arrière-plan. Les autres alertes restent dans l'application (et le rapport du soir).
  */
 @Slf4j
 @Service
@@ -66,18 +68,45 @@ public class OwnerAlertService {
     }
 
     /**
-     * @param inAppTitle titre de la notification (null : pas de notification dans l'application)
-     * @param whatsappText texte du message WhatsApp (null : pas de WhatsApp)
+     * Alerte dans l'application seule (WhatsApp manuel, depuis l'écran concerné). {@code whatsappText} n'est plus envoyé :
+     * il sert de texte à la notification quand {@code inAppTitle} est absent, pour que rien ne se perde.
+     *
+     * @param inAppTitle titre de la notification (null : titre tiré du type, texte = {@code whatsappText})
      * @param skipUserId titulaire qui a fait l'opération lui-même (pas d'alerte à lui-même), ou null
-     * @return nombre de messages WhatsApp mis en file
+     * @return 0 (aucun message WhatsApp)
      */
     public int alert(String type, String inAppTitle, String inAppBody, String link, String whatsappText, UUID skipUserId,
                      String refType, String refId) {
-        return alert(type, inAppTitle, inAppBody, link, whatsappText, skipUserId, refType, refId, null, null);
+        String title = inAppTitle;
+        String body = inAppBody;
+        if (title == null && whatsappText != null) {
+            title = TITLES.getOrDefault(type, "Alerte de la pharmacie");
+            body = whatsappText;
+        }
+        if (title == null) {
+            return 0;
+        }
+        for (User u : owners()) {
+            if (!u.getId().equals(skipUserId)) {
+                notifications.notifyUser(u.getId(), type, title, trim(body, 1000), link);
+            }
+        }
+        return 0;
     }
 
-    /** Comme ci-dessus, avec un PDF joint au message WhatsApp ({@code whatsappText} en est la légende). */
-    public int alert(String type, String inAppTitle, String inAppBody, String link, String whatsappText, UUID skipUserId,
+    /** Titre de la notification des alertes qui n'en donnaient pas (elles partaient seulement sur WhatsApp). */
+    private static final java.util.Map<String, String> TITLES = java.util.Map.of(
+            "SALE_CANCELLED", "Vente annulée",
+            "CASH_SESSION_OPENED", "Caisse ouverte",
+            "CASH_SESSION_CLOSED", "Caisse clôturée");
+
+    /**
+     * Envoi automatique au(x) titulaire(s) et aux numéros supplémentaires : message d'un modèle IGS, PDF joint
+     * éventuel, et notification dans l'application si {@code inAppTitle} est donné.
+     *
+     * @return nombre de messages WhatsApp mis en file
+     */
+    public int alert(String type, String inAppTitle, String inAppBody, String link, WaTemplates.Msg msg, UUID skipUserId,
                      String refType, String refId, String docKind, String docRef) {
         int queued = 0;
         Set<String> numbers = new LinkedHashSet<>();
@@ -89,9 +118,9 @@ public class OwnerAlertService {
                 notifications.notifyUser(u.getId(), type, inAppTitle, trim(inAppBody, 1000), link);
             }
             String n = WhatsAppService.normPhone(u.getWhatsapp() != null && !u.getWhatsapp().isBlank() ? u.getWhatsapp() : u.getPhone());
-            if (whatsappText != null && n != null && numbers.add(n)) {
+            if (msg != null && n != null && numbers.add(n)) {
                 try {
-                    if (whatsapp.queue(type, n, (u.getFirstName() + " " + u.getLastName()).trim(), whatsappText, refType, refId, docKind, docRef)) {
+                    if (whatsapp.queue(type, n, (u.getFirstName() + " " + u.getLastName()).trim(), msg, refType, refId, docKind, docRef)) {
                         queued++;
                     }
                 } catch (RuntimeException e) {
@@ -99,9 +128,9 @@ public class OwnerAlertService {
                 }
             }
         }
-        if (whatsappText != null) {
+        if (msg != null) {
             for (String n : whatsapp.extraNumbers()) {
-                if (numbers.add(n) && whatsapp.queue(type, n, null, whatsappText, refType, refId, docKind, docRef)) {
+                if (numbers.add(n) && whatsapp.queue(type, n, null, msg, refType, refId, docKind, docRef)) {
                     queued++;
                 }
             }

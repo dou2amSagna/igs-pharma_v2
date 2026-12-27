@@ -477,7 +477,9 @@ public class PlanningService {
             String subject = (prev == null ? "Votre planning " : "Planning modifié ") + period;
             return new HrNotifier.Message("PLANNING_PUBLISHED", subject,
                     table.isEmpty() ? intro + " Vous n'êtes pas au planning sur cette période." : intro,
-                    List.of("Jour", "Horaires", "Poste", ""), table, p.getMessage(), text, "/me", "Voir mon planning");
+                    List.of("Jour", "Horaires", "Poste", ""), table, p.getMessage(), text, "/me", "Voir mon planning")
+                    .wa(com.igspharma.whatsapp.WaTemplates.PLANNING, HrNotifier.FIRST_NAME, period, HrNotifier.PHARMACY,
+                            prev == null ? "publié" : "mis à jour", compact(mine));
         });
         p.setEmailsSent((int) deliveries.stream().filter(HrNotifier.Delivery::emailQueued).count());
         publications.save(p);
@@ -540,7 +542,10 @@ public class PlanningService {
         Employee e = employees.findById(r.getEmployeeId()).orElse(null);
         HrNotifier.Delivery delivery = e == null ? null : notifier.notify(e, new HrNotifier.Message("PLANNING_REQUEST_ANSWERED",
                 "Votre demande de planning", "Votre demande" + (r.getDate() == null ? "" : " pour le " + dayLabel(r.getDate()))
-                + " a été " + (d.accept() ? "acceptée" : "refusée") + "." + (r.getAnswer() == null ? "" : "\n" + r.getAnswer()), "/me"));
+                + " a été " + (d.accept() ? "acceptée" : "refusée") + "." + (r.getAnswer() == null ? "" : "\n" + r.getAnswer()), "/me")
+                .wa(com.igspharma.whatsapp.WaTemplates.PLANNING_ANSWER, HrNotifier.FIRST_NAME,
+                        r.getDate() == null ? "sans date précise" : "pour le " + dayLabel(r.getDate()), HrNotifier.PHARMACY,
+                        d.accept() ? "acceptée" : "refusée", r.getAnswer() == null ? "aucune" : r.getAnswer()));
         audit.record("PLANNING_REQUEST_" + r.getStatus().name(), "PlanningRequest", r.getId(), Map.of("employee", e == null ? "" : e.fullName()));
         return view(r, delivery);
     }
@@ -707,6 +712,34 @@ public class PlanningService {
                 .map(r -> "• " + dayLabel(r.date()) + " : " + r.start() + " - " + r.end()
                         + (!"Officine".equals(r.post()) ? " (" + r.post() + ")" : "") + (r.guard() ? " — garde" : ""))
                 .collect(Collectors.joining("\n"));
+    }
+
+    /**
+     * Horaires d'un salarié sur une ligne (variable du modèle WhatsApp, 300 caractères au plus) :
+     * « lun. 29/12 08:00-14:00, mer. 31/12 14:00-21:00 (garde) » ; au-delà, nombre de créneaux et renvoi à Mon espace.
+     */
+    static String compact(List<Row> mine) {
+        if (mine.isEmpty()) {
+            return "aucun créneau sur cette période";
+        }
+        java.time.format.DateTimeFormatter day = java.time.format.DateTimeFormatter.ofPattern("EEE dd/MM", FR);
+        List<String> parts = mine.stream().sorted(Comparator.comparing(Row::date).thenComparing(Row::start))
+                .map(r -> day.format(r.date()) + " " + r.start() + "-" + r.end()
+                        + (!"Officine".equals(r.post()) ? " " + r.post() : "") + (r.guard() ? " (garde)" : ""))
+                .toList();
+        String all = String.join(", ", parts);
+        if (all.length() <= 280) {
+            return all;
+        }
+        StringBuilder b = new StringBuilder();
+        int shown = 0;
+        for (String p : parts) {
+            if (b.length() + p.length() > 200) {
+                break;
+            }
+            b.append(shown++ == 0 ? "" : ", ").append(p);
+        }
+        return b + " et " + (parts.size() - shown) + " autre(s) créneau(x)";
     }
 
     static String dayLabel(LocalDate d) {

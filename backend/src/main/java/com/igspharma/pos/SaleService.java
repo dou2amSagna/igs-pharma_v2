@@ -564,16 +564,16 @@ public class SaleService {
             return;
         }
         long credit = paid.stream().filter(p -> p.getMethod() == PaymentMethod.CREDIT).mapToLong(SalePayment::getAmount).sum();
-        StringBuilder b = new StringBuilder("🧾 ").append(ownerAlerts.pharmacyName())
-                .append("\nBonjour ").append(c.getName()).append(", merci de votre visite. Votre reçu ").append(s.getNumber())
-                .append(" du ").append(ownerAlerts.time(s.getCompletedAt() == null ? Instant.now() : s.getCompletedAt()))
-                .append(" (total ").append(money(s.getTotal())).append(") est joint en PDF.");
-        if (credit > 0) {
-            b.append("\nÀ crédit sur votre compte : ").append(money(credit));
-        }
         try {
-            whatsapp.queue("SALE_RECEIPT", to, c.getName(), b.toString(), "Sale", s.getId().toString(),
-                    com.igspharma.whatsapp.WhatsAppAttachments.RECEIPT, s.getId().toString());
+            // reçu ou facture A4 selon Paramètres › WhatsApp ; le message ne cite aucun médicament
+            boolean invoice = "INVOICE".equals(whatsapp.customerDocument());
+            var msg = com.igspharma.whatsapp.WaTemplates.msg(com.igspharma.whatsapp.WaTemplates.SALE_DOCUMENT, c.getName(),
+                    ownerAlerts.pharmacyName(), ownerAlerts.dateTime(s.getCompletedAt() == null ? Instant.now() : s.getCompletedAt()),
+                    invoice ? "facture" : "reçu", s.getNumber(),
+                    money(s.getTotal()) + (credit > 0 ? ", dont " + money(credit) + " à crédit sur votre compte" : ""));
+            whatsapp.queue("SALE_RECEIPT", to, c.getName(), msg, "Sale", s.getId().toString(),
+                    invoice ? com.igspharma.whatsapp.WhatsAppAttachments.INVOICE : com.igspharma.whatsapp.WhatsAppAttachments.RECEIPT,
+                    s.getId().toString());
         } catch (RuntimeException e) {
             // le reçu WhatsApp est un plus : la vente reste enregistrée
         }
@@ -612,6 +612,8 @@ public class SaleService {
             return;
         }
         String detail = String.join(", ", hits);
+        // compté dans le rapport de fin de journée du titulaire
+        audit.record("SALE_WATCHED_PRODUCT", "Sale", s.getId(), Map.of("number", s.getNumber(), "by", seller.name(), "products", detail));
         ownerAlerts.alert("WATCHED_SALE", "Vente d'un produit suivi · " + s.getNumber(), seller.name() + " · " + detail,
                 "/bills", "👁️ " + ownerAlerts.pharmacyName() + "\nProduit suivi vendu (" + s.getNumber() + ") par " + seller.name()
                         + "\n" + detail + "\nMontant de la vente : " + money(s.getTotal()), seller.userId(), "Sale", s.getId().toString());
@@ -783,8 +785,8 @@ public class SaleService {
         rxRegister.markVoided(s.getId(), req.reason());
         audit.record("SALE_VOIDED", "Sale", s.getId(), Map.of("number", s.getNumber(), "total", s.getTotal(),
                 "reason", req.reason(), "approvedBy", String.valueOf(approver)));
-        ownerAlerts.alert("SALE_CANCELLED", null, null, null, "↩️ " + ownerAlerts.pharmacyName() + "\nVente " + s.getNumber()
-                        + " annulée par " + s.getVoidedBy() + " · " + money(s.getTotal()) + "\nMotif : " + req.reason(),
+        ownerAlerts.alert("SALE_CANCELLED", "Vente annulée · " + s.getNumber(), "Annulée par " + s.getVoidedBy() + " · "
+                        + money(s.getTotal()) + " · motif : " + req.reason(), "/bills", null,
                 seller.userId(), "Sale", s.getId().toString());
         return get(id);
     }

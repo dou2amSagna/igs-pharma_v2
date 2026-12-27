@@ -314,8 +314,8 @@ public class MarketingService {
         boolean reminder = "REMINDER".equals(req.kind());
         String alert = reminder ? REMINDER_ALERT : CAMPAIGN_ALERT;
         if (auto && !whatsapp.active(alert)) {
-            throw new ApiException(ErrorCode.CONFLICT, "Envoi automatique indisponible (WhatsApp Business non configuré ou "
-                    + "envoi coupé dans les réglages WhatsApp) : utilisez l'envoi guidé.");
+            throw new ApiException(ErrorCode.CONFLICT, "Les relances et annonces aux clients ne partent plus seules sur "
+                    + "WhatsApp : utilisez l'envoi guidé, message par message.");
         }
         UUID id = UUID.randomUUID();
         String by = TenantContext.actorName();

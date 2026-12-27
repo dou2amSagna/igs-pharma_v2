@@ -212,7 +212,15 @@ public class ContractService {
             case "Terminé" -> "ENDED";
             default -> "CANCELLED";
         }, "Contrat : " + status.toLowerCase(java.util.Locale.FRENCH), intro, List.of(), table, why,
-                intro + (why == null ? "" : "\nMotif : " + why), "/me", "Ouvrir Mon espace"));
+                intro + (why == null ? "" : "\nMotif : " + why), "/me", "Ouvrir Mon espace")
+                .wa(com.igspharma.whatsapp.WaTemplates.CONTRACT, HrNotifier.FIRST_NAME,
+                        ("avenant".equals(c.getKind()) || "prolongation".equals(c.getKind()) ? "(avenant) " : "") + c.getType() + " n° " + c.getNumber(),
+                        HrNotifier.PHARMACY, switch (status) {
+                            case "Signé" -> "le contrat est signé";
+                            case "Visé" -> "le contrat a été visé par l'Inspection du travail";
+                            case "Terminé" -> "le contrat prend fin le " + fr.format(d);
+                            default -> "le contrat a été annulé";
+                        }, why == null ? "aucune" : why));
     }
 
     /** Renouvellement (nouveau CDD) ou prolongation (avenant) d'un CDD signé. */

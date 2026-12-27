@@ -73,11 +73,14 @@ public record AppProperties(
     /**
      * Valeurs par défaut de WhatsApp Business (Cloud API Meta) ; chaque pharmacie peut saisir les siennes.
      *
-     * @param graphUrl adresse de l'API Graph (https://graph.facebook.com) ; remplacée dans les tests par un faux
-     *                 serveur local pour qu'aucun message ne parte vers Meta
+     * @param template  modèle de document approuvé pour les envois manuels de PDF (igs_document)
+     * @param templates les modèles IGS (WaTemplates) sont approuvés dans le compte Meta de ces variables
+     * @param wabaId    compte WhatsApp Business (WABA), pour relire le statut des modèles chez Meta
+     * @param graphUrl  adresse de l'API Graph (https://graph.facebook.com) ; remplacée dans les tests par un faux
+     *                  serveur local pour qu'aucun message ne parte vers Meta
      */
     public record WhatsApp(String token, String phoneId, String apiVersion, String template, String templateLang,
-                           String alertTemplate, String graphUrl) {
+                           boolean templates, String wabaId, String graphUrl) {
 
         public String graphBase() {
             String u = graphUrl == null || graphUrl.isBlank() ? "https://graph.facebook.com" : graphUrl.trim();
@@ -90,7 +93,7 @@ public record AppProperties(
     }
 
     public WhatsApp whatsapp() {
-        return whatsapp == null ? new WhatsApp(null, null, null, null, null, null, null) : whatsapp;
+        return whatsapp == null ? new WhatsApp(null, null, null, null, null, false, null, null) : whatsapp;
     }
 
     public Calls calls() {

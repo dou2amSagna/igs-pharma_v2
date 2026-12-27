@@ -41,8 +41,9 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Alertes WhatsApp automatiques au titulaire (ouverture et clôture de caisse) : mise en file dans la transaction de
- * l'opération, puis envoi en arrière-plan par l'API WhatsApp Business, sans ouvrir WhatsApp sur le poste.
+ * Envois WhatsApp automatiques (ouverture et clôture de caisse au titulaire, accès au compte…) : mise en file dans la
+ * transaction de l'opération, puis envoi en arrière-plan par l'API WhatsApp Business, par le modèle IGS du message
+ * quand les modèles sont approuvés, sinon en message libre. Les autres alertes ne partent plus seules.
  * L'API Graph de Meta est remplacée par un faux serveur local (igs.whatsapp.graph-url de application-test.yml) :
  * aucun message ne sort de la machine.
  */
@@ -72,6 +73,8 @@ class WhatsAppAlertIT extends IntegrationTest {
     @Autowired OwnerAlertService ownerAlerts;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformWhatsAppConfig platform;
+    @Autowired com.igspharma.dashboard.DailyReportService dailyReports;
+    @Autowired com.igspharma.finance.MonthlyStatementJob monthly;
 
     private static final String PLATFORM_PHONE = "998877665544";
     private static final String PLATFORM_TOKEN = "EAAG-igs-platform-token-9876543210";
@@ -89,8 +92,14 @@ class WhatsAppAlertIT extends IntegrationTest {
                     ? JSON.createObjectNode().put("multipartBytes", in.length) : JSON.readTree(in);
             CALLS.add(new GraphCall(ex.getRequestMethod(), ex.getRequestURI().getPath(),
                     ex.getRequestHeaders().getFirst("Authorization"), body));
-            byte[] out = (ex.getRequestURI().getPath().endsWith("/media")
+            String path = ex.getRequestURI().getPath();
+            byte[] out = (path.endsWith("/media")
                     ? "{\"id\":\"media-TEST-" + SEQ.incrementAndGet() + "\"}"
+                    : path.endsWith("/message_templates")
+                    // statut des modèles chez Meta : caisse approuvée, rapport du soir en attente
+                    ? "{\"data\":[{\"name\":\"igs_caisse_ouverte\",\"status\":\"APPROVED\",\"category\":\"UTILITY\",\"language\":\"fr\"},"
+                    + "{\"name\":\"igs_rapport_fin_journee\",\"status\":\"PENDING\",\"category\":\"UTILITY\",\"language\":\"fr\"},"
+                    + "{\"name\":\"igs_caisse_ouverte\",\"status\":\"REJECTED\",\"category\":\"UTILITY\",\"language\":\"en_US\"}]}"
                     : "{\"messaging_product\":\"whatsapp\",\"messages\":[{\"id\":\"wamid.TEST-" + SEQ.incrementAndGet() + "\"}]}")
                     .getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -117,8 +126,8 @@ class WhatsAppAlertIT extends IntegrationTest {
     @AfterEach
     void disableWhatsApp() {
         SellerContext owner = seller("titulaire");
-        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(false, "", null, null, true, "", "", null, "",
-                Map.of())));
+        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(false, "", null, null, true, false, "", null, "",
+                Map.of(), null, "RECEIPT")));
         jdbc.update("delete from platform_whatsapp");
     }
 
@@ -127,11 +136,12 @@ class WhatsAppAlertIT extends IntegrationTest {
     void platformAccountFromTheConsoleServesPharmaciesWithoutTheirOwnAccount() {
         SellerContext owner = seller("titulaire");
         // pharmacie : envois activés, sans compte Meta propre
-        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(true, "", null, null, true, "", "", "fr", "", Map.of())));
+        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(true, "", null, null, true, false, "", "fr", "", Map.of(),
+                null, null)));
         assertThat(as(owner, () -> whatsapp.settings()).configured()).isFalse();
 
-        var view = as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(true, PLATFORM_PHONE, "v21.0",
-                PLATFORM_TOKEN, null, "", "", "fr"), "console-test"));
+        var view = as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(true, PLATFORM_PHONE, "v25.0",
+                PLATFORM_TOKEN, null, false, "", "fr", ""), "console-test"));
         assertThat(view.configured()).isTrue();
         assertThat(view.source()).isEqualTo("console");
         assertThat(view.tokenHint()).isEqualTo("…" + PLATFORM_TOKEN.substring(PLATFORM_TOKEN.length() - 4));
@@ -142,8 +152,15 @@ class WhatsAppAlertIT extends IntegrationTest {
         assertThat(st.configured()).isTrue();
         assertThat(st.source()).isEqualTo("platform");
         assertThat(st.platformLabel()).contains("console");
+        // seuls envois automatiques : caisse, rapport du soir et résumé du mois au titulaire, accès, planning et RH au
+        // personnel, reçu ou facture au client ; le reste (commandes, relances, écarts…) se fait à la main
+        assertThat(st.alertAudience()).containsOnlyKeys("CASH_SESSION_OPENED", "CASH_SESSION_CLOSED", "DAILY_REPORT",
+                "MONTHLY_STATEMENT", "ACCOUNT_ACCESS", "PLANNING", "HR_MESSAGE", "SALE_RECEIPT");
         assertThat(st.alertAudience()).containsEntry("HR_MESSAGE", "STAFF").containsEntry("SALE_RECEIPT", "CUSTOMER")
-                .containsEntry("ORDER_READY", "CUSTOMER").containsEntry("CASH_GAP", "OWNER");
+                .containsEntry("DAILY_REPORT", "OWNER").containsEntry("MONTHLY_STATEMENT", "OWNER").containsEntry("ACCOUNT_ACCESS", "STAFF");
+        assertThat(st.templates()).extracting(WhatsAppService.TemplateView::name)
+                .contains(WaTemplates.CASH_OPENED, WaTemplates.DAILY_REPORT, WaTemplates.ACCOUNT_ACCESS, WaTemplates.SALE_DOCUMENT);
+        assertThat(st.dailyReportTime()).isEqualTo("22:00");
 
         // alerte au titulaire : envoyée par le numéro d'IGS
         SellerContext assistant = seller("assistant");
@@ -152,7 +169,7 @@ class WhatsAppAlertIT extends IntegrationTest {
         assertThat(outbox(opened.id())).filteredOn(r -> OWNER_NUMBER.equals(r.get("to_number")))
                 .allSatisfy(r -> assertThat(r.get("status")).as("erreur : %s", r.get("last_error")).isEqualTo("SENT"));
         assertThat(CALLS).anySatisfy(c -> {
-            assertThat(c.path()).isEqualTo("/v21.0/" + PLATFORM_PHONE + "/messages");
+            assertThat(c.path()).isEqualTo("/v25.0/" + PLATFORM_PHONE + "/messages");
             assertThat(c.authorization()).isEqualTo("Bearer " + PLATFORM_TOKEN);
         });
         close(assistant, opened.id());
@@ -168,12 +185,14 @@ class WhatsAppAlertIT extends IntegrationTest {
 
         // type coupé par la pharmacie : rien en file ; compte IGS coupé dans la console : plus rien ne part
         as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, null, null, null, null,
-                Map.of("SALE_RECEIPT", false))));
+                Map.of("SALE_RECEIPT", false), null, null)));
         assertThat(as(null, () -> whatsapp.active("SALE_RECEIPT"))).isFalse();
-        assertThat(as(null, () -> whatsapp.active("ORDER_READY"))).isTrue();
-        as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(false, null, null, null, null, null, null, null), "console-test"));
-        assertThat(as(owner, () -> whatsapp.settings()).configured()).isFalse();
+        assertThat(as(null, () -> whatsapp.active("HR_MESSAGE"))).isTrue();
+        // commande disponible, relance… : plus d'envoi automatique, même avec WhatsApp configuré
+        assertThat(as(null, () -> whatsapp.active("ORDER_READY"))).isFalse();
         assertThat(as(null, () -> whatsapp.queue("ORDER_READY", OWNER_NUMBER, null, "Test", "Test", "z"))).isFalse();
+        as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(false, null, null, null, null, null, null, null, null), "console-test"));
+        assertThat(as(owner, () -> whatsapp.settings()).configured()).isFalse();
     }
 
     private <T> T as(SellerContext seller, Supplier<T> action) {
@@ -216,8 +235,8 @@ class WhatsAppAlertIT extends IntegrationTest {
 
     private void configure(Map<String, Boolean> alerts) {
         SellerContext owner = seller("titulaire");
-        var saved = as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(true, PHONE_ID, "v21.0", TOKEN,
-                null, "", "", "fr", "", alerts)));
+        var saved = as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(true, PHONE_ID, "v25.0", TOKEN,
+                null, false, "", "fr", "", alerts, null, null)));
         assertThat(saved.enabled()).isTrue();
         assertThat(saved.tokenSet()).isTrue();
         assertThat(saved.source()).isEqualTo("pharmacy");
@@ -233,8 +252,8 @@ class WhatsAppAlertIT extends IntegrationTest {
         var queued = outbox(opened.id());
         assertThat(queued).filteredOn(r -> "CASH_SESSION_OPENED".equals(r.get("alert_type"))
                 && OWNER_NUMBER.equals(r.get("to_number"))).singleElement().satisfies(r -> {
-            assertThat((String) r.get("body")).contains("Caisse " + opened.number()).contains("ouverte par")
-                    .contains("Fond de caisse");
+            assertThat((String) r.get("body")).contains("la caisse " + opened.number()).contains("ouverte par")
+                    .contains("fond de caisse").contains("équipe matin");
             assertThat(r.get("status")).isIn("PENDING", "SENT"); // la tâche planifiée a pu passer avant nous
         });
 
@@ -248,7 +267,7 @@ class WhatsAppAlertIT extends IntegrationTest {
                 });
         assertThat(CALLS).anySatisfy(c -> {
             assertThat(c.method()).isEqualTo("POST");
-            assertThat(c.path()).isEqualTo("/v21.0/" + PHONE_ID + "/messages");
+            assertThat(c.path()).isEqualTo("/v25.0/" + PHONE_ID + "/messages");
             assertThat(c.authorization()).isEqualTo("Bearer " + TOKEN);
             assertThat(c.body().path("messaging_product").asText()).isEqualTo("whatsapp");
             assertThat(c.body().path("to").asText()).isEqualTo(OWNER_NUMBER);
@@ -263,12 +282,12 @@ class WhatsAppAlertIT extends IntegrationTest {
         whatsapp.sendPending();
         assertThat(outbox(opened.id())).filteredOn(r -> "CASH_SESSION_CLOSED".equals(r.get("alert_type"))
                 && OWNER_NUMBER.equals(r.get("to_number"))).singleElement().satisfies(r -> {
-            assertThat((String) r.get("body")).contains("clôturée par").contains("Recette nette espèces").contains("PDF");
+            assertThat((String) r.get("body")).contains("clôturée par").contains("Recette nette en espèces").contains("joint");
             assertThat(r.get("status")).as("erreur : %s", r.get("last_error")).isEqualTo("SENT");
             assertThat(r.get("via")).isEqualTo("document");
         });
         assertThat(CALLS).anySatisfy(c -> {
-            assertThat(c.path()).isEqualTo("/v21.0/" + PHONE_ID + "/media");
+            assertThat(c.path()).isEqualTo("/v25.0/" + PHONE_ID + "/media");
             assertThat(c.body().path("multipartBytes").asInt()).isGreaterThan(1000);
         });
         assertThat(CALLS).anySatisfy(c -> {
@@ -281,25 +300,96 @@ class WhatsAppAlertIT extends IntegrationTest {
     }
 
     @Test
-    void approvedTemplateIsUsedOutsideThe24HourWindow() {
+    void eachMessageUsesItsOwnApprovedTemplate() {
         SellerContext owner = seller("titulaire");
         configure(Map.of());
-        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, "alerte_pharmacie",
-                null, "fr", null, null)));
+        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, true,
+                null, "fr", null, null, null, null)));
         SellerContext assistant = seller("assistant");
         var opened = openFresh(assistant);
         whatsapp.sendPending();
         assertThat(outbox(opened.id())).filteredOn(r -> OWNER_NUMBER.equals(r.get("to_number")))
-                .allSatisfy(r -> assertThat(r.get("via")).isEqualTo("template"));
+                .allSatisfy(r -> assertThat(r.get("via")).as("erreur : %s", r.get("last_error")).isEqualTo("template"));
         assertThat(CALLS).anySatisfy(c -> {
             assertThat(c.body().path("type").asText()).isEqualTo("template");
-            assertThat(c.body().path("template").path("name").asText()).isEqualTo("alerte_pharmacie");
+            assertThat(c.body().path("template").path("name").asText()).isEqualTo(WaTemplates.CASH_OPENED);
             assertThat(c.body().path("template").path("language").path("code").asText()).isEqualTo("fr");
-            // paramètre du modèle : une seule ligne (règle Meta), le texte de l'alerte y figure
-            String param = c.body().path("template").path("components").path(0).path("parameters").path(0).path("text").asText();
-            assertThat(param).contains("ouverte par").doesNotContain("\n");
+            // six variables, chacune sur une ligne (règle Meta) : pharmacie, caisse, caissier, date, équipe, fond
+            JsonNode params = c.body().path("template").path("components").path(0).path("parameters");
+            assertThat(params).hasSize(6);
+            assertThat(params.path(1).path("text").asText()).isEqualTo(opened.number());
+            assertThat(params.path(4).path("text").asText()).isEqualTo("matin");
+            params.forEach(p -> assertThat(p.path("text").asText()).isNotBlank().doesNotContain("\n"));
         });
+
+        // clôture : modèle à en-tête document, le rapport de clôture en PDF
+        CALLS.clear();
         close(assistant, opened.id());
+        whatsapp.sendPending();
+        assertThat(outbox(opened.id())).filteredOn(r -> "CASH_SESSION_CLOSED".equals(r.get("alert_type"))
+                && OWNER_NUMBER.equals(r.get("to_number"))).singleElement()
+                .satisfies(r -> assertThat(r.get("via")).as("erreur : %s", r.get("last_error")).isEqualTo("doc-template"));
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.body().path("template").path("name").asText()).isEqualTo(WaTemplates.CASH_CLOSED);
+            JsonNode header = c.body().path("template").path("components").path(0);
+            assertThat(header.path("type").asText()).isEqualTo("header");
+            assertThat(header.path("parameters").path(0).path("document").path("id").asText()).startsWith("media-TEST-");
+            assertThat(c.body().path("template").path("components").path(1).path("parameters")).hasSize(6);
+        });
+        // variables effacées une fois parties
+        assertThat(as(null, () -> jdbc.queryForList("select template_params from whatsapp_outbox where ref_id = ? and status = 'SENT'",
+                String.class, opened.id().toString()))).isNotEmpty().allSatisfy(p -> assertThat(p).isNull());
+    }
+
+    /** Mot de passe provisoire : chiffré dans la file, masqué dans le journal, effacé une fois parti. */
+    @Test
+    void accountAccessHidesThePasswordInTheJournal() {
+        SellerContext owner = seller("titulaire");
+        configure(Map.of());
+        as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, true,
+                null, "fr", null, null, null, null)));
+        String secret = "Zq8-Mot-De-Passe-Test";
+        boolean queued = as(owner, () -> new TransactionTemplate(txManager).execute(s -> whatsapp.queue("ACCOUNT_ACCESS",
+                "77 000 00 09", "Awa Test", WaTemplates.msg(WaTemplates.ACCOUNT_CODE, secret), "User", "acces-test")));
+        assertThat(queued).isTrue();
+        Map<String, Object> row = as(null, () -> jdbc.queryForMap("select body, template, template_params from whatsapp_outbox where ref_id = 'acces-test'"));
+        assertThat((String) row.get("body")).contains("code de vérification").contains("••••••").doesNotContain(secret);
+        assertThat((String) row.get("template_params")).isNotBlank().doesNotContain(secret);
+        assertThat(row.get("template")).isEqualTo(WaTemplates.ACCOUNT_CODE);
+        whatsapp.sendPending();
+        // modèle Authentification : le code dans le corps et dans le bouton « Copier le code »
+        assertThat(CALLS).anySatisfy(c -> {
+            JsonNode comps = c.body().path("template").path("components");
+            assertThat(comps.path(0).path("parameters").path(0).path("text").asText()).isEqualTo(secret);
+            assertThat(comps.path(1).path("type").asText()).isEqualTo("button");
+            assertThat(comps.path(1).path("sub_type").asText()).isEqualTo("url");
+            assertThat(comps.path(1).path("parameters").path(0).path("text").asText()).isEqualTo(secret);
+        });
+        assertThat(as(null, () -> jdbc.queryForObject("select template_params from whatsapp_outbox where ref_id = 'acces-test'", String.class))).isNull();
+        // pas d'envoi automatique pour une alerte qui n'en fait plus partie : notification seule
+        int sent = as(null, () -> new TransactionTemplate(txManager).execute(s -> ownerAlerts.alert("PRICE_OVERRIDE", "Prix modifié",
+                "Test", "/dashboard", "Texte WhatsApp", null, "Test", "prix-test")));
+        assertThat(sent).isZero();
+        assertThat(as(null, () -> jdbc.queryForObject("select count(*) from whatsapp_outbox where ref_id = 'prix-test'", Long.class))).isZero();
+    }
+
+    /** Statut des modèles relu chez Meta : un modèle en attente part en message libre au lieu d'être refusé. */
+    @Test
+    void templateStatusReadFromMetaDecidesTemplateOrFreeText() {
+        as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(true, PLATFORM_PHONE, "v25.0", PLATFORM_TOKEN, null,
+                true, "", "fr", "2078344886207608"), "console-test"));
+        var v = as(null, () -> whatsapp.syncPlatformTemplates());
+        assertThat(v.templateCheckedAt()).isNotNull();
+        assertThat(v.templates()).filteredOn(t -> t.name().equals(WaTemplates.CASH_OPENED)).singleElement()
+                .satisfies(t -> assertThat(t.metaStatus()).isEqualTo("APPROVED"));
+        assertThat(v.templates()).filteredOn(t -> t.name().equals(WaTemplates.DAILY_REPORT)).singleElement()
+                .satisfies(t -> assertThat(t.metaStatus()).isEqualTo("PENDING"));
+        assertThat(CALLS).anySatisfy(c -> assertThat(c.path()).isEqualTo("/v25.0/2078344886207608/message_templates"));
+
+        var e = as(null, () -> whatsapp.effective(null));
+        assertThat(e.useTemplate(WaTemplates.CASH_OPENED)).isTrue();
+        assertThat(e.useTemplate(WaTemplates.DAILY_REPORT)).as("en attente chez Meta").isFalse();
+        assertThat(e.useTemplate(WaTemplates.PAYSLIP)).as("absent du compte Meta relu : message libre").isFalse();
     }
 
     @Test
@@ -314,9 +404,86 @@ class WhatsAppAlertIT extends IntegrationTest {
 
         // WhatsApp Business désactivé : rien en file (le bouton wa.me reste la solution de repli dans l'application)
         disableWhatsApp();
-        int queued = as(null, () -> ownerAlerts.alert("CASH_SESSION_OPENED", null, null, null, "Test", null, "Test", "x"));
+        WaTemplates.Msg msg = WaTemplates.msg(WaTemplates.CASH_OPENED, "Pharmacie", "C-1", "Test", "27/12/2026 à 08:00", "matin", "0 F");
+        int queued = as(null, () -> ownerAlerts.alert("CASH_SESSION_OPENED", null, null, null, msg, null, "Test", "x", null, null));
         assertThat(queued).isZero();
-        assertThat(as(null, () -> whatsapp.queue("CASH_SESSION_OPENED", OWNER_NUMBER, null, "Test", "Test", "y"))).isFalse();
+        assertThat(as(null, () -> whatsapp.queue("CASH_SESSION_OPENED", OWNER_NUMBER, null, msg, "Test", "y"))).isFalse();
+    }
+
+    /** Rapport de fin de journée : un seul message au titulaire et une notification, une fois par date. */
+    @Test
+    void dailyReportGathersTheDayInOneMessage() {
+        configure(Map.of());
+        SellerContext assistant = seller("assistant");
+        var opened = openFresh(assistant);
+        close(assistant, opened.id());
+        as(null, () -> jdbc.update("update whatsapp_settings set daily_report_time = '23:59', daily_report_sent_on = null where tenant_id = ?",
+                demo.getId()));
+        java.time.ZoneId zone = java.time.ZoneId.of("Africa/Dakar");
+        java.time.LocalDate today = java.time.LocalDate.now(zone);
+        java.time.Instant at = today.atTime(23, 59, 30).atZone(zone).toInstant();
+
+        // avant l'heure : rien ; à l'heure : un rapport ; ensuite plus rien pour la même date
+        assertThat(report(today.atTime(12, 0).atZone(zone).toInstant())).isFalse();
+        assertThat(report(at)).isTrue();
+        assertThat(report(at)).isFalse();
+
+        Map<String, Object> row = as(null, () -> jdbc.queryForMap("""
+                select body, template from whatsapp_outbox where alert_type = 'DAILY_REPORT' and to_number = ?
+                order by created_at desc limit 1""", OWNER_NUMBER));
+        assertThat(row.get("template")).isEqualTo(WaTemplates.DAILY_REPORT);
+        assertThat((String) row.get("body")).contains("Rapport de fin de journée").contains("Chiffre d'affaires")
+                .contains("Écarts de caisse").contains("BL enregistrés").contains("(jusqu'à 23:59)")
+                .contains("Avoirs :").contains("Ventes à crédit :").contains("Clients IPM et assurances :")
+                .contains("Remises accordées en caisse :").contains("Prix modifiés en caisse :")
+                .contains("caisse").doesNotContain("{{");
+        assertThat(as(null, () -> jdbc.queryForObject("""
+                select count(*) from notifications n join users u on u.id = n.user_id
+                where n.message_type = 'DAILY_REPORT' and u.username = 'titulaire' and n.created_at > now() - interval '5 minutes'""",
+                Long.class))).isPositive();
+
+        // le même rapport par le modèle approuvé : 17 variables, toutes sur une ligne
+        CALLS.clear();
+        as(seller("titulaire"), () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, true,
+                null, "fr", null, null, null, null)));
+        whatsapp.sendPending();
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.body().path("template").path("name").asText()).isEqualTo(WaTemplates.DAILY_REPORT);
+            JsonNode params = c.body().path("template").path("components").path(0).path("parameters");
+            assertThat(params).hasSize(17);
+            params.forEach(p -> assertThat(p.path("text").asText()).isNotBlank().doesNotContain("\n"));
+        });
+    }
+
+    /** Résumé financier du mois : au titulaire, le 1er, modèle igs_resume_financier avec le PDF du résumé joint. */
+    @Test
+    void monthlyStatementGoesToTheOwnerWithItsPdf() {
+        configure(Map.of());
+        java.time.YearMonth month = java.time.YearMonth.of(2019, 11);
+        Boolean sent = as(null, () -> new TransactionTemplate(txManager).execute(s -> monthly.sendFor(demo.getId(), month)));
+        assertThat(sent).isTrue();
+        Map<String, Object> row = as(null, () -> jdbc.queryForMap("""
+                select body, template, doc_kind, doc_ref from whatsapp_outbox where alert_type = 'MONTHLY_STATEMENT' and to_number = ?
+                order by created_at desc limit 1""", OWNER_NUMBER));
+        assertThat(row.get("template")).isEqualTo(WaTemplates.MONTHLY_STATEMENT);
+        assertThat(row.get("doc_kind")).isEqualTo(WhatsAppAttachments.STATEMENT);
+        assertThat(row.get("doc_ref")).isEqualTo("2019-11");
+        assertThat((String) row.get("body")).contains("novembre 2019").contains("Marge brute").contains("Dispensations")
+                .contains("Trésorerie du mois").doesNotContain("{{");
+        CALLS.clear();
+        as(seller("titulaire"), () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, true,
+                null, "fr", null, null, null, null)));
+        whatsapp.sendPending();
+        assertThat(CALLS).anySatisfy(c -> {
+            assertThat(c.body().path("template").path("name").asText()).isEqualTo(WaTemplates.MONTHLY_STATEMENT);
+            assertThat(c.body().path("template").path("components").path(0).path("type").asText()).isEqualTo("header");
+            assertThat(c.body().path("template").path("components").path(1).path("parameters")).hasSize(8);
+        });
+    }
+
+    private boolean report(java.time.Instant at) {
+        Boolean sent = as(null, () -> new TransactionTemplate(txManager).execute(s -> dailyReports.sendIfDue(demo.getId(), at)));
+        return Boolean.TRUE.equals(sent);
     }
 
     @Test
@@ -326,5 +493,7 @@ class WhatsAppAlertIT extends IntegrationTest {
         assertThat(WhatsAppService.normPhone("00221771234567")).isEqualTo("221771234567");
         assertThat(WhatsAppService.normPhone("12")).isNull();
         assertThat(WhatsAppService.templateParam("Ligne 1\n\nLigne 2\tfin")).isEqualTo("Ligne 1 · Ligne 2 fin");
+        assertThat(WaTemplates.param("Ligne 1\n\nLigne 2\tfin", 300)).isEqualTo("Ligne 1, Ligne 2 fin");
+        assertThat(WaTemplates.param("  ", 300)).isEqualTo("—");
     }
 }
