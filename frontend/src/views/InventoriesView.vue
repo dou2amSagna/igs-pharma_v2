@@ -274,7 +274,7 @@
       <b>Chiffres de l'ancien logiciel (facultatif)</b>
       <p class="dlgText" style="margin:6px 0">Premier inventaire global de la pharmacie : notez les totaux affichés par l'ancien logiciel. Le rapport d'inventaire les compare au stock compté. Vous pourrez aussi les noter ou les corriger après la validation.</p>
       <div class="legGrid">
-        <label>Ancien logiciel<input v-model="legacy.software" type="text" maxlength="80" placeholder="ex. PillTrack, Meditect, IGS v1"></label>
+        <label>Ancien logiciel<input v-model="legacy.software" type="text" maxlength="80" placeholder="ex : IGS v1 ou autre logiciel"></label>
         <label>Nombre de variétés<input v-model="legacy.varieties" type="number" min="0" step="1"></label>
         <label>Quantité totale du stock<input v-model="legacy.quantity" type="number" min="0" step="any"></label>
         <label>Prix public total (PPU)<input v-model="legacy.publicValue" type="number" min="0" step="1"></label>
@@ -668,7 +668,7 @@ async function editLegacy() {
   const f = await ui.form({ title: 'Chiffres de l\'ancien logiciel', icon: 'edit', okLabel: 'Enregistrer',
     message: 'Totaux affichés par l\'ancien logiciel de la pharmacie, comparés au stock compté dans le rapport. Tout vider : les chiffres sont retirés.',
     fields: [
-      { key: 'software', label: 'Ancien logiciel', value: l.software, placeholder: 'ex. PillTrack, Meditect, IGS v1' },
+      { key: 'software', label: 'Ancien logiciel', value: l.software, placeholder: 'ex : IGS v1 ou autre logiciel' },
       { key: 'varieties', label: 'Nombre de variétés', value: l.varieties, type: 'number' },
       { key: 'quantity', label: 'Quantité totale du stock', value: l.quantity, type: 'number' },
       { key: 'publicValue', label: 'Prix public total (PPU)', value: l.publicValue, type: 'number' },
