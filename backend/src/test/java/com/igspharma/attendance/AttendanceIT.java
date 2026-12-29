@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
-/** Pointage géolocalisé : QR tournant de la caisse principale, distance, hors zone, alternance, vie privée. */
+/** Pointage géolocalisé : QR tournant ou position seule, refus au-delà du rayon ou sans position, alternance, vie privée. */
 class AttendanceIT extends IntegrationTest {
 
     static final double REF_LAT = 14.6928;
@@ -121,27 +121,40 @@ class AttendanceIT extends IntegrationTest {
         assertThat(none).isEqualTo(403);
     }
 
+    private AttendanceService.RecordResponse byPosition(UUID userId, Kind kind, Double lat, Double lon, Double accuracy) {
+        return as(userId, () -> attendance.checkByPosition(new AttendanceService.PositionCheckRequest(UUID.randomUUID(), kind,
+                lat, lon, accuracy, null), null, "MOBILE"));
+    }
+
     @Test
-    void inZoneOutOfZoneAndSequence() {
+    void inZoneSequenceAndFarPunchIsRefused() {
         UUID agent = employee("pointage.agent1");
         long alertsBefore = ownerAlerts();
 
-        // Arrivée à ~55 m, précision 30 m : dans la zone (200 m)
+        // Arrivée à ~55 m, précision 30 m : dans la zone (300 m au plus)
         var in = check(agent, Kind.IN, code(), REF_LAT + 0.0005, REF_LON, 30d);
         assertThat(in.locationStatus()).isEqualTo(LocationStatus.IN_ZONE);
         assertThat(in.distanceM()).isBetween(50, 60);
+        assertThat(in.radiusM()).isLessThanOrEqualTo(AttendanceService.MAX_RADIUS_M);
         assertThat(in.qrVerified()).isTrue();
+        assertThat(in.method()).isEqualTo(AttendanceRecord.Method.QR);
         assertThat(ownerAlerts()).isEqualTo(alertsBefore);
 
         // Deux arrivées de suite : refusé
         assertThatThrownBy(() -> check(agent, Kind.IN, code(), REF_LAT, REF_LON, 10d))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_SEQUENCE);
 
-        // Départ à ~1,1 km : enregistré, hors zone, titulaire alerté
-        var out = check(agent, Kind.OUT, code(), REF_LAT + 0.01, REF_LON, 20d);
-        assertThat(out.locationStatus()).isEqualTo(LocationStatus.OUT_OF_ZONE);
-        assertThat(out.distanceM()).isGreaterThan(1000);
+        // Départ à ~1,1 km : refusé (rien n'est enregistré), le titulaire est prévenu de la tentative
+        assertThatThrownBy(() -> check(agent, Kind.OUT, code(), REF_LAT + 0.01, REF_LON, 20d))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE);
         assertThat(ownerAlerts()).isGreaterThan(alertsBefore);
+        // ~333 m avec une bonne précision : au-delà de 300 m, refusé aussi
+        assertThatThrownBy(() -> check(agent, Kind.OUT, code(), REF_LAT + 0.003, REF_LON, 10d))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE);
+
+        // Départ sur place : accepté, la présence est close
+        var out = check(agent, Kind.OUT, code(), REF_LAT, REF_LON, 10d);
+        assertThat(out.locationStatus()).isEqualTo(LocationStatus.IN_ZONE);
 
         // Départ sans arrivée : refusé
         assertThatThrownBy(() -> check(agent, Kind.OUT, code(), REF_LAT, REF_LON, 10d))
@@ -150,18 +163,52 @@ class AttendanceIT extends IntegrationTest {
         var presence = as(null, () -> attendance.presence(null));
         var line = presence.stream().filter(p -> p.userId().equals(agent)).findFirst().orElseThrow();
         assertThat(line.present()).isFalse();
-        assertThat(line.anomalies()).isEqualTo(1);
+        assertThat(line.anomalies()).isZero();
     }
 
     @Test
-    void accuracyMarginIsCappedAndMissingPositionIsFlagged() {
+    void positionIsMandatoryAndMustBePrecise() {
         UUID agent = employee("pointage.agent2");
-        // ~390 m avec une précision annoncée de 5 km : la marge est plafonnée à 100 m -> hors zone
-        var far = check(agent, Kind.IN, code(), REF_LAT + 0.0035, REF_LON, 5000d);
-        assertThat(far.locationStatus()).isEqualTo(LocationStatus.OUT_OF_ZONE);
-        var noGps = check(agent, Kind.OUT, code(), null, null, null);
-        assertThat(noGps.locationStatus()).isEqualTo(LocationStatus.NO_POSITION);
-        assertThat(noGps.distanceM()).isNull();
+        // sans position : refusé, même avec le bon QR
+        assertThatThrownBy(() -> check(agent, Kind.IN, code(), null, null, null))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_POSITION_REQUIRED);
+        // ~110 m mais précision annoncée de 5 km : la position ne prouve rien, refusé
+        assertThatThrownBy(() -> check(agent, Kind.IN, code(), REF_LAT + 0.001, REF_LON, 5000d))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_POSITION_REQUIRED);
+        // code à 6 chiffres tapé + bonne position : accepté
+        String shortCode = qr.current(demo.getId(), demo.getCode()).shortCode();
+        var ok = check(agent, Kind.IN, shortCode, REF_LAT + 0.0002, REF_LON, 15d);
+        assertThat(ok.locationStatus()).isEqualTo(LocationStatus.IN_ZONE);
+        assertThat(ok.method()).isEqualTo(AttendanceRecord.Method.CODE);
+    }
+
+    @Test
+    void positionOnlyPunchStaysWithinTheRadius() {
+        UUID agent = employee("pointage.agent5");
+        // ~111 m, précision 20 m : accepté sans QR
+        var in = byPosition(agent, Kind.IN, REF_LAT + 0.001, REF_LON, 20d);
+        assertThat(in.locationStatus()).isEqualTo(LocationStatus.IN_ZONE);
+        assertThat(in.method()).isEqualTo(AttendanceRecord.Method.GPS);
+        assertThat(in.qrVerified()).isFalse();
+        // ~2,2 km : refusé ; sans position : refusé
+        assertThatThrownBy(() -> byPosition(agent, Kind.OUT, REF_LAT + 0.02, REF_LON, 20d))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE);
+        assertThatThrownBy(() -> byPosition(agent, Kind.OUT, null, null, null))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_POSITION_REQUIRED);
+        var out = byPosition(agent, Kind.OUT, REF_LAT, REF_LON + 0.0005, 8d);
+        assertThat(out.locationStatus()).isEqualTo(LocationStatus.IN_ZONE);
+
+        // le rayon se règle entre 50 et 300 m, jamais au-delà
+        assertThatThrownBy(() -> as(null, () -> attendance.setRadius(500)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        try {
+            assertThat(as(null, () -> attendance.setRadius(150)).radiusM()).isEqualTo(150);
+            // ~222 m : dans 300 m mais hors des 150 m réglés
+            assertThatThrownBy(() -> byPosition(agent, Kind.IN, REF_LAT + 0.002, REF_LON, 10d))
+                    .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE);
+        } finally {
+            as(null, () -> attendance.setRadius(AttendanceService.MAX_RADIUS_M));
+        }
     }
 
     @Test

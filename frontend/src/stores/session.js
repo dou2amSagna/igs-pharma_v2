@@ -14,6 +14,8 @@ export const useSession = defineStore('session', {
       user: s ? s.user : null,
       permissions: s ? s.permissions : { admin: false, modules: [], writes: [] },
       settings: s ? s.settings : {},
+      // espace du menu : officine (par défaut) ou Mon espace (connexion par l'onglet « Personnel »)
+      space: s && s.space === 'me' ? 'me' : 'office',
       lists: {},
       listsLoaded: false
     };
@@ -30,7 +32,7 @@ export const useSession = defineStore('session', {
     has(m) { if (this.off(m)) return false; if (m === 'hrspace') return this.has('hr') || this.has('hrstaff') || this.has('payview'); return this.permissions.admin || (this.permissions.modules || []).includes(m); },
     canWrite(m) { const w = this.permissions.writes || []; return this.permissions.admin || w.includes('*') || w.includes(m); },
     persist() {
-      const s = { token: this.token, user: this.user, permissions: this.permissions, settings: this.settings };
+      const s = { token: this.token, user: this.user, permissions: this.permissions, settings: this.settings, space: this.space };
       if (this.token === 'offline') {
         try { s.offlineUntil = Number((JSON.parse(sessionStorage.getItem(KEY) || 'null') || {}).offlineUntil) || 0; } catch (e) { s.offlineUntil = 0; }
         if (s.offlineUntil <= Date.now()) s.offlineUntil = Date.now() + OFFLINE_SESSION_MS;
@@ -57,20 +59,15 @@ export const useSession = defineStore('session', {
     setToken(token) { if (!token || this.token === 'offline') return; this.token = token; this.persist(); },
     /** Paramètres de la pharmacie relus après une modification. */
     async reloadSettings() { try { const r = await api.get('/settings'); this.setSettings(r.data); } catch (e) { /* non bloquant */ } },
-    /** Onglet « Personnel » : numéro de téléphone + code à 6 chiffres (Mon espace seulement). */
-    async staffLogin(phone, code) {
-      const r = await api.post('/auth/staff-login', { phone, code });
-      this.token = r.token; this.user = r.user; this.permissions = r.permissions; this.settings = r.settings;
-      this.persist();
-      return r;
-    },
+    /** Espace du menu : 'office' (officine, RH) ou 'me' (Mon espace : pointage, planning, congés, bulletins…). */
+    setSpace(v) { this.space = v === 'me' ? 'me' : 'office'; if (this.token) this.persist(); },
     async logout() {
       try { await api.post('/auth/logout'); } catch (e) { /* session déjà expirée */ }
       this.clear();
     },
     clear() {
       this.token = null; this.user = null; this.permissions = { admin: false, modules: [], writes: [] };
-      this.lists = {}; this.listsLoaded = false;
+      this.lists = {}; this.listsLoaded = false; this.space = 'office';
       sessionStorage.removeItem(KEY);
     },
     setSettings(s) { this.settings = s; this.persist(); },

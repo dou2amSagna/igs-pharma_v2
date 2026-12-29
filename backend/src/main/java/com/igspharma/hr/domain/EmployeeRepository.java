@@ -13,4 +13,6 @@ public interface EmployeeRepository extends JpaRepository<Employee, UUID> {
     List<Employee> findByStatusInOrderByStatusAscLastNameAscFirstNameAsc(Collection<Employee.Status> statuses);
 
     Optional<Employee> findByUserId(UUID userId);
+
+    long countByStatusAndToCompleteTrue(Employee.Status status);
 }

@@ -3,20 +3,22 @@
   <div v-if="!d" class="skel" style="height:300px"></div>
   <div v-else-if="!d.linked" class="card"><div class="cardBody empty">
     <div class="eIc"><AppIcon name="users" :size="34" /></div>
-    Votre compte n'est relié à aucune fiche du personnel.<br><small>Le propriétaire relie votre compte dans RH → Employés (« Compte IGS Pharma »).</small>
+    Votre compte n'a pas encore de fiche du personnel.<br><small>Le titulaire la crée ou la relie à votre compte dans RH › Employés (« Compte IGS Pharma »). Ensuite, le pointage et votre planning apparaissent ici.</small>
   </div></div>
   <template v-else>
     <div class="meGrid">
       <div class="card clockCard"><div class="cardBody">
         <div class="clockNow">{{ now }}</div>
         <div class="clockDate">{{ longDate }}</div>
-        <template v-if="d.clock.enabled && d.clock.phone">
+        <template v-if="d.clock.enabled">
           <div class="stateTag" :class="isIn ? 'in' : 'out'"><span class="dot"></span>{{ isIn ? 'Présent(e) depuis ' + lastTime : d.today.punches.length ? 'Parti(e) à ' + lastTime : 'Pas encore pointé aujourd\'hui' }}</div>
-          <button class="punchBtn" :class="isIn ? 'out' : 'in'" :disabled="busy" @click="punch"><AppIcon :name="isIn ? 'out' : 'clock'" :size="26" /><span>{{ busy ? 'Position...' : isIn ? 'Pointer mon départ' : 'Pointer mon arrivée' }}</span></button>
+          <!-- deux façons de pointer, toujours depuis la pharmacie (rayon contrôlé par le serveur) -->
+          <button class="punchBtn" :class="isIn ? 'out' : 'in'" :disabled="busy" @click="punch"><AppIcon name="qr" :size="24" /><span>{{ busy === 'qr' ? 'Pointage...' : isIn ? 'Pointer mon départ' : 'Pointer mon arrivée' }}<small>QR code de la caisse principale</small></span></button>
+          <button class="gpsBtn" type="button" :disabled="busy || d.clock.reference === 'NONE'" @click="punchGps"><AppIcon name="pin" :size="19" /><span>{{ busy === 'gps' ? gpsStep : (isIn ? 'Départ' : 'Arrivée') + ' avec ma position' }}<small>{{ d.clock.reference === 'NONE' ? 'Indisponible : position de la pharmacie non enregistrée' : 'Sans QR, à ' + d.clock.radiusM + ' m au plus de la pharmacie' }}</small></span></button>
           <p class="srOnly" role="status" aria-live="polite">{{ punchResult }}</p>
-          <p class="fHint">Scannez le QR code affiché sur la caisse principale (ou tapez son code à 6 chiffres). Le téléphone donne sa position au moment du pointage seulement ; seule la distance à la pharmacie est gardée.</p>
+          <p v-if="punchError" class="punchErr" role="alert"><AppIcon name="alert" :size="15" />{{ punchError }}</p>
+          <p class="fHint">Le pointage n'est possible qu'à {{ d.clock.radiusM }} m au plus de la pharmacie : autorisez la localisation quand le téléphone la demande. Elle n'est lue qu'au moment du pointage ; seule la distance à la pharmacie est gardée.</p>
         </template>
-        <p v-else-if="d.clock.enabled" class="fHint">Pointez au poste de la pharmacie avec votre code.</p>
         <div class="todayLine">Aujourd'hui : <b>{{ fmtH(d.today.minutes) }}</b><template v-if="d.today.plan.length"> · prévu {{ d.today.plan.join(', ') }}</template><template v-if="d.today.late"> · retard {{ d.today.late }} min</template></div>
         <div class="punchList"><span v-for="p in d.today.punches" :key="p.id" class="pill" :class="p.kind === 'in' ? 'ok' : ''">{{ p.kind === 'in' ? 'Arrivée' : 'Départ' }} {{ p.time }}</span></div>
       </div></div>
@@ -113,7 +115,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import MeDesk from '../components/me/MeDesk.vue';
@@ -140,33 +142,74 @@ const codeOpen = ref(false), code1 = ref(''), code2 = ref('');
 const fmtH = (min) => `${Math.floor(num(min) / 60)} h ${String(Math.round(num(min) % 60)).padStart(2, '0')}`;
 const dayLong = (s) => new Date(s + 'T00:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' });
 const isIn = computed(() => d.value && d.value.today.open);
+// le menu « Mon espace » change d'onglet par l'adresse (?tab=) ; « Pointer et aujourd'hui » remonte en haut de la page
+watch(() => route.query.tab, (t) => {
+  if (t && Object.keys(TABS).includes(String(t))) tab.value = String(t);
+  else if (!t) { tab.value = 'plan'; document.getElementById('contenu')?.scrollTo({ top: 0, behavior: 'smooth' }); }
+});
 const lastTime = computed(() => { const p = d.value && d.value.today.punches; return p && p.length ? p[p.length - 1].time : ''; });
 let timer = null;
 function tick() { const t = new Date(); now.value = t.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); longDate.value = t.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); }
 async function load() { const r = await ui.run('Chargement...', () => api.get('/me', { month: month.value })); if (r) { d.value = r; codeOpen.value = !!r.mustChangeCode; } }
 onMounted(() => { tick(); timer = setInterval(tick, 1000); load(); });
 onBeforeUnmount(() => clearInterval(timer));
-function position() {
+/**
+ * Position du téléphone au moment du pointage : la meilleure lue en quelques secondes (le premier relevé est souvent
+ * flou en intérieur). Rend null si la localisation est refusée ou indisponible, avec la raison dans geoDenied.
+ */
+const geoDenied = ref('');
+function position(maxMs = 9000) {
+  geoDenied.value = '';
   return new Promise((resolve) => {
-    if (!navigator.geolocation) return resolve(null);
-    navigator.geolocation.getCurrentPosition((p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }), () => resolve(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+    if (!navigator.geolocation) { geoDenied.value = 'Ce navigateur ne donne pas la position.'; return resolve(null); }
+    let best = null;
+    let id = null;
+    const done = () => { if (id !== null) navigator.geolocation.clearWatch(id); clearTimeout(t); resolve(best); };
+    const t = setTimeout(done, maxMs);
+    id = navigator.geolocation.watchPosition((p) => {
+      if (!best || p.coords.accuracy < best.accuracy) best = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+      if (best.accuracy <= 40) done();
+    }, (e) => {
+      geoDenied.value = e && e.code === 1 ? 'Localisation refusée : autorisez-la pour ce site dans le navigateur (et activez la localisation du téléphone).' : 'Position introuvable : activez la localisation (GPS) du téléphone.';
+      done();
+    }, { enableHighAccuracy: true, timeout: maxMs, maximumAge: 0 });
   });
 }
-// Pointage : QR de la caisse principale (ou son code à 6 chiffres) + position au moment du pointage
+// Pointage : QR de la caisse principale (ou son code à 6 chiffres), ou position seule ; toujours dans le rayon
 const punchOpen = ref(false);
 const punchResult = ref('');
-function punch() { punchResult.value = ''; punchOpen.value = true; }
-async function punchWith(qrPayload) {
-  punchOpen.value = false;
-  busy.value = true;
-  const geo = await position();
-  const r = await ui.run('Pointage...', () => api.post('/me/punch', { geo, qrPayload, kind: isIn.value ? 'OUT' : 'IN' }));
-  busy.value = false;
-  if (r) {
+const punchError = ref('');
+const gpsStep = ref('');
+function punch() { punchResult.value = ''; punchError.value = ''; punchOpen.value = true; }
+async function sendPunch(mode, url, body) {
+  busy.value = mode;
+  punchError.value = '';
+  try {
+    const r = await api.post(url, body);
     punchResult.value = `${r.kind === 'in' ? 'Arrivée' : 'Départ'} enregistré(e) à ${r.at.slice(11, 16)} : ${r.where}.`;
     ui.toast(punchResult.value, !!r.flag);
     load();
-  }
+  } catch (e) {
+    punchError.value = e.message || 'Pointage impossible.';
+    punchResult.value = punchError.value;
+  } finally { busy.value = false; }
+}
+async function punchWith(qrPayload) {
+  punchOpen.value = false;
+  busy.value = 'qr';
+  const geo = await position();
+  if (!geo) { busy.value = false; punchError.value = geoDenied.value + ' Le pointage n\'est possible qu\'à la pharmacie.'; return; }
+  await sendPunch('qr', '/me/punch', { geo, qrPayload, kind: isIn.value ? 'OUT' : 'IN' });
+}
+async function punchGps() {
+  punchResult.value = '';
+  punchError.value = '';
+  busy.value = 'gps';
+  gpsStep.value = 'Recherche de votre position...';
+  const geo = await position();
+  if (!geo) { busy.value = false; punchError.value = geoDenied.value + ' Ou scannez le QR de la caisse principale.'; return; }
+  gpsStep.value = 'Pointage...';
+  await sendPunch('gps', '/me/punch-position', { geo, kind: isIn.value ? 'OUT' : 'IN' });
 }
 async function askLeave() {
   const f = await ui.form({ title: 'Demander un congé', icon: 'clock', message: `Solde : <b>${d.value.employee.LeaveBalance ?? '-'} jour(s)</b>. Les dimanches et jours fériés ne comptent pas.`, fields: [
@@ -244,7 +287,12 @@ async function saveCode() { if (await ui.run('Enregistrement...', () => api.post
 .stateTag .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .stateTag.in .dot { background: #3E8A86; animation: ping 1.8s infinite; }
 @keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(62, 138, 134, .6); } 80%, 100% { box-shadow: 0 0 0 9px rgba(62, 138, 134, 0); } }
-.punchBtn { margin: 16px auto 10px; width: 100%; max-width: 320px; display: flex; align-items: center; justify-content: center; gap: 12px; border: 0; border-radius: 16px; padding: 18px; font-size: 17px; font-weight: 800; color: #fff; cursor: pointer; }
+.punchBtn { margin: 16px auto 8px; width: 100%; max-width: 320px; display: flex; align-items: center; justify-content: center; gap: 12px; border: 0; border-radius: 16px; padding: 16px 18px; font-size: 17px; font-weight: 800; color: #fff; cursor: pointer; }
+.punchBtn span, .gpsBtn span { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.punchBtn small, .gpsBtn small { font-size: 11.5px; font-weight: 600; opacity: .85; }
+.gpsBtn { margin: 0 auto 10px; width: 100%; max-width: 320px; display: flex; align-items: center; justify-content: center; gap: 10px; border: 1.5px solid var(--line2); background: var(--card); color: var(--ink); border-radius: 14px; padding: 11px 16px; font-size: 14.5px; font-weight: 800; cursor: pointer; }
+.gpsBtn:disabled, .punchBtn:disabled { opacity: .6; cursor: default; }
+.punchErr { display: flex; gap: 7px; align-items: flex-start; text-align: left; max-width: 360px; margin: 4px auto 8px; padding: 9px 12px; border-radius: 10px; background: var(--bad-bg); color: var(--bad-ink); font-size: 13px; }
 .punchBtn.in { background: linear-gradient(120deg, #1B475D, #2E6E7E); box-shadow: 0 12px 26px rgba(27, 71, 93, .3); }
 .punchBtn.out { background: linear-gradient(120deg, #B45309, #D97706); }
 .todayLine { font-size: 13.5px; }

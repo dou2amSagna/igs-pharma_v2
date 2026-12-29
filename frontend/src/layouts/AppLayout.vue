@@ -42,10 +42,11 @@
             <span v-else-if="off.pending"><b>{{ off.syncing ? 'Envoi en cours...' : off.offlineSession ? 'Reconnectez-vous' : off.others === off.pending ? 'À envoyer par leur auteur' : 'Envoi en attente' }}</b><small>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} à envoyer{{ off.others && !off.offlineSession ? ' (dont ' + off.others + ' d\'une autre personne : envoi à sa connexion)' : '' }}</small></span>
             <span v-else><b>Coupure : {{ off.lastSync.sent }} opération{{ off.lastSync.sent > 1 ? 's' : '' }} envoyée{{ off.lastSync.sent > 1 ? 's' : '' }}</b><small>{{ off.lastSync.review ? off.lastSync.review + ' à vérifier' : 'tout est enregistré' }}{{ off.lastSync.failed ? ' · ' + off.lastSync.failed + ' à refaire' : '' }}</small></span>
           </button>
-          <!-- bascule Officine / RH : le menu change d'espace -->
-          <div v-if="rhItems.length" class="spaceSwitch" role="tablist" aria-label="Espace">
-            <button type="button" role="tab" :aria-selected="space === 'office'" :class="{ on: space === 'office' }" @click="setSpace('office')"><AppIcon name="store" :size="15" />Officine</button>
-            <button type="button" role="tab" :aria-selected="space === 'rh'" :class="{ on: space === 'rh' }" @click="setSpace('rh')"><AppIcon name="users" :size="15" />RH</button>
+          <!-- bascule Officine / RH / Mon espace : le menu change d'espace -->
+          <div v-if="spaces.length > 1" class="spaceSwitch" :style="{ gridTemplateColumns: 'repeat(' + spaces.length + ', 1fr)' }" role="tablist" aria-label="Espace">
+            <button v-if="spaces.includes('office')" type="button" role="tab" :aria-selected="space === 'office'" :class="{ on: space === 'office' }" @click="setSpace('office')"><AppIcon name="store" :size="15" />Officine</button>
+            <button v-if="spaces.includes('rh')" type="button" role="tab" :aria-selected="space === 'rh'" :class="{ on: space === 'rh' }" :title="hrTodo ? hrTodo + ' fiche(s) du personnel à compléter' : ''" @click="setSpace('rh')"><AppIcon name="users" :size="15" />RH<span v-if="hrTodo" class="ssBadge">{{ hrTodo }}</span></button>
+            <button v-if="spaces.includes('me')" type="button" role="tab" :aria-selected="space === 'me'" :class="{ on: space === 'me' }" @click="setSpace('me')"><AppIcon name="user" :size="15" />Moi</button>
           </div>
           <template v-if="space === 'rh'">
             <div class="navSec rhSec">Espace RH</div>
@@ -54,7 +55,15 @@
               <span v-if="n.badge" class="badge">{{ n.badge }}</span>
             </router-link>
           </template>
-          <template v-for="(n, i) in (space === 'rh' ? [] : navItems)" :key="i">
+          <!-- Mon espace : pointage, planning, congés, bulletins… (connexion par l'onglet « Personnel ») -->
+          <template v-if="space === 'me'">
+            <div class="navSec rhSec">Mon espace</div>
+            <router-link v-for="n in meItems" :key="n.key" :to="n.to" class="navItem" :class="{ active: isMeActive(n) }" @click="sideOpen = false">
+              <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}
+              <span v-if="n.key === 'messages' && chat.unread" class="badge">{{ chat.unread }}</span>
+            </router-link>
+          </template>
+          <template v-for="(n, i) in (space === 'office' ? navItems : [])" :key="i">
             <div v-if="n.sec" class="navSec">{{ n.sec }}</div>
             <!-- menu déroulant (accordéon) : ouvert sur une de ses pages, ou au clic -->
             <div v-else-if="n.acc" class="navAcc" :class="{ open: accOpen(n) }">
@@ -80,7 +89,7 @@
           <router-link v-if="session.has('help') && !session.off('ai')" to="/assistant" class="navItem" active-class="active" @click="sideOpen = false"><span class="nIc"><AppIcon name="sparkle" :size="17" /></span>Assistant<span class="iaPill">IA</span></router-link>
           <div class="navSep"></div>
           <router-link v-if="session.has('help')" to="/support" class="navItem" :class="{ active: ['/support', '/help'].includes(route.path) }" @click="sideOpen = false"><span class="nIc"><AppIcon name="help" :size="17" /></span>Aide &amp; support<span v-if="supportUnread" class="badge">{{ supportUnread }}</span></router-link>
-          <router-link v-if="adminItems.length" to="/admin" class="navItem" :class="{ active: route.path === '/admin' || adminItems.some((a) => '/' + a.path === route.path) }" @click="sideOpen = false"><span class="nIc"><AppIcon name="shield" :size="17" /></span>Administration</router-link>
+          <router-link v-if="adminItems.length && space === 'office'" to="/admin" class="navItem" :class="{ active: route.path === '/admin' || adminItems.some((a) => '/' + a.path === route.path) }" @click="sideOpen = false"><span class="nIc"><AppIcon name="shield" :size="17" /></span>Administration</router-link>
         </div>
         <div class="sideFoot">IGS Pharma v2</div>
       </aside>
@@ -234,6 +243,17 @@ window.addEventListener('support-read', onSupportRead);
 onBeforeUnmount(() => { clearInterval(supportTimer); window.removeEventListener('support-read', onSupportRead); });
 setTimeout(pollSupport, 1500);
 
+/* fiches du personnel créées avec les comptes, à compléter : badge sur RH et sur « Employés » (titulaire, RH) */
+const hrTodo = ref(0);
+async function pollHrTodo() {
+  if (!(session.has('hr') || session.has('hrstaff')) || !off.online) return;
+  try { const r = await api.get('/hr/todo'); hrTodo.value = Number(r.employeesToComplete) || 0; } catch (e) { /* hors ligne ou sans droit */ }
+}
+setTimeout(pollHrTodo, 2000);
+const hrTodoTimer = setInterval(pollHrTodo, 120000);
+window.addEventListener('hr-todo', pollHrTodo);
+onBeforeUnmount(() => { clearInterval(hrTodoTimer); window.removeEventListener('hr-todo', pollHrTodo); });
+
 /* Espace RH : ses rubriques dans le menu, à la place de celles de l'officine */
 const RH_PATHS = ['/hr', '/clock'];
 const inRh = (p, q) => RH_PATHS.includes(p) || (p === '/assistant' && q && q.topic === 'rh');
@@ -243,15 +263,40 @@ const rhItems = computed(() => {
   const hrTab = (key, label, icon) => ({ key, label, icon, to: { path: '/hr', query: { tab: key } }, path: '/hr' });
   return [
     hrTab('dash', 'Tableau de bord', 'chart'),
-    ...(staff ? [hrTab('emp', 'Employés', 'users'), hrTab('plan', 'Planning et gardes', 'calendar'), hrTab('att', 'Présences', 'clock'), hrTab('leave', 'Congés et absences', 'palm')] : []),
+    ...(staff ? [{ ...hrTab('emp', 'Employés', 'users'), badge: hrTodo.value || 0, to: { path: '/hr', query: hrTodo.value ? { tab: 'emp', todo: '1' } : { tab: 'emp' } } }, hrTab('plan', 'Planning et gardes', 'calendar'), hrTab('att', 'Présences', 'clock'), hrTab('leave', 'Congés et absences', 'palm')] : []),
     ...(pay ? [hrTab('pay', session.has('hr') ? 'Paie et avances' : 'Paie (lecture seule)', 'wallet')] : []),
     ...(session.has('clock') ? [{ key: 'clock', label: 'Pointage', icon: 'fingerprint', to: '/clock', path: '/clock' }] : []),
     ...(staff ? [{ key: 'rhai', label: 'Assistant RH', icon: 'sparkle', to: { path: '/assistant', query: { topic: 'rh' } }, path: '/assistant' }] : []),
     ...(staff && (session.isAdmin || session.user.role === 'Manager') ? [hrTab('journal', 'Journal RH', 'list')] : [])
   ];
 });
-const space = ref(inRh(route.path, route.query) ? 'rh' : 'office');
-watch(() => route.fullPath, () => { const p = route.path; if (inRh(p, route.query)) space.value = 'rh'; else if (rhItems.value.length && !['/me', '/help', '/assistant', '/support'].includes(p)) space.value = 'office'; });
+/* Mon espace : les rubriques de la page Mon espace dans le menu (connexion par l'onglet « Personnel », ou bouton « Moi ») */
+const ME_PATHS = ['/me', '/messages', '/help', '/support', '/assistant'];
+const meItems = computed(() => {
+  const meTab = (key, label, icon) => ({ key, label, icon, to: { path: '/me', query: { tab: key } }, path: '/me' });
+  return [
+    { key: 'today', label: 'Pointer et aujourd\'hui', icon: 'fingerprint', to: '/me', path: '/me' },
+    meTab('plan', 'Mon planning', 'calendar'), meTab('leaves', 'Mes congés', 'palm'), meTab('slips', 'Mes bulletins de paie', 'doc'),
+    meTab('money', 'Avances et épargne', 'wallet'), meTab('hours', 'Mes heures', 'clock'), meTab('profile', 'Mon profil', 'user'),
+    meTab('desk', 'Communications', 'chat'),
+    ...(session.has('messages') ? [{ key: 'messages', label: 'Messagerie', icon: 'mail', to: '/messages', path: '/messages' }] : [])
+  ];
+});
+function isMeActive(n) {
+  if (route.path !== n.path) return false;
+  if (n.path !== '/me') return true;
+  return (route.query.tab || 'today') === n.key;
+}
+/* espaces proposés : l'officine s'il reste des pages hors Mon espace, RH avec ses droits, Mon espace pour tous */
+const hasOffice = computed(() => navItems.value.some((n) => n.acc || (n.path && !['me', 'messages'].includes(n.path))));
+const spaces = computed(() => [hasOffice.value && 'office', rhItems.value.length && 'rh', session.has('me') && 'me'].filter(Boolean));
+const space = ref(inRh(route.path, route.query) ? 'rh' : session.space === 'me' && ME_PATHS.includes(route.path) ? 'me' : 'office');
+watch(() => route.fullPath, () => {
+  const p = route.path;
+  if (inRh(p, route.query)) { space.value = 'rh'; if (session.space === 'me') session.setSpace('office'); }
+  else if (space.value === 'me' && !ME_PATHS.includes(p)) { space.value = 'office'; session.setSpace('office'); }
+  else if (space.value === 'rh' && !['/me', '/help', '/assistant', '/support'].includes(p)) space.value = 'office';
+});
 function isRhActive(n) {
   if (route.path !== n.path) return false;
   if (n.path === '/assistant') return route.query.topic === 'rh';
@@ -262,8 +307,10 @@ function isRhActive(n) {
 function setSpace(v) {
   if (space.value === v) return;
   space.value = v;
+  session.setSpace(v === 'me' ? 'me' : 'office');
   if (v === 'rh') { if (!inRh(route.path, route.query) && rhItems.value[0]) router.push(rhItems.value[0].to); }
-  else if (inRh(route.path, route.query)) router.push(homeFor(session));
+  else if (v === 'me') { if (route.path !== '/me') router.push('/me'); }
+  else if (inRh(route.path, route.query) || route.path === '/me') { const h = homeFor(session); if (h !== route.path) router.push(h); }
 }
 
 // Masque les rubriques vides (sections sans page autorisée) ; l'espace RH a son propre menu.
@@ -470,6 +517,7 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', onKey); if (stop
 .spaceSwitch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin: 2px 2px 6px; border-radius: 12px; background: rgba(255,255,255,.06); border: 1px solid var(--side-line); }
 .spaceSwitch button { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 6px; border: none; border-radius: 9px; background: transparent; color: var(--side-ink); font-weight: 700; font-size: 13px; cursor: pointer; transition: background .18s, color .18s; }
 .spaceSwitch button:hover { background: var(--side-act); }
+.spaceSwitch .ssBadge { background: #E5484D; color: #fff; border-radius: 99px; font-size: 10.5px; font-weight: 800; padding: 0 6px; line-height: 17px; min-width: 17px; text-align: center; }
 .spaceSwitch button.on { background: linear-gradient(135deg, #E9B449, #D9963A); color: #14262E; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
 .rhSec { color: var(--side-accent); }
 

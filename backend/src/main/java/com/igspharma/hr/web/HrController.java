@@ -87,6 +87,13 @@ public class HrController {
         return employees.list(all, full());
     }
 
+    @Operation(summary = "Tâches RH en attente : fiches du personnel créées avec les comptes, à compléter")
+    @GetMapping("/todo")
+    @PreAuthorize("hasAnyAuthority('PERM_hr:manage','PERM_payroll:read')")
+    public Map<String, Object> todo() {
+        return Map.of("employeesToComplete", employees.toCompleteCount());
+    }
+
     @GetMapping("/employees/{id}")
     @PreAuthorize("hasAnyAuthority('PERM_hr:manage','PERM_payroll:read')")
     public EmployeeService.EmployeeResponse employee(@PathVariable UUID id) {

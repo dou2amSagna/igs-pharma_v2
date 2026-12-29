@@ -36,6 +36,9 @@ route('GET', '/hr/alerts', async () => {
   if (pendReq) rows.push({ label: pendReq + ' demande(s) de planning en attente', to: '/hr?tab=plan' });
   if (week && week.publication && week.publication.outdated) rows.push({ label: 'Planning de la semaine modifié depuis sa publication : republiez pour prévenir le personnel', to: '/hr?tab=plan' });
   (emps || []).filter((e) => e.endingSoon).forEach((e) => rows.push({ label: [e.data.firstName, e.data.lastName].join(' ') + ' : ' + e.endingSoon, to: '/hr?tab=emp' }));
+  // fiches créées d'office avec les comptes (Mon espace, pointage) : à compléter par le titulaire
+  const toComplete = (emps || []).filter((e) => e.toComplete).length;
+  if (toComplete) rows.push({ label: toComplete + (toComplete > 1 ? ' fiches du personnel à compléter (comptes créés)' : ' fiche du personnel à compléter (compte créé)'), to: '/hr?tab=emp&todo=1' });
   const flagged = att ? att.rows.reduce((a, r) => a + r.days.reduce((b, d) => b + d.punches.filter((p) => p.flag && !p.verified).length, 0), 0) : 0;
   if (flagged) rows.push({ label: flagged + ' pointage(s) à vérifier', to: '/hr?tab=att&flag=1' });
   return { rows };
@@ -80,14 +83,18 @@ const attRow = (r) => ({ EmployeeID: r.employeeId, Name: r.name, Position: r.pos
   late: r.late, lateDays: r.lateDays, absent: r.absent, days: r.days.map((d) => ({ ...d, date: day(d.date), punches: d.punches.map((p) => ({ ...p, flag: p.flag || '' })) })) });
 async function clock() {
   const ref = await java.get('/attendance/reference').catch(() => null);
-  return { enabled: true, phone: false, lat: ref ? ref.latitude : null, lng: ref ? ref.longitude : null, radius: ref ? ref.radiusM : 200, source: ref ? ref.source : '' };
+  return { enabled: true, lat: ref ? ref.latitude : null, lng: ref ? ref.longitude : null, radius: ref ? ref.radiusM : 300, source: ref ? ref.source : '' };
 }
 route('GET', '/hr/attendance', async ({ query }) => {
   const [a, c] = await Promise.all([java.get('/hr/attendance', { from: query.from || undefined, to: query.to || undefined, onlyFlagged: !!query.onlyFlagged }), clock()]);
   return { from: day(a.from), to: day(a.to), clock: c, rows: a.rows.map(attRow) };
 });
+// Cadre du pointage : rayon (300 m au plus) et repère recalé sur la position relevée sur place
 route('POST', '/hr/clock-settings', async ({ body }) => {
   if (body.radius) await java.put('/attendance/radius', { radiusM: Math.round(Number(body.radius)) });
+  if (body.moved && body.lat !== null && body.lat !== undefined && body.lng !== null && body.lng !== undefined) {
+    await java.put('/attendance/location', { latitude: Number(body.lat), longitude: Number(body.lng) });
+  }
   return { clock: await clock() };
 });
 route('POST', '/hr/punches', async ({ body }) => { await java.post('/hr/punches', { employeeId: body.employeeId, dateTime: String(body.dateTime).replace(' ', 'T'), kind: body.kind, reason: body.reason }); return { ok: true }; });
@@ -212,7 +219,7 @@ route('GET', '/me', async ({ query }) => {
     linked: true, month: r.month,
     employee: { EmployeeID: r.employee.id, Name: r.employee.name, Position: r.employee.position || '', LeaveBalance: r.employee.leaveBalance === null ? null : Number(r.employee.leaveBalance) },
     today: { ...t, punches: (t.punches || []).map((p) => ({ id: p.id, time: p.time, kind: p.kind })) },
-    clock: { enabled: true, phone: true },
+    clock: { enabled: true, radiusM: (r.clock && r.clock.radiusM) || 300, reference: (r.clock && r.clock.reference) || 'NONE' },
     attendance: { minutes: att.minutes, daysPresent: att.daysPresent, days: (att.days || []).map((d) => ({ ...d, date: day(d.date) })) },
     leaves: r.leaves.map(leaveRow), leaveTypes: r.leaveTypes, advances: r.advances.map(advanceRow),
     savings: { monthly: r.savings.monthly, balance: r.savings.balance, moves: r.savings.moves.map((m) => ({ SavID: m.id, Date: day(m.date), Kind: m.kind === 'DEPOSIT' ? 'deposit' : 'withdraw', Amount: m.amount })) },
@@ -222,23 +229,20 @@ route('GET', '/me', async ({ query }) => {
     mustChangeCode: false, phoneUser: false
   };
 });
-// Pointage : QR tournant de la caisse principale (ou son code à 6 chiffres) + position GPS du moment.
+// Pointage, toujours à la pharmacie (300 m au plus, contrôlé par le serveur) : QR tournant de la caisse principale (ou
+// son code à 6 chiffres), ou position du téléphone seule. Hors du rayon ou sans position, le serveur refuse.
 const WHERE = {
   IN_ZONE: (r) => `à la pharmacie${r.distanceM !== null && r.distanceM !== undefined ? ' (' + r.distanceM + ' m)' : ''}`,
-  OUT_OF_ZONE: (r) => `hors de la pharmacie (${r.distanceM} m pour ${r.radiusM} m autorisés) : le titulaire est prévenu`,
-  NO_POSITION: () => 'sans position (localisation refusée ou indisponible) : le titulaire est prévenu',
-  NO_REFERENCE: () => 'position non contrôlée (repère de la pharmacie non défini)'
+  NO_REFERENCE: () => 'distance non contrôlée (position de la pharmacie pas encore enregistrée)'
 };
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (Math.random() * 16) >> (c / 4)).toString(16)));
+const geoOf = (g) => ({ latitude: g ? g.lat : null, longitude: g ? g.lng : null, accuracyM: g && g.accuracy !== undefined && g.accuracy !== null ? Math.round(g.accuracy) : null });
+const punchResult = (r) => ({ kind: r.kind === 'OUT' ? 'out' : 'in', at: dt(r.recordedAt), where: (WHERE[r.locationStatus] || (() => ''))(r), flag: r.locationStatus !== 'IN_ZONE', method: r.method });
 route('POST', '/me/punch', async ({ body }) => {
   if (!body.qrPayload) throw new Error('Scannez le QR code affiché sur la caisse principale, ou tapez son code à 6 chiffres.');
-  const g = body.geo || null;
-  const r = await java.post('/attendance/check', {
-    clientUuid: crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (Math.random() * 16) >> (c / 4)).toString(16)),
-    kind: body.kind === 'OUT' ? 'OUT' : 'IN', qrPayload: String(body.qrPayload),
-    latitude: g ? g.lat : null, longitude: g ? g.lng : null, accuracyM: g && g.accuracy !== undefined ? Math.round(g.accuracy) : null
-  });
-  return { kind: r.kind === 'OUT' ? 'out' : 'in', at: dt(r.recordedAt), where: (WHERE[r.locationStatus] || (() => ''))(r), flag: r.locationStatus === 'OUT_OF_ZONE' || r.locationStatus === 'NO_POSITION' };
+  return punchResult(await java.post('/attendance/check', { clientUuid: uuid(), kind: body.kind === 'OUT' ? 'OUT' : 'IN', qrPayload: String(body.qrPayload), ...geoOf(body.geo) }));
 });
+route('POST', '/me/punch-position', async ({ body }) => punchResult(await java.post('/attendance/check-position', { clientUuid: uuid(), kind: body.kind === 'OUT' ? 'OUT' : 'IN', ...geoOf(body.geo) })));
 route('POST', '/me/leaves', async ({ body }) => {
   const r = await java.post('/me/leaves', { type: body.type, from: body.from, to: body.to, reason: body.reason || null });
   return { id: r.leave.id, days: Number(r.days) };

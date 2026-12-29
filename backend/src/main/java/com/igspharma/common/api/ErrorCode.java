@@ -90,6 +90,8 @@ public enum ErrorCode {
     ATTENDANCE_QR_INVALID(HttpStatus.UNPROCESSABLE_ENTITY, "QR de pointage invalide ou expiré : scanner le QR affiché sur la caisse principale"),
     ATTENDANCE_DEVICE_NOT_REFERENCE(HttpStatus.FORBIDDEN, "Le QR de pointage s'affiche uniquement sur la caisse principale"),
     ATTENDANCE_SEQUENCE(HttpStatus.CONFLICT, "Pointage incohérent (arrivée et départ doivent alterner)"),
+    ATTENDANCE_OUT_OF_ZONE(HttpStatus.FORBIDDEN, "Pointage refusé : vous êtes trop loin de la pharmacie"),
+    ATTENDANCE_POSITION_REQUIRED(HttpStatus.UNPROCESSABLE_ENTITY, "Pointage refusé : la position du téléphone est obligatoire"),
     OFFLINE_TOO_OLD(HttpStatus.CONFLICT, "Opération hors ligne trop ancienne : validation d'un responsable requise"),
     OFFLINE_LIMIT(HttpStatus.CONFLICT, "Montant supérieur au plafond de vente hors ligne du profil"),
     SYNC_STATE(HttpStatus.CONFLICT, "Opération de synchronisation déjà résolue"),

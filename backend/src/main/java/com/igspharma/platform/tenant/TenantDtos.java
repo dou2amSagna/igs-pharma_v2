@@ -70,7 +70,7 @@ public final class TenantDtos {
             List<String> modules,
             @Min(1) Integer maxUsers,
             @Min(1) Integer maxDevices,
-            @Min(10) Integer attendanceRadiusM,
+            @Min(50) @jakarta.validation.constraints.Max(300) Integer attendanceRadiusM,
             @Min(1) @jakarta.validation.constraints.Max(720) Integer offlineMaxHours) {
     }
 

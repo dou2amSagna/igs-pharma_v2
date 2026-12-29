@@ -52,7 +52,7 @@ export const settingsCache = {
         Phone: ph.phone || '', Email: ph.email || '', Website: ph.website || '', Ninea: ph.ninea || '', Rc: ph.rcNumber || '',
         TaxID: ph.ninea || '', RCCM: ph.rcNumber || '', TenantCode: ph.code, CurrencyCode: ph.currencyCode || 'XOF',
         Timezone: ph.timezone || 'Africa/Dakar', Language: ph.defaultLanguage || 'fr', OfflineMaxHours: String(ph.offlineMaxHours || 72),
-        AttendanceRadiusM: String(ph.attendanceRadiusM || 200), SubscriptionEnd: ph.subscriptionEnd || '',
+        AttendanceRadiusM: String(ph.attendanceRadiusM || 300), SubscriptionEnd: ph.subscriptionEnd || '',
         SubscriptionExpired: yn(ph.subscriptionExpired), Modules: ph.modules || [], Latitude: ph.latitude, Longitude: ph.longitude
       });
       if (ph.currencyCode && ph.currencyCode !== 'XOF') { s.CurrencySymbol = ph.currencyCode; s.CurrencyDecimals = '2'; }

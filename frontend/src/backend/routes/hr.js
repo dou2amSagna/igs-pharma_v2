@@ -16,7 +16,9 @@ const ST = { ACTIVE: 'Active', EXITED: 'Left', DELETED: 'Deleted' };
 /** Salarié Java -> fiche du template (EmployeeID, FirstName, IsPharmacist: 'YES'…). */
 export function employeeFromJava(r) {
   const out = { EmployeeID: r.id, Status: ST[r.status] || r.status, ExitDate: day(r.exitDate), ExitReason: r.exitReason || '', Username: r.username || '',
-    EndingSoon: r.endingSoon || '', Availability: r.availability || {}, Documents: r.documents || [], CreatedAt: dt(r.createdAt) };
+    EndingSoon: r.endingSoon || '', Availability: r.availability || {}, Documents: r.documents || [], CreatedAt: dt(r.createdAt),
+    // fiche créée d'office avec le compte : à compléter (date d'entrée, salaire…) ; repasse à faux à l'enregistrement
+    ToComplete: !!r.toComplete };
   Object.entries(r.data || {}).forEach(([k, v]) => {
     const K = k === 'userId' ? 'UserID' : pascal(k);
     out[K] = BOOL.includes(k) ? (v ? 'YES' : 'NO') : DATES.includes(k) ? day(v) : v ?? '';
@@ -32,7 +34,7 @@ export function employeeFromJava(r) {
 export function employeeToJava(b) {
   const out = {};
   Object.entries(b).forEach(([K, v]) => {
-    if (['EmployeeID', 'Status', 'Username', 'EndingSoon', 'Availability', 'Documents', 'CreatedAt', 'Name', 'ExitDate', 'ExitReason', 'Pin', 'LeaveBalance'].includes(K)) return;
+    if (['EmployeeID', 'Status', 'Username', 'EndingSoon', 'Availability', 'Documents', 'CreatedAt', 'Name', 'ExitDate', 'ExitReason', 'Pin', 'LeaveBalance', 'ToComplete'].includes(K)) return;
     const k = K === 'UserID' ? 'userId' : camel(K);
     if (BOOL.includes(k)) out[k] = v === true || v === 'YES';
     else if (DATES.includes(k)) out[k] = v || null;
@@ -53,6 +55,8 @@ route('POST', '/hr/employees', async ({ body }) => {
   const r = body.EmployeeID ? await java.put('/hr/employees/' + body.EmployeeID, d) : await java.post('/hr/employees', d);
   return { id: r.id, employee: employeeFromJava(r), mode: body.EmployeeID ? 'updated' : 'created' };
 });
+// fiches du personnel créées avec les comptes et encore à compléter (badge RH du titulaire)
+route('GET', '/hr/todo', async () => java.get('/hr/todo'));
 route('POST', '/hr/employees/:id/exit', async ({ params, body }) => { await java.post('/hr/employees/' + params.id + '/exit', { date: body.date || null, reason: body.reason || null }); return {}; });
 route('POST', '/hr/employees/:id/reinstate', async ({ params, body }) => { await java.post('/hr/employees/' + params.id + '/reinstate', { reason: body.reason || null }); return {}; });
 route('POST', '/hr/employees/:id/delete', async ({ params, body }) => { await java.post('/hr/employees/' + params.id + '/delete', { reason: body.reason || null }); return {}; });

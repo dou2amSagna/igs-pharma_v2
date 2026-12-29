@@ -58,18 +58,12 @@
         <template v-else>
           <div class="eyebrow">BIENVENUE SUR {{ (pub.BusinessName || 'IGS Pharma').toUpperCase() }}</div>
           <h1>{{ mode === 'staff' ? 'Accédez à Mon espace' : 'Ouvrez votre comptoir' }}</h1>
-          <p class="sub">{{ mode === 'staff' ? 'Planning, congés, bulletins, avances et pointage, depuis votre téléphone.' : 'Identifiez-vous pour reprendre la caisse là où vous l\'aviez laissée.' }}</p>
-          <div class="seg"><button type="button" :class="{ on: mode === 'office' }" @click="mode = 'office'; error = ''">Officine</button><button type="button" :class="{ on: mode === 'staff' }" @click="mode = 'staff'; error = ''">Personnel</button></div>
+          <p class="sub">{{ mode === 'staff' ? 'Pointage, planning, congés, bulletins et avances, depuis votre téléphone. Mêmes identifiants que pour l\'officine.' : 'Identifiez-vous pour reprendre la caisse là où vous l\'aviez laissée.' }}</p>
+          <div class="seg" role="tablist" aria-label="Espace"><button type="button" role="tab" :aria-selected="mode === 'office'" :class="{ on: mode === 'office' }" @click="setMode('office')">Officine</button><button type="button" role="tab" :aria-selected="mode === 'staff'" :class="{ on: mode === 'staff' }" @click="setMode('staff')">Personnel</button></div>
           <div v-if="!off.online" class="igsErr warn"><AppIcon name="alert" :size="16" /><span>{{ off.logins.length ? 'Le serveur ne répond pas : connectez-vous avec votre identifiant et votre mot de passe habituels pour vendre hors ligne. Tout part au retour du réseau.' : 'Le serveur ne répond pas. Personne ne s\'est encore connecté en ligne sur ce poste : la caisse hors ligne n\'y est pas encore prête.' }}</span></div>
           <div v-if="off.pending" class="igsErr warn"><AppIcon name="upload" :size="16" /><span>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} de la coupure attend{{ off.pending > 1 ? 'ent' : '' }} sur ce poste : l'envoi part dès que quelqu'un se connecte.</span></div>
           <div v-if="error" :key="shake" class="igsErr shake"><AppIcon name="alert" :size="16" /><span>{{ error }}</span></div>
-          <form v-if="mode === 'staff'" autocomplete="off" @submit.prevent="staffSubmit">
-            <div class="fld" style="--d:.15s"><label>Numéro de téléphone</label><div class="inp"><AppIcon name="pos" :size="16" /><input v-model="phone" type="tel" inputmode="tel" placeholder="77 000 00 00" required></div></div>
-            <div class="fld" style="--d:.25s"><label>Code à 6 chiffres</label><div class="inp"><AppIcon name="lock" :size="16" /><input v-model="code" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" required></div></div>
-            <p class="keepHint" style="margin-left:0">Code oublié ou téléphone perdu : demandez un nouveau code au responsable.</p>
-            <button type="submit" class="go" :disabled="busy"><span>{{ busy ? 'Connexion...' : 'Entrer dans Mon espace' }}</span><span v-if="busy" class="spin"></span><AppIcon v-else name="chevr" :size="18" /></button>
-          </form>
-          <form v-else autocomplete="off" @submit.prevent="submit">
+          <form autocomplete="off" @submit.prevent="submit">
             <div class="fld" style="--d:.1s">
               <label for="tenantCode">Identifiant pharmacie</label>
               <div class="inp"><AppIcon name="store" :size="16" /><input id="tenantCode" v-model="tenantCode" type="text" placeholder="ex. PH-DEMO (donné par IGS)" autocapitalize="characters" autocomplete="organization" spellcheck="false" required @blur="tenantCode = tenantCode.trim().toUpperCase()"></div>
@@ -84,8 +78,8 @@
                 <button type="button" class="eye" :aria-label="showPw ? 'Masquer le mot de passe' : 'Afficher le mot de passe'" @click="showPw = !showPw"><AppIcon :name="showPw ? 'eyeoff' : 'eye'" :size="17" /></button></div>
             </div>
             <label class="keep" style="--d:.35s"><input v-model="remember" type="checkbox"><span>Mémoriser mon identifiant sur ce poste</span></label>
-            <p class="keepHint">À cocher uniquement sur un poste de l'officine.</p>
-            <button type="submit" class="go" :disabled="busy" style="--d:.45s"><span>{{ busy ? 'Ouverture du comptoir...' : 'Se connecter' }}</span><span v-if="busy" class="spin"></span><AppIcon v-else name="chevr" :size="18" /></button>
+            <p class="keepHint">{{ mode === 'staff' ? 'À cocher uniquement sur votre propre téléphone.' : 'À cocher uniquement sur un poste de l\'officine.' }}</p>
+            <button type="submit" class="go" :disabled="busy" style="--d:.45s"><span>{{ busy ? (mode === 'staff' ? 'Connexion...' : 'Ouverture du comptoir...') : mode === 'staff' ? 'Entrer dans Mon espace' : 'Se connecter' }}</span><span v-if="busy" class="spin"></span><AppIcon v-else name="chevr" :size="18" /></button>
           </form>
           <div class="safe"><AppIcon name="shield" :size="15" />Un espace réservé à votre officine.</div>
           <p class="foot">Les comptes sont créés par le titulaire de la pharmacie.<br>Mot de passe oublié ? Adressez-vous au titulaire.</p>
@@ -123,9 +117,10 @@ const pinUser = ref('');
 const withPassword = ref(false);
 const pin = ref('');
 const remember = ref(false);
-const mode = ref('office');
-const phone = ref('');
-const code = ref('');
+/* onglet Personnel : mêmes identifiants que l'officine, ouvre Mon espace (pointage, planning, congés…) ; retenu sur le poste */
+const savedMode = () => { try { return localStorage.getItem('igs_login_mode') === 'staff' ? 'staff' : 'office'; } catch (e) { return 'office'; } };
+const mode = ref(savedMode());
+function setMode(m) { mode.value = m; error.value = ''; try { localStorage.setItem('igs_login_mode', m); } catch (e) { /* navigateur privé */ } }
 const shake = ref(0);
 // gélules et comprimés qui flottent doucement dans le panneau de gauche
 const CAPS = '<svg viewBox="0 0 64 28"><rect x="1" y="1" width="62" height="26" rx="13" fill="none" stroke="currentColor" stroke-width="2"/><path d="M32 1v26" stroke="currentColor" stroke-width="2"/><path d="M33 2h17a12 12 0 0 1 0 24H33z" fill="currentColor" opacity=".35"/></svg>';
@@ -155,19 +150,13 @@ async function pinSubmit() {
 async function retry() { error.value = ''; await off.check(); }
 
 onMounted(async () => {
-  const q = new URLSearchParams(location.search).get('pharmacie');
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('espace') === 'personnel') setMode('staff');
+  const q = qs.get('pharmacie');
   if (q) { setTenant(q); tenantCode.value = getTenant(); }
   try { const u = localStorage.getItem('igs_login_user'); if (u) { username.value = u; remember.value = true; } } catch (e) { /* navigateur privé */ }
   try { const r = await api.get('/public/settings'); pub.value = r.data || {}; document.title = (pub.value.BusinessName ? pub.value.BusinessName + ' | ' : '') + 'IGS Pharma'; } catch (e) { /* hors ligne */ }
 });
-
-async function staffSubmit() {
-  error.value = '';
-  busy.value = true;
-  try { await session.staffLogin(phone.value, code.value); code.value = ''; router.push('/me'); }
-  catch (e) { error.value = e.message || 'Connexion impossible.'; shake.value++; }
-  busy.value = false;
-}
 
 async function submit() {
   error.value = '';
@@ -175,10 +164,13 @@ async function submit() {
   const t = tenantCode.value.trim().toUpperCase();
   const u = username.value.trim();
   const pw = password.value;
+  const staff = mode.value === 'staff';
   const remembered = () => { try { if (remember.value) localStorage.setItem('igs_login_user', u); else localStorage.removeItem('igs_login_user'); } catch (e) { /* navigateur privé */ } };
   try {
     // coupure déjà constatée : un dernier essai du réseau, sinon connexion hors ligne sans attendre
     const reachable = off.online || (await off.check());
+    // Mon espace (pointage, planning…) a besoin du serveur : pas de connexion hors ligne depuis l'onglet Personnel
+    if (!reachable && staff) { error.value = 'Mon espace a besoin du réseau : réessayez dès que la connexion revient.'; shake.value++; return; }
     if (!reachable && off.logins.length) {
       try { await offlineLogin(t, u, pw, remembered); } catch (x) { error.value = x.message; shake.value++; }
       return;
@@ -190,10 +182,11 @@ async function submit() {
     off.endOfflineSession();
     // empreinte du mot de passe (30 jours) pour se reconnecter pendant une coupure, puis copie des données
     off.rememberLogin(t, u, pw).finally(() => off.afterLogin());
-    router.push(homeFor(session));
+    session.setSpace(staff ? 'me' : 'office');
+    router.push(staff ? '/me' : homeFor(session));
   } catch (e) {
     // serveur injoignable pendant la connexion : connexion hors ligne avec le même mot de passe
-    if (e instanceof NetworkError || !off.online) {
+    if ((e instanceof NetworkError || !off.online) && !staff) {
       try { await offlineLogin(t, u, pw, remembered); return; } catch (x) { error.value = x.message; shake.value++; }
     } else {
       error.value = e.message || 'Connexion impossible.';

@@ -31,7 +31,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Présences vues par la RH : le planning comparé aux pointages QR (jamais modifiés), avec les interventions de la RH
+ * Présences vues par la RH : le planning comparé aux pointages du téléphone (QR, code ou position, jamais modifiés), avec les interventions de la RH
  * (ajout d'un oubli, correction d'heure, pointage écarté, anomalie vérifiée). États : présent, en retard, absent,
  * sortie non pointée, venu hors planning, congé, repos, férié.
  */
@@ -64,7 +64,8 @@ public class HrAttendanceService {
     public record EditPunch(@NotNull LocalTime time, @NotBlank String reason) {
     }
 
-    private record Raw(UUID id, UUID userId, String kind, Instant at, String location, Integer distance, String channel) {
+    private record Raw(UUID id, UUID userId, String kind, Instant at, String location, Integer distance, String channel,
+                       String method) {
     }
 
     private final EmployeeService employees;
@@ -121,10 +122,10 @@ public class HrAttendanceService {
         Instant from = f.atStartOfDay(DAKAR).toInstant();
         Instant to = t.plusDays(1).atStartOfDay(DAKAR).toInstant();
         List<Raw> raw = jdbc.query("""
-                        SELECT id, user_id, kind, recorded_at, location_status, distance_m, channel FROM attendance_records
+                        SELECT id, user_id, kind, recorded_at, location_status, distance_m, channel, method FROM attendance_records
                         WHERE recorded_at >= ? AND recorded_at < ? ORDER BY recorded_at""",
                 (rs, i) -> new Raw(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
-                        rs.getTimestamp(4).toInstant(), rs.getString(5), (Integer) rs.getObject(6), rs.getString(7)),
+                        rs.getTimestamp(4).toInstant(), rs.getString(5), (Integer) rs.getObject(6), rs.getString(7), rs.getString(8)),
                 Timestamp.from(from), Timestamp.from(to));
         Map<UUID, PunchMark> edits = new HashMap<>();
         Map<UUID, PunchMark> voids = new HashMap<>();
@@ -150,9 +151,15 @@ public class HrAttendanceService {
             String flag = switch (r.location() == null ? "" : r.location()) {
                 case "OUT_OF_ZONE" -> "hors de la pharmacie" + (r.distance() == null ? "" : " (" + dist(r.distance()) + ")");
                 case "NO_POSITION" -> "sans position";
+                case "NO_REFERENCE" -> "distance non contrôlée (repère de la pharmacie absent)";
                 default -> "";
             };
-            String src = "MOBILE".equalsIgnoreCase(r.channel()) ? "Téléphone (QR)" : "QR de la caisse";
+            String src = switch (r.method() == null ? "" : r.method()) {
+                case "GPS" -> "Téléphone (position)";
+                case "CODE" -> "Téléphone (code à 6 chiffres)";
+                case "QR" -> "Téléphone (QR de la caisse)";
+                default -> "MOBILE".equalsIgnoreCase(r.channel()) ? "Téléphone (QR)" : "QR de la caisse";
+            };
             put(out, sortKey, e.getId(), at, new Punch(r.id().toString(), time(at), "IN".equals(r.kind()) ? "in" : "out", src, flag,
                     verifs.containsKey(r.id()), ed == null ? null : ed.getReason(), r.distance()));
         }
