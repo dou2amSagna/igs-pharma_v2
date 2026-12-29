@@ -14,10 +14,10 @@
           <div class="stateTag" :class="isIn ? 'in' : 'out'"><span class="dot"></span>{{ isIn ? 'Présent(e) depuis ' + lastTime : d.today.punches.length ? 'Parti(e) à ' + lastTime : 'Pas encore pointé aujourd\'hui' }}</div>
           <!-- deux façons de pointer, toujours depuis la pharmacie (rayon contrôlé par le serveur) -->
           <button class="punchBtn" :class="isIn ? 'out' : 'in'" :disabled="busy" @click="punch"><AppIcon name="qr" :size="24" /><span>{{ busy === 'qr' ? 'Pointage...' : isIn ? 'Pointer mon départ' : 'Pointer mon arrivée' }}<small>QR code de la caisse principale</small></span></button>
-          <button class="gpsBtn" type="button" :disabled="busy || d.clock.reference === 'NONE'" @click="punchGps"><AppIcon name="pin" :size="19" /><span>{{ busy === 'gps' ? gpsStep : (isIn ? 'Départ' : 'Arrivée') + ' avec ma position' }}<small>{{ d.clock.reference === 'NONE' ? 'Indisponible : position de la pharmacie non enregistrée' : 'Sans QR, à ' + d.clock.radiusM + ' m au plus de la pharmacie' }}</small></span></button>
+          <button class="gpsBtn" type="button" :disabled="busy || d.clock.reference === 'NONE'" @click="punchGps"><AppIcon name="pin" :size="19" /><span>{{ busy === 'gps' ? gpsStep : (isIn ? 'Départ' : 'Arrivée') + ' avec ma position' }}<small>{{ d.clock.reference === 'NONE' ? 'Indisponible : position de la pharmacie non enregistrée' : 'Sans QR, depuis la pharmacie' }}</small></span></button>
           <p class="srOnly" role="status" aria-live="polite">{{ punchResult }}</p>
           <p v-if="punchError" class="punchErr" role="alert"><AppIcon name="alert" :size="15" />{{ punchError }}</p>
-          <p class="fHint">Le pointage n'est possible qu'à {{ d.clock.radiusM }} m au plus de la pharmacie : autorisez la localisation quand le téléphone la demande. Elle n'est lue qu'au moment du pointage ; seule la distance à la pharmacie est gardée.</p>
+          <p class="fHint">Le pointage se fait depuis la pharmacie : autorisez la localisation quand le téléphone la demande. Elle n'est lue qu'au moment du pointage ; seule la distance à la pharmacie est gardée.</p>
         </template>
         <div class="todayLine">Aujourd'hui : <b>{{ fmtH(d.today.minutes) }}</b><template v-if="d.today.plan.length"> · prévu {{ d.today.plan.join(', ') }}</template><template v-if="d.today.late"> · retard {{ d.today.late }} min</template></div>
         <div class="punchList"><span v-for="p in d.today.punches" :key="p.id" class="pill" :class="p.kind === 'in' ? 'ok' : ''">{{ p.kind === 'in' ? 'Arrivée' : 'Départ' }} {{ p.time }}</span></div>
@@ -198,7 +198,7 @@ async function punchWith(qrPayload) {
   punchOpen.value = false;
   busy.value = 'qr';
   const geo = await position();
-  if (!geo) { busy.value = false; punchError.value = geoDenied.value + ' Le pointage n\'est possible qu\'à la pharmacie.'; return; }
+  if (!geo) { busy.value = false; punchError.value = geoDenied.value + ' Il faut être dans la pharmacie pour pouvoir pointer.'; return; }
   await sendPunch('qr', '/me/punch', { geo, qrPayload, kind: isIn.value ? 'OUT' : 'IN' });
 }
 async function punchGps() {

@@ -180,9 +180,10 @@ async function submit() {
     remembered();
     password.value = '';
     off.endOfflineSession();
-    // empreinte du mot de passe (30 jours) pour se reconnecter pendant une coupure, puis copie des données
-    off.rememberLogin(t, u, pw).finally(() => off.afterLogin());
     session.setSpace(staff ? 'me' : 'office');
+    // officine : empreinte du mot de passe (30 jours) pour se reconnecter pendant une coupure, puis copie des données
+    // (rien de tel pour Mon espace, souvent ouvert sur le téléphone personnel)
+    if (!staff) off.rememberLogin(t, u, pw).finally(() => off.afterLogin());
     router.push(staff ? '/me' : homeFor(session));
   } catch (e) {
     // serveur injoignable pendant la connexion : connexion hors ligne avec le même mot de passe

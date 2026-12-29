@@ -148,9 +148,12 @@ class AttendanceIT extends IntegrationTest {
         assertThatThrownBy(() -> check(agent, Kind.OUT, code(), REF_LAT + 0.01, REF_LON, 20d))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE);
         assertThat(ownerAlerts()).isGreaterThan(alertsBefore);
-        // ~333 m avec une bonne précision : au-delà de 300 m, refusé aussi
+        // ~333 m avec une bonne précision : au-delà de 300 m, refusé aussi ; le salarié voit sa distance, pas le rayon
         assertThatThrownBy(() -> check(agent, Kind.OUT, code(), REF_LAT + 0.003, REF_LON, 10d))
-                .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE);
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(ErrorCode.ATTENDANCE_OUT_OF_ZONE))
+                .hasMessageContaining("trop loin pour pointer").hasMessageContaining("à 33")
+                .hasMessageContaining("Il faut être dans la pharmacie").hasMessageNotContaining("au plus");
 
         // Départ sur place : accepté, la présence est close
         var out = check(agent, Kind.OUT, code(), REF_LAT, REF_LON, 10d);

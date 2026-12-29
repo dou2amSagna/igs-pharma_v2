@@ -88,10 +88,10 @@ public class MyHrController {
         out.put("payslips", payroll.slipsOf(e.getId()));
         out.put("planning", planning.publishedFor(e.getId(), today.with(java.time.DayOfWeek.MONDAY), today.with(java.time.DayOfWeek.MONDAY).plusDays(13)));
         out.put("holidays", holidays.confirmedBetween(today, today.plusDays(60)));
-        // pointage : QR de la caisse principale ou position du téléphone, dans le rayon du repère
+        // pointage : QR de la caisse principale ou position du téléphone, dans le rayon du repère (rayon non
+        // communiqué au salarié : en cas de refus, seule sa distance à la pharmacie lui est donnée)
         var ref = clock.referencePoint();
         Map<String, Object> ck = new LinkedHashMap<>();
-        ck.put("radiusM", ref.radiusM());
         ck.put("reference", ref.source());
         out.put("clock", ck);
         return out;

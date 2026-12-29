@@ -13,15 +13,15 @@
       <div class="tbSpacer"></div>
       <div class="tbIcons">
         <!-- ordre : session de caisse, notifications de l'application, messages / appels, tiroir-caisse -->
-        <button v-if="session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
+        <button v-if="!meOnly && session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
           <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
         </button>
-        <button v-if="!off.online" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
+        <button v-if="!off.online && !meOnly" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
         <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
         <NotifBell />
         <TeamPanel v-if="session.has('messages') && off.online" />
-        <CashDrawerButton v-if="session.has('pos') && session.permissions.canCash !== false" />
-        <button v-if="session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
+        <CashDrawerButton v-if="!meOnly && session.has('pos') && session.permissions.canCash !== false" />
+        <button v-if="!meOnly && session.has('help') && !session.off('ai')" class="tbBtn aiTb" title="Assistant IA" @click="setAi(!assistantOpen)"><AppIcon name="sparkle" /><span class="aiTbTxt">Assistant IA</span></button>
         <button class="tbBtn tbHideSm" title="Actualiser les données" @click="refreshAll"><AppIcon name="refresh" /></button>
         <button class="tbBtn tbHideSm" title="Thème clair / sombre" @click="toggleTheme"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></button>
         <button v-if="session.user" class="userChip" :title="'Se déconnecter · version du ' + BUILD" @click="signOut">
@@ -36,17 +36,16 @@
       <aside class="sidebar" :class="{ open: sideOpen }">
         <nav class="navScroll">
           <!-- Caisse hors ligne : indicateur en haut du menu (clic = journal du poste) -->
-          <button v-if="!off.online || off.pending || recentSync" class="offBadge" :class="!off.online ? 'down' : off.pending ? 'wait' : 'done'" @click="journal = true">
+          <button v-if="!meOnly && (!off.online || off.pending || recentSync)" class="offBadge" :class="!off.online ? 'down' : off.pending ? 'wait' : 'done'" @click="journal = true">
             <AppIcon :name="!off.online ? 'alert' : off.pending ? 'refresh' : 'check'" :size="16" />
             <span v-if="!off.online"><b>Hors ligne depuis {{ sinceLabel }}</b><small>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} à envoyer{{ off.available ? '' : ' · poste non préparé' }}</small></span>
             <span v-else-if="off.pending"><b>{{ off.syncing ? 'Envoi en cours...' : off.offlineSession ? 'Reconnectez-vous' : off.others === off.pending ? 'À envoyer par leur auteur' : 'Envoi en attente' }}</b><small>{{ off.pending }} opération{{ off.pending > 1 ? 's' : '' }} à envoyer{{ off.others && !off.offlineSession ? ' (dont ' + off.others + ' d\'une autre personne : envoi à sa connexion)' : '' }}</small></span>
             <span v-else><b>Coupure : {{ off.lastSync.sent }} opération{{ off.lastSync.sent > 1 ? 's' : '' }} envoyée{{ off.lastSync.sent > 1 ? 's' : '' }}</b><small>{{ off.lastSync.review ? off.lastSync.review + ' à vérifier' : 'tout est enregistré' }}{{ off.lastSync.failed ? ' · ' + off.lastSync.failed + ' à refaire' : '' }}</small></span>
           </button>
-          <!-- bascule Officine / RH / Mon espace : le menu change d'espace -->
-          <div v-if="spaces.length > 1" class="spaceSwitch" :style="{ gridTemplateColumns: 'repeat(' + spaces.length + ', 1fr)' }" role="tablist" aria-label="Espace">
+          <!-- bascule Officine / RH (titulaire) : le menu change d'espace -->
+          <div v-if="spaces.length > 1" class="spaceSwitch" role="tablist" aria-label="Espace">
             <button v-if="spaces.includes('office')" type="button" role="tab" :aria-selected="space === 'office'" :class="{ on: space === 'office' }" @click="setSpace('office')"><AppIcon name="store" :size="15" />Officine</button>
             <button v-if="spaces.includes('rh')" type="button" role="tab" :aria-selected="space === 'rh'" :class="{ on: space === 'rh' }" :title="hrTodo ? hrTodo + ' fiche(s) du personnel à compléter' : ''" @click="setSpace('rh')"><AppIcon name="users" :size="15" />RH<span v-if="hrTodo" class="ssBadge">{{ hrTodo }}</span></button>
-            <button v-if="spaces.includes('me')" type="button" role="tab" :aria-selected="space === 'me'" :class="{ on: space === 'me' }" @click="setSpace('me')"><AppIcon name="user" :size="15" />Moi</button>
           </div>
           <template v-if="space === 'rh'">
             <div class="navSec rhSec">Espace RH</div>
@@ -55,7 +54,7 @@
               <span v-if="n.badge" class="badge">{{ n.badge }}</span>
             </router-link>
           </template>
-          <!-- Mon espace : pointage, planning, congés, bulletins… (connexion par l'onglet « Personnel ») -->
+          <!-- Mon espace seul (connexion par l'onglet « Personnel ») : pointage, planning, congés, bulletins… -->
           <template v-if="space === 'me'">
             <div class="navSec rhSec">Mon espace</div>
             <router-link v-for="n in meItems" :key="n.key" :to="n.to" class="navItem" :class="{ active: isMeActive(n) }" @click="sideOpen = false">
@@ -85,7 +84,7 @@
           </template>
         </nav>
         <!-- bas du menu de l'officine : assistant IA, aide et support, administration -->
-        <div v-if="space !== 'rh'" class="navBottom">
+        <div v-if="space === 'office'" class="navBottom">
           <router-link v-if="session.has('help') && !session.off('ai')" to="/assistant" class="navItem" active-class="active" @click="sideOpen = false"><span class="nIc"><AppIcon name="sparkle" :size="17" /></span>Assistant<span class="iaPill">IA</span></router-link>
           <div class="navSep"></div>
           <router-link v-if="session.has('help')" to="/support" class="navItem" :class="{ active: ['/support', '/help'].includes(route.path) }" @click="sideOpen = false"><span class="nIc"><AppIcon name="help" :size="17" /></span>Aide &amp; support<span v-if="supportUnread" class="badge">{{ supportUnread }}</span></router-link>
@@ -123,13 +122,13 @@
     </div></div>
 
     <!-- assistant IA : volet à droite, accessible depuis toutes les pages -->
-    <transition name="aiSlide"><aside v-if="assistantOpen && route.path !== '/assistant' && !session.off('ai')" class="aiDrawer">
+    <transition name="aiSlide"><aside v-if="assistantOpen && route.path !== '/assistant' && !session.off('ai') && !meOnly" class="aiDrawer">
       <div class="aiDrHead"><span><AppIcon name="sparkle" :size="17" /> Assistant IA</span><span style="display:flex;gap:4px"><button class="tbBtn" title="Plein écran" @click="setAi(false); router.push('/assistant')"><AppIcon name="fullscreen" :size="16" /></button><button class="tbBtn" title="Fermer" @click="setAi(false)"><AppIcon name="x" :size="16" /></button></span></div>
       <AssistantChat compact />
     </aside></transition>
 
     <!-- aide et support : bulle toujours accessible (chat d'assistance, WhatsApp, mode d'emploi) -->
-    <div v-if="session.has('help') && route.path !== '/support'" class="helpFab" :class="{ open: helpOpen, onPos: route.path === '/pos' }">
+    <div v-if="!meOnly && session.has('help') && route.path !== '/support'" class="helpFab" :class="{ open: helpOpen, onPos: route.path === '/pos' }">
       <div v-if="helpOpen" class="helpPanel">
         <div class="hpHead"><b>Besoin d'aide ?</b><small>{{ supportInfo.name || 'Assistance IGS Pharma' }}{{ supportInfo.hours ? ' · ' + supportInfo.hours : '' }}</small></div>
         <button class="hpItem" @click="helpOpen = false; setAi(true)"><AppIcon name="sparkle" :size="18" /><span><b>Assistant IA</b><small>Réponse immédiate à vos questions</small></span></button>
@@ -162,7 +161,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
 import AuthImage from '../components/AuthImage.vue';
-import { NAV, homeFor } from '../nav.js';
+import { NAV, homeFor, spacesFor } from '../nav.js';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -191,6 +190,8 @@ const router = useRouter();
 const route = useRoute();
 const sideOpen = ref(false);
 const off = useOffline();
+// connexion par l'onglet « Personnel » : Mon espace seul (ni caisse, ni officine, ni aide de l'officine)
+const meOnly = computed(() => session.space === 'me');
 const journal = ref(false);
 const OFFLINE_OK = ['pos', 'help'];
 const tick = ref(Date.now());
@@ -198,9 +199,9 @@ const tickTimer = setInterval(() => { tick.value = Date.now(); }, 30000);
 const sinceLabel = computed(() => (off.since ? new Date(off.since).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', ' h ') : ''));
 const recentSync = computed(() => off.lastSync && tick.value - off.lastSync.at < 30 * 60 * 1000);
 // session ouverte avant la coupure mais clés pas en mémoire (page rechargée sans réseau) : il faut le code PIN
-const needPin = computed(() => !off.online && !off.available && session.token !== 'offline' && off.users.length > 0);
+const needPin = computed(() => !meOnly.value && !off.online && !off.available && session.token !== 'offline' && off.users.length > 0);
 function toPinLogin() { session.clear(); router.push('/login'); }
-const reviewBell = computed(() => off.online && off.reviewCount > 0 && (session.isAdmin || session.user.role === 'Manager'));
+const reviewBell = computed(() => !meOnly.value && off.online && off.reviewCount > 0 && (session.isAdmin || session.user.role === 'Manager'));
 const mainEl = ref(null);
 const refreshTick = ref(0);
 // IGS Dico : la même vue reste ouverte sur toutes les pages /dico/… (le cadre n'est pas rechargé)
@@ -219,7 +220,7 @@ const supportUnread = ref(0);
 const supportInfo = ref({});
 let supportPolled = false;
 async function pollSupport() {
-  if (!session.has('help') || !off.online) return;
+  if (!session.has('help') || !off.online || meOnly.value) return;
   try {
     const r = await api.get('/support/unread');
     if (supportPolled && r.unread > supportUnread.value && route.path !== '/support') ui.toast('Aide et support : nouveau message.');
@@ -246,7 +247,7 @@ setTimeout(pollSupport, 1500);
 /* fiches du personnel créées avec les comptes, à compléter : badge sur RH et sur « Employés » (titulaire, RH) */
 const hrTodo = ref(0);
 async function pollHrTodo() {
-  if (!(session.has('hr') || session.has('hrstaff')) || !off.online) return;
+  if (!(session.has('hr') || session.has('hrstaff')) || !off.online || meOnly.value) return;
   try { const r = await api.get('/hr/todo'); hrTodo.value = Number(r.employeesToComplete) || 0; } catch (e) { /* hors ligne ou sans droit */ }
 }
 setTimeout(pollHrTodo, 2000);
@@ -254,10 +255,16 @@ const hrTodoTimer = setInterval(pollHrTodo, 120000);
 window.addEventListener('hr-todo', pollHrTodo);
 onBeforeUnmount(() => { clearInterval(hrTodoTimer); window.removeEventListener('hr-todo', pollHrTodo); });
 
+/* Onglets du menu (spacesFor) : Officine et RH pour le titulaire, RH seul pour le profil RH, l'officine pour les
+   autres ; Mon espace seul après une connexion par l'onglet « Personnel ». */
+const spaces = computed(() => spacesFor(session));
+// borne de pointage (QR de la caisse principale) : comptes qui ouvrent une caisse ou gèrent les postes
+const canBorne = computed(() => session.has('clock') && (session.isAdmin || !!session.permissions.canCash || (session.permissions.javaPermissions || []).includes('device:manage')));
 /* Espace RH : ses rubriques dans le menu, à la place de celles de l'officine */
 const RH_PATHS = ['/hr', '/clock'];
 const inRh = (p, q) => RH_PATHS.includes(p) || (p === '/assistant' && q && q.topic === 'rh');
 const rhItems = computed(() => {
+  if (!spaces.value.includes('rh')) return [];
   const staff = session.has('hr') || session.has('hrstaff');
   const pay = session.has('hr') || session.has('payview');
   const hrTab = (key, label, icon) => ({ key, label, icon, to: { path: '/hr', query: { tab: key } }, path: '/hr' });
@@ -265,13 +272,14 @@ const rhItems = computed(() => {
     hrTab('dash', 'Tableau de bord', 'chart'),
     ...(staff ? [{ ...hrTab('emp', 'Employés', 'users'), badge: hrTodo.value || 0, to: { path: '/hr', query: hrTodo.value ? { tab: 'emp', todo: '1' } : { tab: 'emp' } } }, hrTab('plan', 'Planning et gardes', 'calendar'), hrTab('att', 'Présences', 'clock'), hrTab('leave', 'Congés et absences', 'palm')] : []),
     ...(pay ? [hrTab('pay', session.has('hr') ? 'Paie et avances' : 'Paie (lecture seule)', 'wallet')] : []),
-    ...(session.has('clock') ? [{ key: 'clock', label: 'Pointage', icon: 'fingerprint', to: '/clock', path: '/clock' }] : []),
+    ...(canBorne.value ? [{ key: 'clock', label: 'Pointage', icon: 'fingerprint', to: '/clock', path: '/clock' }] : []),
     ...(staff ? [{ key: 'rhai', label: 'Assistant RH', icon: 'sparkle', to: { path: '/assistant', query: { topic: 'rh' } }, path: '/assistant' }] : []),
-    ...(staff && (session.isAdmin || session.user.role === 'Manager') ? [hrTab('journal', 'Journal RH', 'list')] : [])
+    ...(staff && (session.isAdmin || session.user.role === 'Manager') ? [hrTab('journal', 'Journal RH', 'list')] : []),
+    // profil RH seul (pas d'officine) : sa page Mon espace pour pointer, voir son planning, ses congés…
+    ...(!spaces.value.includes('office') && session.has('me') ? [{ key: 'me', label: 'Mon espace', icon: 'user', to: '/me', path: '/me' }] : [])
   ];
 });
-/* Mon espace : les rubriques de la page Mon espace dans le menu (connexion par l'onglet « Personnel », ou bouton « Moi ») */
-const ME_PATHS = ['/me', '/messages', '/help', '/support', '/assistant'];
+/* Mon espace seul (connexion par l'onglet « Personnel ») : les rubriques de la page Mon espace dans le menu */
 const meItems = computed(() => {
   const meTab = (key, label, icon) => ({ key, label, icon, to: { path: '/me', query: { tab: key } }, path: '/me' });
   return [
@@ -287,15 +295,18 @@ function isMeActive(n) {
   if (n.path !== '/me') return true;
   return (route.query.tab || 'today') === n.key;
 }
-/* espaces proposés : l'officine s'il reste des pages hors Mon espace, RH avec ses droits, Mon espace pour tous */
-const hasOffice = computed(() => navItems.value.some((n) => n.acc || (n.path && !['me', 'messages'].includes(n.path))));
-const spaces = computed(() => [hasOffice.value && 'office', rhItems.value.length && 'rh', session.has('me') && 'me'].filter(Boolean));
-const space = ref(inRh(route.path, route.query) ? 'rh' : session.space === 'me' && ME_PATHS.includes(route.path) ? 'me' : 'office');
+/* espace affiché : celui de la page ouverte ; l'aide, l'assistant, Mon espace ouverts depuis le menu RH le gardent */
+const SHARED = ['/me', '/messages', '/help', '/support', '/assistant'];
+function spaceOf(p, q) {
+  if (meOnly.value) return 'me';
+  if (!spaces.value.includes('office')) return 'rh';
+  return spaces.value.includes('rh') && inRh(p, q) ? 'rh' : 'office';
+}
+const space = ref(spaceOf(route.path, route.query));
 watch(() => route.fullPath, () => {
-  const p = route.path;
-  if (inRh(p, route.query)) { space.value = 'rh'; if (session.space === 'me') session.setSpace('office'); }
-  else if (space.value === 'me' && !ME_PATHS.includes(p)) { space.value = 'office'; session.setSpace('office'); }
-  else if (space.value === 'rh' && !['/me', '/help', '/assistant', '/support'].includes(p)) space.value = 'office';
+  const s = spaceOf(route.path, route.query);
+  if (s === 'office' && space.value === 'rh' && SHARED.includes(route.path)) return;
+  space.value = s;
 });
 function isRhActive(n) {
   if (route.path !== n.path) return false;
@@ -305,12 +316,10 @@ function isRhActive(n) {
   return (route.query.tab || (first && first.key)) === n.key;
 }
 function setSpace(v) {
-  if (space.value === v) return;
+  if (space.value === v || !spaces.value.includes(v)) return;
   space.value = v;
-  session.setSpace(v === 'me' ? 'me' : 'office');
   if (v === 'rh') { if (!inRh(route.path, route.query) && rhItems.value[0]) router.push(rhItems.value[0].to); }
-  else if (v === 'me') { if (route.path !== '/me') router.push('/me'); }
-  else if (inRh(route.path, route.query) || route.path === '/me') { const h = homeFor(session); if (h !== route.path) router.push(h); }
+  else if (inRh(route.path, route.query)) { const h = homeFor(session); if (h !== route.path) router.push(h); }
 }
 
 // Masque les rubriques vides (sections sans page autorisée) ; l'espace RH a son propre menu.
@@ -329,7 +338,8 @@ const navItems = computed(() => {
       g.children.push(n);
       return;
     }
-    if (rhItems.value.length && ['hrspace', 'clock'].includes(n.module)) return;
+    // RH : dans l'onglet RH (titulaire, profil RH) ; la borne de pointage reste dans l'officine pour les caisses
+    if (n.module === 'hrspace' || (n.module === 'clock' && (spaces.value.includes('rh') || !canBorne.value))) return;
     if (n.hide) return; // page ouverte par un onglet d'une autre (ex. proformas dans Factures)
     if (n.bottom) return; // regroupé en bas du menu (assistant, aide et support, administration)
     if (pending) { out.push(pending); pending = null; }
@@ -351,13 +361,13 @@ watch(() => route.path, () => {
   navItems.value.filter((g) => g.acc && accActive(g) && accState.value[g.key] === false).forEach((g) => { accState.value = { ...accState.value, [g.key]: true }; });
 });
 
-const mobileTabs = computed(() => [
+const mobileTabs = computed(() => (meOnly.value ? [] : [
   { key: 'pos', label: 'Produits', icon: 'box', path: '/pos', module: 'pos' },
   { key: 'cart', label: 'Panier', icon: 'cart', path: '/pos', module: 'pos' },
   { key: 'orders', label: 'Attente', icon: 'hold', path: '/orders', module: 'orders' },
   { key: 'counters', label: 'Comptoirs', icon: 'table', path: '/counters', module: 'tables' },
   { key: 'reports', label: 'Rapports', icon: 'chart', path: '/reports', module: 'reports' }
-].filter((t) => session.has(t.module)));
+].filter((t) => session.has(t.module))));
 const activeTab = computed(() => (route.path === '/pos' ? (pos.mobileCartOpen ? 'cart' : 'pos') : route.path.slice(1)));
 function goTab(t) {
   pos.mobileCartOpen = t.key === 'cart';
@@ -420,14 +430,14 @@ async function signOut() {
 watch(() => route.path, () => { if (mainEl.value) mainEl.value.scrollTop = 0; if (route.path !== '/pos') pos.mobileCartOpen = false; });
 
 const onKey = (e) => {
-  if (e.key === 'F2' && session.has('pos')) { e.preventDefault(); router.push('/pos'); }
+  if (e.key === 'F2' && session.has('pos') && !meOnly.value) { e.preventDefault(); router.push('/pos'); }
 };
 onBeforeUnmount(() => clearInterval(tickTimer));
 /* rappel des gardes : N jours avant (réglage DutyAlertDays, 2 par défaut), masquable pour la journée */
 const dutyAlert = ref(null);
 const dutyKey = (x) => 'duty-hide-' + x.DutyID + '-' + new Date().toISOString().slice(0, 10);
 async function loadDuty() {
-  if (session.off('duties')) return;
+  if (session.off('duties') || meOnly.value) return;
   try { const r = await api.get('/duties/upcoming'); dutyAlert.value = r.soon.find((x) => { try { return !localStorage.getItem(dutyKey(x)); } catch (e) { return true; } }) || null; } catch (e) { dutyAlert.value = null; }
 }
 function hideDuty() { try { localStorage.setItem(dutyKey(dutyAlert.value), '1'); } catch (e) { /* stockage indisponible */ } dutyAlert.value = null; }
@@ -457,13 +467,13 @@ onMounted(loadAnn);
 watch(() => route.path, (p, o) => { if (o === '/duties') loadDuty(); });
 onMounted(async () => {
   // session restaurée après rechargement : clés hors ligne, copie et envoi du journal en attente
-  if (off.online && session.token !== 'offline') off.afterLogin();
+  if (off.online && session.token !== 'offline' && !meOnly.value) off.afterLogin();
   document.addEventListener('keydown', onKey);
   session.loadLists();
   // messagerie temps réel (messages, présence, appels entrants)
   if (off.online && session.token !== 'offline' && session.has('messages')) chat.start();
   // charge la session de caisse ouverte pour la pastille du bandeau
-  if (session.has('pos') && !pos.loaded) { try { await pos.load(); } catch (e) { /* affiché par la page */ } }
+  if (session.has('pos') && !pos.loaded && !meOnly.value) { try { await pos.load(); } catch (e) { /* affiché par la page */ } }
 });
 // état du poste pour la Supervision (utilisateur, écran, caisse, tiroir) et ordres reçus
 onMounted(() => { stopStation = startWorkstation({ session, pos, route, off, onCommand: onStationCommand }); });

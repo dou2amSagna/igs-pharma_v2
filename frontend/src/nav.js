@@ -94,7 +94,24 @@ export const NAV = [
   { path: 'help', module: 'help', label: 'Mode d\'emploi', icon: 'help', bottom: true, component: () => import('./views/HelpView.vue') }
 ];
 
+/**
+ * Onglets du menu : le titulaire a Officine et RH, un compte au seul profil RH n'a que RH, les autres n'ont que
+ * l'officine (leur page Mon espace y est, rubrique Personnel). Connecté par l'onglet « Personnel » de la page de
+ * connexion : Mon espace seul, sans retour possible vers l'officine (il faut se déconnecter).
+ */
+export function spacesFor(session) {
+  if (session.space === 'me') return ['me'];
+  const roles = (session.permissions && session.permissions.roles) || [];
+  const rh = session.has('hrspace') && (session.isAdmin || roles.includes('RH'));
+  if (rh && !session.isAdmin && roles.length && roles.every((r) => r === 'RH')) return ['rh'];
+  return rh ? ['office', 'rh'] : ['office'];
+}
+/** Pages ouvertes à une connexion par l'onglet « Personnel » (Mon espace et sa messagerie). */
+export const ME_PATHS = ['/me', '/messages'];
+
 export function homeFor(session) {
+  if (session.space === 'me') return '/me';
+  if (spacesFor(session)[0] === 'rh') return '/hr';
   if (session.has('pos')) return '/pos';
   if (session.has('kot')) return '/dispensing';
   if (session.has('dashboard')) return '/dashboard';
