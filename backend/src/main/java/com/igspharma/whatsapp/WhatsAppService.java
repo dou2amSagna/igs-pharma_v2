@@ -87,7 +87,50 @@ public class WhatsAppService {
 
     /** Modèle du catalogue IGS affiché dans les réglages ; {@code metaStatus} : statut relu chez Meta (console). */
     public record TemplateView(String name, String alert, String title, String header, String body, List<String> examples,
-                               String metaStatus, String metaCategory, String category) {
+                               String metaStatus, String metaCategory, String category, String metaIssue) {
+    }
+
+    /** Statut d'un modèle approuvé chez Meta dont la structure ne correspond pas au catalogue IGS (il n'est pas utilisé). */
+    public static final String MISMATCH = "MISMATCH";
+    private static final java.util.regex.Pattern META_VAR = java.util.regex.Pattern.compile("\\{\\{(\\d+)}}");
+
+    /**
+     * Écart entre un modèle relu chez Meta et le catalogue IGS (en-tête document attendu ou en trop, nombre de
+     * variables du corps), qui ferait refuser chaque envoi ; null s'il est conforme ou si Meta n'a pas rendu sa structure.
+     * Le modèle Authentification (texte imposé par Meta) n'est pas comparé.
+     */
+    static String structureIssue(WaTemplates.Def d, JsonNode components) {
+        if (d == null || components == null || !components.isArray() || components.isEmpty()
+                || d.category() == WaTemplates.Category.AUTHENTICATION) {
+            return null;
+        }
+        String header = null;
+        String body = null;
+        for (JsonNode c : components) {
+            String type = c.path("type").asText("");
+            if ("HEADER".equalsIgnoreCase(type)) {
+                header = c.path("format").asText("TEXT").toUpperCase(java.util.Locale.ROOT);
+            } else if ("BODY".equalsIgnoreCase(type)) {
+                body = c.path("text").asText("");
+            }
+        }
+        List<String> issues = new ArrayList<>();
+        if (d.header() == WaTemplates.Header.DOCUMENT && !"DOCUMENT".equals(header)) {
+            issues.add(header == null ? "en-tête « document » (PDF) manquant" : "en-tête " + header.toLowerCase(java.util.Locale.ROOT) + " au lieu de « document » (PDF)");
+        } else if (d.header() == WaTemplates.Header.NONE && header != null && !"TEXT".equals(header)) {
+            issues.add("en-tête " + header.toLowerCase(java.util.Locale.ROOT) + " en trop");
+        }
+        if (body != null) {
+            java.util.Set<String> vars = new java.util.TreeSet<>();
+            java.util.regex.Matcher m = META_VAR.matcher(body);
+            while (m.find()) {
+                vars.add(m.group(1));
+            }
+            if (vars.size() != d.params()) {
+                issues.add(vars.size() + " variable(s) dans le texte chez Meta, " + d.params() + " attendue(s)");
+            }
+        }
+        return issues.isEmpty() ? null : String.join(" ; ", issues) + " : à recréer à l'identique";
     }
 
     public record Settings(boolean configured, boolean enabled, String source, String phoneNumberId, String apiVersion,
@@ -180,11 +223,12 @@ public class WhatsAppService {
 
     /**
      * Crée la ligne de réglages de la pharmacie si elle n'existe pas, sans couper les envois : sans ligne, les
-     * alertes partent dès que le numéro de la plateforme est configuré ; la ligne créée garde ce comportement.
+     * alertes partent dès que le numéro de la plateforme est configuré ; la ligne créée garde ce comportement, même
+     * si le compte IGS n'est pas encore réglé (la ligne reste active et suit le compte dès qu'il l'est).
      */
     public void ensureSettingsRow(UUID tenant) {
         jdbc.update("insert into whatsapp_settings (tenant_id, enabled) values (?, ?) on conflict (tenant_id) do nothing",
-                tenant, platformAvailable());
+                tenant, true);
     }
 
     private boolean platformAvailable() {
@@ -239,11 +283,16 @@ public class WhatsAppService {
 
     /** Catalogue des modèles IGS, avec le statut relu chez Meta quand il est connu. */
     static List<TemplateView> templateViews(Map<String, String> status, Map<String, String> category) {
+        return templateViews(status, category, null);
+    }
+
+    /** Comme ci-dessus, avec l'écart de structure relevé chez Meta ({@link #structureIssue}). */
+    static List<TemplateView> templateViews(Map<String, String> status, Map<String, String> category, Map<String, String> issue) {
         List<TemplateView> out = new ArrayList<>();
         for (WaTemplates.Def d : WaTemplates.all()) {
             out.add(new TemplateView(d.name(), d.alert(), d.title(), d.header().name(), d.body(), d.examples(),
                     status == null ? null : status.get(d.name()), category == null ? null : category.get(d.name()),
-                    d.category().name()));
+                    d.category().name(), issue == null ? null : issue.get(d.name())));
         }
         return out;
     }
@@ -277,7 +326,7 @@ public class WhatsAppService {
     public Settings save(SettingsRequest req) {
         UUID tenant = TenantContext.requireTenantId();
         jdbc.update("insert into whatsapp_settings (tenant_id, enabled) values (?, ?) on conflict (tenant_id) do nothing",
-                tenant, platformAvailable());
+                tenant, true);
         if (req.enabled() != null) {
             jdbc.update("update whatsapp_settings set enabled = ? where tenant_id = ?", req.enabled(), tenant);
         }
@@ -380,7 +429,7 @@ public class WhatsAppService {
         }
         UUID tenant = TenantContext.requireTenantId();
         jdbc.update("insert into whatsapp_settings (tenant_id, enabled) values (?, ?) on conflict (tenant_id) do nothing",
-                tenant, platformAvailable());
+                tenant, true);
         Map<String, Object> lt = new LinkedHashMap<>();
         lt.put("at", Instant.now().toString());
         lt.put("ok", result.ok());
@@ -601,19 +650,29 @@ public class WhatsAppService {
                 "platform", null);
         Map<String, Map<String, String>> status = new LinkedHashMap<>();
         try {
-            String next = "/" + c.wabaId() + "/message_templates?fields=name,status,category,language&limit=200";
+            String fields = "name,status,category,language,components";
+            String next = "/" + c.wabaId() + "/message_templates?fields=" + fields + "&limit=200";
             for (int page = 0; next != null && page < 10; page++) {
                 JsonNode out = graphObject(e, next, "GET", null);
                 for (JsonNode t : out.path("data")) {
                     String lang = t.path("language").asText("");
                     if (lang.equalsIgnoreCase(c.lang()) || lang.toLowerCase(java.util.Locale.ROOT).startsWith(c.lang().toLowerCase(java.util.Locale.ROOT) + "_")) {
-                        status.put(t.path("name").asText(), Map.of("status", t.path("status").asText(""),
-                                "category", t.path("category").asText("")));
+                        String name = t.path("name").asText();
+                        String st = t.path("status").asText("");
+                        // approuvé mais d'une autre structure que le catalogue : chaque envoi serait refusé (paramètres)
+                        String issue = structureIssue(WaTemplates.get(name), t.path("components"));
+                        Map<String, String> v = new LinkedHashMap<>();
+                        v.put("status", issue != null && "APPROVED".equals(st) ? MISMATCH : st);
+                        v.put("category", t.path("category").asText(""));
+                        if (issue != null) {
+                            v.put("issue", issue);
+                        }
+                        status.put(name, v);
                     }
                 }
                 String after = out.path("paging").path("cursors").path("after").asText(null);
                 next = out.path("paging").path("next").isMissingNode() || after == null ? null
-                        : "/" + c.wabaId() + "/message_templates?fields=name,status,category,language&limit=200&after=" + after;
+                        : "/" + c.wabaId() + "/message_templates?fields=" + fields + "&limit=200&after=" + after;
             }
         } catch (GraphException ge) {
             throw new ApiException(ErrorCode.CONFLICT, "Lecture des modèles refusée par Meta : " + ge.getMessage()

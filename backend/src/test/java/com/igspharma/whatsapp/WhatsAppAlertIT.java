@@ -114,7 +114,9 @@ class WhatsAppAlertIT extends IntegrationTest {
                     ? "{\"id\":\"tpl-" + SEQ.incrementAndGet() + "\",\"status\":\"PENDING\",\"category\":\"UTILITY\"}"
                     : path.endsWith("/message_templates")
                     // statut des modèles chez Meta : caisse approuvée, rapport du soir en attente
-                    ? "{\"data\":[{\"name\":\"igs_caisse_ouverte\",\"status\":\"APPROVED\",\"category\":\"UTILITY\",\"language\":\"fr\"},"
+                    // (structure du modèle de caisse rendue, conforme au catalogue : 6 variables, sans en-tête)
+                    ? "{\"data\":[{\"name\":\"igs_caisse_ouverte\",\"status\":\"APPROVED\",\"category\":\"UTILITY\",\"language\":\"fr\","
+                    + "\"components\":[{\"type\":\"BODY\",\"text\":\"Caisse {{1}} {{2}} {{3}} {{4}} {{5}} {{6}}\"}]},"
                     + "{\"name\":\"igs_rapport_fin_journee\",\"status\":\"PENDING\",\"category\":\"UTILITY\",\"language\":\"fr\"},"
                     + "{\"name\":\"igs_caisse_ouverte\",\"status\":\"REJECTED\",\"category\":\"UTILITY\",\"language\":\"en_US\"}]}"
                     : "{\"messaging_product\":\"whatsapp\",\"messages\":[{\"id\":\"wamid.TEST-" + SEQ.incrementAndGet() + "\"}]}")
@@ -146,6 +148,9 @@ class WhatsAppAlertIT extends IntegrationTest {
         as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(false, "", null, null, true, false, "", null, "",
                 Map.of(), null, "RECEIPT")));
         jdbc.update("delete from platform_whatsapp");
+        // messages restés en file (clôtures mises en file après le dernier envoi) traités tout de suite : sans cela,
+        // l'envoi planifié (toutes les 15 s) les passe à SKIPPED pendant la classe de test suivante
+        whatsapp.sendPending();
     }
 
     /** Compte IGS réglé dans la console : il sert aux pharmacies sans compte Meta ; coupé, plus rien ne part. */
@@ -497,6 +502,32 @@ class WhatsAppAlertIT extends IntegrationTest {
         int queued = as(null, () -> ownerAlerts.alert("CASH_SESSION_OPENED", null, null, null, msg, null, "Test", "x", null, null));
         assertThat(queued).isZero();
         assertThat(as(null, () -> whatsapp.queue("CASH_SESSION_OPENED", OWNER_NUMBER, null, msg, "Test", "y"))).isFalse();
+    }
+
+    /**
+     * Ligne de réglages créée par une tâche automatique (rapport du soir) avant que le compte IGS soit réglé : la
+     * pharmacie n'est pas coupée pour autant, elle envoie dès que le compte est réglé dans la console.
+     */
+    @Test
+    void settingsRowCreatedBeforeThePlatformAccountDoesNotSilenceThePharmacy() {
+        as(null, () -> jdbc.update("delete from whatsapp_settings where tenant_id = ?", demo.getId()));
+        jdbc.update("delete from platform_whatsapp");
+        as(null, () -> {
+            whatsapp.ensureSettingsRow(demo.getId());
+            return null;
+        });
+        assertThat(as(null, () -> jdbc.queryForObject("select enabled from whatsapp_settings where tenant_id = ?", Boolean.class,
+                demo.getId()))).as("ligne active, en attente du compte IGS").isTrue();
+        assertThat(as(null, () -> whatsapp.active(null))).as("rien ne part sans compte").isFalse();
+
+        as(null, () -> platform.save(new PlatformWhatsAppConfig.SaveRequest(true, PLATFORM_PHONE, "v25.0", PLATFORM_TOKEN, null,
+                false, "", "fr", ""), "console-test"));
+        SellerContext assistant = seller("assistant");
+        var opened = openFresh(assistant);
+        whatsapp.sendPending();
+        assertThat(outbox(opened.id())).filteredOn(r -> OWNER_NUMBER.equals(r.get("to_number"))).isNotEmpty()
+                .allSatisfy(r -> assertThat(r.get("status")).as("erreur : %s", r.get("last_error")).isEqualTo("SENT"));
+        close(assistant, opened.id());
     }
 
     /** Rapport de fin de journée : un seul message au titulaire et une notification, une fois par date. */
