@@ -2,6 +2,7 @@ package com.igspharma.attendance;
 
 import com.igspharma.attendance.AttendanceRecord.Kind;
 import com.igspharma.attendance.AttendanceRecord.LocationStatus;
+import com.igspharma.attendance.AttendanceRecord.Method;
 import com.igspharma.audit.AuditService;
 import com.igspharma.common.api.ApiException;
 import com.igspharma.common.api.ErrorCode;
@@ -41,18 +42,29 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Pointage géolocalisé (§9.3) : le QR tournant de la caisse principale prouve la présence, la
- * position GPS sert de second contrôle. La distance est calculée côté serveur ; hors zone (au-delà
- * du rayon, marge de précision comprise) ou sans position, le pointage est enregistré mais signalé
- * au titulaire.
+ * Pointage géolocalisé (§9.3), de deux façons depuis le téléphone (Mon espace) :
+ * <ul>
+ *   <li>QR tournant de la caisse principale, ou son code à 6 chiffres ;</li>
+ *   <li>position du téléphone seule (« Pointer avec ma position »).</li>
+ * </ul>
+ * Dans les deux cas, la position du téléphone est obligatoire. La distance au repère (poste de pointage, sinon
+ * position de la pharmacie) est calculée côté serveur. Au-delà du rayon autorisé ({@value #MAX_RADIUS_M} m au plus),
+ * ou avec une position trop imprécise, le pointage est refusé et le titulaire est prévenu d'une tentative lointaine.
+ * Seul cas accepté sans contrôle de distance : un QR scanné alors que la pharmacie n'a encore aucun repère.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AttendanceService {
 
-    /** Marge maximale accordée à la précision GPS déclarée par le mobile. */
-    static final double MAX_ACCURACY_MARGIN_M = 100;
+    /** Rayon le plus large autorisé autour du poste de pointage ou de la pharmacie (règle IGS). */
+    public static final int MAX_RADIUS_M = 300;
+    /** Rayon le plus étroit qu'on peut régler (en dessous, la précision du GPS ne suffit plus). */
+    public static final int MIN_RADIUS_M = 50;
+    /** Précision GPS exigée : une position plus floue ne prouve pas qu'on est à la pharmacie. */
+    static final double MAX_ACCURACY_M = 150;
+    /** Une tentative refusée de loin n'alerte le titulaire qu'une fois par salarié sur cette durée. */
+    static final Duration REFUSAL_ALERT_EVERY = Duration.ofMinutes(30);
 
     public record CheckRequest(
             @NotNull UUID clientUuid,
@@ -64,13 +76,27 @@ public class AttendanceService {
             @Size(max = 300) String note) {
     }
 
+    /** Pointage par la position du téléphone seule (sans QR). */
+    public record PositionCheckRequest(
+            @NotNull UUID clientUuid,
+            @NotNull Kind kind,
+            @DecimalMin("-90") @DecimalMax("90") Double latitude,
+            @DecimalMin("-180") @DecimalMax("180") Double longitude,
+            @PositiveOrZero Double accuracyM,
+            @Size(max = 300) String note) {
+    }
+
     public record RecordResponse(UUID id, UUID userId, String userName, Kind kind, Instant recordedAt,
                                  LocationStatus locationStatus, Integer distanceM, int radiusM, boolean qrVerified,
-                                 String note) {
+                                 Method method, String note) {
         static RecordResponse of(AttendanceRecord a) {
             return new RecordResponse(a.getId(), a.getUserId(), a.getUserName(), a.getKind(), a.getRecordedAt(),
-                    a.getLocationStatus(), a.getDistanceM(), a.getRadiusM(), a.isQrVerified(), a.getNote());
+                    a.getLocationStatus(), a.getDistanceM(), a.getRadiusM(), a.isQrVerified(), a.getMethod(), a.getNote());
         }
+    }
+
+    public record LocationRequest(@NotNull @DecimalMin("-90") @DecimalMax("90") Double latitude,
+                                  @NotNull @DecimalMin("-180") @DecimalMax("180") Double longitude) {
     }
 
     public record PresenceLine(UUID userId, String userName, boolean present, Instant firstIn, Instant lastEvent,
@@ -107,23 +133,30 @@ public class AttendanceService {
         return qr.current(t.getId(), t.getCode());
     }
 
+    /** Repère du pointage : le poste de pointage (caisse principale), sinon la position de la pharmacie. */
     @Transactional(readOnly = true)
     public ReferencePoint referencePoint() {
         Tenant t = tenant();
+        int radius = radius(t);
         Device reference = devices.findByReferenceTrue().orElse(null);
         if (reference != null && reference.getLatitude() != null && reference.getLongitude() != null) {
-            return new ReferencePoint(reference.getLatitude(), reference.getLongitude(), t.getAttendanceRadiusM(),
-                    "DEVICE");
+            return new ReferencePoint(reference.getLatitude(), reference.getLongitude(), radius, "DEVICE");
         }
         if (t.getLatitude() != null && t.getLongitude() != null) {
-            return new ReferencePoint(t.getLatitude(), t.getLongitude(), t.getAttendanceRadiusM(), "PHARMACY");
+            return new ReferencePoint(t.getLatitude(), t.getLongitude(), radius, "PHARMACY");
         }
-        return new ReferencePoint(null, null, t.getAttendanceRadiusM(), "NONE");
+        return new ReferencePoint(null, null, radius, "NONE");
+    }
+
+    /** Rayon réglé par la pharmacie, jamais au-delà de {@value #MAX_RADIUS_M} m. */
+    private static int radius(Tenant t) {
+        return Math.max(MIN_RADIUS_M, Math.min(MAX_RADIUS_M, t.getAttendanceRadiusM()));
     }
 
     // ------------------------------------------------------------------ pointage
 
-    @Transactional
+    /** Pointage par le QR de la caisse principale (ou son code à 6 chiffres) : la position reste obligatoire. */
+    @Transactional(noRollbackFor = ApiException.class)
     public RecordResponse check(CheckRequest req, UUID deviceId, String channel) {
         idempotency.lock("attendance", req.clientUuid());
         var existing = records.findByClientUuid(req.clientUuid());
@@ -144,45 +177,114 @@ public class AttendanceService {
                     "mode", shortCode ? "CODE" : "QR"));
             throw new ApiException(ErrorCode.ATTENDANCE_QR_INVALID);
         }
+        return register(t, req.kind(), req.clientUuid(), req.latitude(), req.longitude(), req.accuracyM(), req.note(),
+                shortCode ? Method.CODE : Method.QR, deviceId, channel);
+    }
+
+    /** Pointage par la position du téléphone seule : refusé sans repère, sans position ou hors du rayon. */
+    @Transactional(noRollbackFor = ApiException.class)
+    public RecordResponse checkByPosition(PositionCheckRequest req, UUID deviceId, String channel) {
+        idempotency.lock("attendance", req.clientUuid());
+        var existing = records.findByClientUuid(req.clientUuid());
+        if (existing.isPresent()) {
+            return RecordResponse.of(existing.get());
+        }
+        return register(tenant(), req.kind(), req.clientUuid(), req.latitude(), req.longitude(), req.accuracyM(),
+                req.note(), Method.GPS, deviceId, channel);
+    }
+
+    private RecordResponse register(Tenant t, Kind kind, UUID clientUuid, Double lat, Double lon, Double accuracy,
+                                    String note, Method method, UUID deviceId, String channel) {
         UUID userId = TenantContext.actorId();
         User user = users.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
-        checkSequence(userId, req.kind());
+        checkSequence(userId, kind);
+        ReferencePoint ref = referencePoint();
 
         AttendanceRecord a = new AttendanceRecord();
         a.setId(UUID.randomUUID());
         a.setUserId(userId);
         a.setUserName(user.fullName());
-        a.setKind(req.kind());
+        a.setKind(kind);
         a.setRecordedAt(Instant.now());
-        a.setClientUuid(req.clientUuid());
+        a.setClientUuid(clientUuid);
         a.setDeviceId(deviceId);
         a.setChannel(channel);
-        a.setQrVerified(true);
-        a.setNote(req.note());
-        ReferencePoint ref = referencePoint();
+        a.setMethod(method);
+        a.setQrVerified(method != Method.GPS);
+        a.setNote(note);
         a.setRadiusM(ref.radiusM());
-        if (req.latitude() == null || req.longitude() == null) {
-            a.setLocationStatus(LocationStatus.NO_POSITION);
-        } else {
-            a.setLatitude(req.latitude());
-            a.setLongitude(req.longitude());
-            a.setAccuracyM(req.accuracyM());
-            if (ref.latitude() == null) {
-                a.setLocationStatus(LocationStatus.NO_REFERENCE);
-            } else {
-                double d = AttendanceQr.distanceMeters(ref.latitude(), ref.longitude(), req.latitude(), req.longitude());
-                double margin = Math.min(req.accuracyM() == null ? 0 : req.accuracyM(), MAX_ACCURACY_MARGIN_M);
-                a.setDistanceM((int) Math.round(d));
-                a.setLocationStatus(d - margin > ref.radiusM() ? LocationStatus.OUT_OF_ZONE : LocationStatus.IN_ZONE);
+        a.setLatitude(lat);
+        a.setLongitude(lon);
+        a.setAccuracyM(accuracy);
+        a.setLocationStatus(locate(ref, lat, lon, accuracy, method, user, kind, t, a));
+        records.save(a);
+        audit.record("ATTENDANCE_" + kind.name(), "User", userId, Map.of("status", a.getLocationStatus().name(),
+                "method", method.name(), "distanceM", a.getDistanceM() == null ? -1 : a.getDistanceM()));
+        return RecordResponse.of(a);
+    }
+
+    /**
+     * Contrôle de la position. Refus : pas de position, position trop imprécise, au-delà du rayon, ou pointage par
+     * position alors que la pharmacie n'a pas de repère. Un QR scanné sans repère est accepté (distance non contrôlée).
+     */
+    private LocationStatus locate(ReferencePoint ref, Double lat, Double lon, Double accuracy, Method method, User user,
+                                  Kind kind, Tenant t, AttendanceRecord a) {
+        if (ref.latitude() == null) {
+            if (method == Method.GPS) {
+                throw new ApiException(ErrorCode.ATTENDANCE_POSITION_REQUIRED,
+                        "Pointage par position indisponible : la position de la pharmacie n'est pas encore enregistrée. "
+                                + "Scannez le QR de la caisse principale, ou demandez au titulaire d'ouvrir Pointage sur la caisse principale.");
+            }
+            return LocationStatus.NO_REFERENCE;
+        }
+        if (lat == null || lon == null) {
+            throw new ApiException(ErrorCode.ATTENDANCE_POSITION_REQUIRED,
+                    "Pointage refusé : votre position est obligatoire. Autorisez la localisation pour ce site dans le navigateur "
+                            + "(et activez la localisation du téléphone), puis réessayez depuis la pharmacie.");
+        }
+        double d = AttendanceQr.distanceMeters(ref.latitude(), ref.longitude(), lat, lon);
+        double acc = accuracy == null ? 0 : accuracy;
+        a.setDistanceM((int) Math.round(d));
+        // loin à coup sûr (même en comptant toute l'imprécision annoncée) : refus pour distance
+        if (d - acc > ref.radiusM() || (acc <= MAX_ACCURACY_M && d > ref.radiusM())) {
+            refusedFar(user, kind, a.getDistanceM(), ref.radiusM(), method, t);
+            throw new ApiException(ErrorCode.ATTENDANCE_OUT_OF_ZONE, "Pointage refusé : vous êtes à " + dist(a.getDistanceM())
+                    + " de la pharmacie (" + ref.radiusM() + " m au plus). Pointez depuis la pharmacie.");
+        }
+        if (acc > MAX_ACCURACY_M) {
+            throw new ApiException(ErrorCode.ATTENDANCE_POSITION_REQUIRED, "Pointage refusé : position trop imprécise (± "
+                    + dist((int) Math.round(acc)) + "). Activez la localisation précise (GPS) du téléphone, attendez quelques "
+                    + "secondes puis réessayez.");
+        }
+        return LocationStatus.IN_ZONE;
+    }
+
+    private final Map<UUID, Instant> lastRefusalAlert = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Tentative refusée de loin : trace dans le journal et alerte du titulaire (une fois par salarié et par demi-heure). */
+    private void refusedFar(User user, Kind kind, int distanceM, int radiusM, Method method, Tenant t) {
+        audit.record("ATTENDANCE_REFUSED", "User", user.getId(), Map.of("kind", kind.name(), "method", method.name(),
+                "distanceM", distanceM, "radiusM", radiusM));
+        Instant now = Instant.now();
+        Instant last = lastRefusalAlert.get(user.getId());
+        if (last != null && last.isAfter(now.minus(REFUSAL_ALERT_EVERY))) {
+            return;
+        }
+        lastRefusalAlert.put(user.getId(), now);
+        String body = (kind == Kind.IN ? "Arrivée" : "Départ") + " de " + user.fullName() + " refusé(e) : pointage tenté à "
+                + dist(distanceM) + " de la pharmacie (" + radiusM + " m au plus).";
+        for (User u : users.findAll()) {
+            boolean owner = u.getStatus() == User.Status.ACTIVE && !u.getId().equals(user.getId())
+                    && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()));
+            if (owner) {
+                notifications.notifyUser(u.getId(), "ATTENDANCE_OUT_OF_ZONE", "Pointage refusé (trop loin)", body,
+                        "/hr?tab=att");
             }
         }
-        records.save(a);
-        audit.record("ATTENDANCE_" + req.kind().name(), "User", userId, Map.of("status", a.getLocationStatus().name(),
-                "distanceM", a.getDistanceM() == null ? -1 : a.getDistanceM()));
-        if (a.getLocationStatus() == LocationStatus.OUT_OF_ZONE || a.getLocationStatus() == LocationStatus.NO_POSITION) {
-            alertOwners(a, t);
-        }
-        return RecordResponse.of(a);
+    }
+
+    private static String dist(int m) {
+        return m >= 1000 ? String.format(java.util.Locale.FRENCH, "%.1f km", m / 1000.0) : m + " m";
     }
 
     /** Codes à 6 chiffres erronés par utilisateur : au-delà de {@value #MAX_CODE_FAILURES} en 10 min, refus. */
@@ -222,26 +324,6 @@ public class AttendanceService {
         if (kind == Kind.OUT && !openToday) {
             throw new ApiException(ErrorCode.ATTENDANCE_SEQUENCE, "Aucune arrivée en cours : pointer l'arrivée");
         }
-    }
-
-    private void alertOwners(AttendanceRecord a, Tenant t) {
-        String what = a.getKind() == Kind.IN ? "Arrivée" : "Départ";
-        String body = a.getLocationStatus() == LocationStatus.NO_POSITION
-                ? what + " de " + a.getUserName() + " pointé sans position GPS"
-                : what + " de " + a.getUserName() + " pointé à " + a.getDistanceM() + " m (rayon " + a.getRadiusM() + " m)";
-        for (User u : users.findAll()) {
-            boolean owner = u.getStatus() == User.Status.ACTIVE
-                    && u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()));
-            if (owner) {
-                notifications.notifyUser(u.getId(), "ATTENDANCE_OUT_OF_ZONE", "Pointage hors zone", body, "/rh/pointages");
-                notifications.queueEmail(t.getId(), "ATTENDANCE_OUT_OF_ZONE", u.getEmail(), "Pointage hors zone – " + t.getName(),
-                        NotificationService.layout("Pointage hors zone", "<p>" + escape(body) + "</p>"));
-            }
-        }
-    }
-
-    private static String escape(String s) {
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     // ------------------------------------------------------------------ consultation
@@ -305,14 +387,38 @@ public class AttendanceService {
 
     @Transactional
     public ReferencePoint setRadius(int radiusM) {
-        if (radiusM < 20 || radiusM > 5000) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Rayon entre 20 et 5 000 m");
+        if (radiusM < MIN_RADIUS_M || radiusM > MAX_RADIUS_M) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Rayon entre " + MIN_RADIUS_M + " et " + MAX_RADIUS_M + " m");
         }
         Tenant t = tenant();
         int old = t.getAttendanceRadiusM();
         t.setAttendanceRadiusM(radiusM);
         tenants.save(t);
         audit.record("ATTENDANCE_RADIUS_CHANGED", "Tenant", t.getId(), Map.of("from", old, "to", radiusM));
+        return referencePoint();
+    }
+
+    /**
+     * Recale le repère sur la position donnée (relevée sur place) : celle du poste de pointage s'il y en a un, sinon
+     * celle de la pharmacie.
+     */
+    @Transactional
+    public ReferencePoint setLocation(LocationRequest req) {
+        Device reference = devices.findByReferenceTrue().orElse(null);
+        if (reference != null) {
+            reference.setLatitude(req.latitude());
+            reference.setLongitude(req.longitude());
+            devices.save(reference);
+            audit.record("ATTENDANCE_REFERENCE_MOVED", "Device", reference.getId(), Map.of("latitude", req.latitude(),
+                    "longitude", req.longitude()));
+        } else {
+            Tenant t = tenant();
+            t.setLatitude(req.latitude());
+            t.setLongitude(req.longitude());
+            tenants.save(t);
+            audit.record("ATTENDANCE_REFERENCE_MOVED", "Tenant", t.getId(), Map.of("latitude", req.latitude(),
+                    "longitude", req.longitude()));
+        }
         return referencePoint();
     }
 

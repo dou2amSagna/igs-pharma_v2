@@ -13,7 +13,10 @@ import lombok.Setter;
 import java.time.Instant;
 import java.util.UUID;
 
-/** Pointage (arrivée ou départ) : contrôlé par le QR tournant de la caisse principale et par le GPS. */
+/**
+ * Pointage (arrivée ou départ) : QR tournant de la caisse principale (ou son code à 6 chiffres) ou position du
+ * téléphone seule, toujours à moins du rayon autorisé (300 m au plus) du poste de pointage ou de la pharmacie.
+ */
 @Getter
 @Setter
 @Entity
@@ -23,6 +26,9 @@ public class AttendanceRecord extends TenantScoped {
     public enum Kind { IN, OUT }
 
     public enum LocationStatus { IN_ZONE, OUT_OF_ZONE, NO_POSITION, NO_REFERENCE }
+
+    /** Moyen de pointage : QR scanné, code à 6 chiffres tapé, ou position du téléphone seule. */
+    public enum Method { QR, CODE, GPS }
 
     @Id
     private UUID id;
@@ -49,6 +55,8 @@ public class AttendanceRecord extends TenantScoped {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private LocationStatus locationStatus;
+    @Enumerated(EnumType.STRING)
+    private Method method;
     @Column(nullable = false)
     private boolean qrVerified;
     private String note;

@@ -41,10 +41,8 @@ route('POST', '/auth/login', async ({ body }) => {
   return sessionFromToken(t);
 });
 
-// Onglet « Personnel » (téléphone + code) : le backend v2 connecte chaque employé avec son identifiant et son mot de passe
-route('POST', '/auth/staff-login', async () => {
-  throw new Error('Sur IGS Pharma v2, chaque employé se connecte avec l\'identifiant pharmacie, son identifiant et son mot de passe (onglet Officine).');
-});
+// Onglet « Personnel » de la connexion : mêmes identifiants (pharmacie, identifiant, mot de passe) que /auth/login,
+// seule la page d'arrivée change (Mon espace)
 
 /**
  * Validation d'un responsable pour une action sensible (prix modifié, remise, annulation) : identifiant + PIN du

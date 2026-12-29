@@ -204,6 +204,13 @@ class WhatsAppAlertIT extends IntegrationTest {
         // essai depuis la console (faux serveur Graph)
         var t = as(null, () -> whatsapp.testPlatform("77 000 00 09"));
         assertThat(t.ok()).as(t.message()).isTrue();
+        // l'essai part par le modèle hello_world (reçu à toute heure), pas en message libre (perdu hors des 24 h)
+        assertThat(t.message()).contains("modèle hello_world");
+        assertThat(CALLS).filteredOn(c -> c.path().endsWith("/messages") && "221770000009".equals(c.body().path("to").asText()))
+                .singleElement().satisfies(c -> {
+            assertThat(c.body().path("type").asText()).isEqualTo("template");
+            assertThat(c.body().path("template").path("name").asText()).isEqualTo("hello_world");
+        });
 
         // type coupé par la pharmacie : rien en file ; compte IGS coupé dans la console : plus rien ne part
         as(owner, () -> whatsapp.save(new WhatsAppService.SettingsRequest(null, null, null, null, null, null, null, null, null,

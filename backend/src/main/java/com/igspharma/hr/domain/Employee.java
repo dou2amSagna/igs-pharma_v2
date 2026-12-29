@@ -128,6 +128,9 @@ public class Employee extends TenantScoped {
     @Column(nullable = false)
     private boolean notifyWhatsapp = true;
     private String notes;
+    /** Fiche créée d'office avec le compte (ou par la reprise des comptes) : le titulaire doit la compléter. */
+    @Column(nullable = false)
+    private boolean toComplete;
     @Column(nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
     @Column(nullable = false)

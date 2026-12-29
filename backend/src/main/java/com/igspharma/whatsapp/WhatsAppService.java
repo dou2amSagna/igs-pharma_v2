@@ -420,7 +420,7 @@ public class WhatsAppService {
                     throw new IllegalStateException(s.error());
                 }
                 messageId = s.messageId();
-                msg += " · message d'essai envoyé au " + to + ("template".equals(s.via()) ? " (modèle hello_world de Meta)" : "");
+                msg += " · message d'essai envoyé au " + to + testSuffix(s);
             }
             result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
                     info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
@@ -623,7 +623,7 @@ public class WhatsAppService {
                     throw new IllegalStateException(sr.error());
                 }
                 messageId = sr.messageId();
-                msg += " · message d'essai envoyé au " + to + ("template".equals(sr.via()) ? " (modèle hello_world de Meta)" : "");
+                msg += " · message d'essai envoyé au " + to + testSuffix(sr);
             }
             result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
                     info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
@@ -980,14 +980,13 @@ public class WhatsAppService {
     }
 
     /**
-     * Message d'essai : texte libre, ou hors de la fenêtre de 24 h le modèle « hello_world » (anglais) que Meta crée
-     * dans chaque compte WhatsApp Business.
+     * Message d'essai : d'abord le modèle « hello_world » (anglais) que Meta crée dans chaque compte WhatsApp Business,
+     * reçu à toute heure. Un message libre n'arrive que si le destinataire a écrit au numéro dans les 24 h : Meta
+     * l'accepte quand même, puis l'abandonne sans le dire à l'appel (erreur 131047, signalée au seul webhook). Le texte
+     * libre ne sert donc qu'en secours, quand le modèle est absent ou refusé, et le résultat le dit.
      */
     private SendResult testMessage(Effective e, String to, String text) {
-        SendResult s = deliver(e, to, text);
-        if (s.ok() || !"window".equals(s.status())) {
-            return s;
-        }
+        String refused;
         try {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("messaging_product", "whatsapp");
@@ -996,9 +995,22 @@ public class WhatsAppService {
             m.put("template", Map.of("name", "hello_world", "language", Map.of("code", "en_US")));
             JsonNode out = graph(e, "/messages", "POST", json(m));
             return new SendResult(true, "sent", out.path("messages").path(0).path("id").asText(null), "template", null);
+        } catch (GraphException ge) {
+            refused = ge.getMessage() + (ge.code == null ? "" : " (code " + ge.code + ")");
         } catch (Exception ex) {
-            return s;
+            refused = ex.getMessage();
         }
+        SendResult s = deliver(e, to, text);
+        return s.ok() ? new SendResult(true, s.status(), s.messageId(), "text", refused) : s;
+    }
+
+    /** Suite du message de test selon la façon dont l'essai est parti (modèle hello_world, ou message libre). */
+    private static String testSuffix(SendResult s) {
+        if ("template".equals(s.via())) {
+            return " (modèle hello_world de Meta, en anglais : il arrive à toute heure)";
+        }
+        return " en message libre, car le modèle hello_world a été refusé" + (s.error() == null ? "" : " : " + s.error())
+                + ". Un message libre n'arrive que si ce numéro a écrit au numéro WhatsApp d'IGS dans les dernières 24 h";
     }
 
     /** Envoi d'un PDF (facture, proforma, ticket) à un client, fichier joint. */

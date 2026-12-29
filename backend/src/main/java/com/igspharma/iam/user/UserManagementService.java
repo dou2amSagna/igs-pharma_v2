@@ -60,6 +60,7 @@ public class UserManagementService {
     private final PermissionResolver resolver;
     private final org.springframework.beans.factory.ObjectProvider<com.igspharma.notification.OwnerAlertService> owners;
     private final org.springframework.beans.factory.ObjectProvider<com.igspharma.whatsapp.WhatsAppService> whatsapp;
+    private final org.springframework.beans.factory.ObjectProvider<com.igspharma.hr.StaffFileService> staffFiles;
 
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> search(String q, User.Status status, Pageable pageable) {
@@ -107,6 +108,8 @@ public class UserManagementService {
         u.setMustChangePassword(true);
         u.setTempPasswordExpiresAt(expires);
         users.save(u);
+        // fiche du personnel créée d'office (Mon espace, pointage) ; titulaires prévenus qu'elle est à compléter
+        staffFiles.ifAvailable(s -> s.ensureFor(u));
         boolean emailSent = sendCredentials(tenant, u, temp, "USER_CREATED");
         boolean waSent = whatsappCredentials(tenant, u, temp, true);
         accountCreatedOwnerEmail(tenant, u);
@@ -257,6 +260,9 @@ public class UserManagementService {
         users.save(u);
         if (status == User.Status.SUSPENDED) {
             refreshTokens.revokeSubject(RefreshToken.Realm.TENANT, u.getId(), "USER_SUSPENDED");
+        } else {
+            // compte suspendu lors de la reprise des fiches (V68) puis réactivé : il reçoit sa fiche à son tour
+            staffFiles.ifAvailable(s -> s.ensureFor(u));
         }
         audit.record(status == User.Status.SUSPENDED ? "USER_SUSPENDED" : "USER_ACTIVATED", "User", u.getId(),
                 Map.of("username", u.getUsername()));

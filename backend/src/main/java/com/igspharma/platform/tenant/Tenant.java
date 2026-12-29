@@ -72,7 +72,7 @@ public class Tenant extends AuditedEntity {
     private Integer maxUsers;
     private Integer maxDevices;
     @Column(name = "attendance_radius_m", nullable = false)
-    private int attendanceRadiusM = 200;
+    private int attendanceRadiusM = 300;
     @Column(name = "offline_max_hours", nullable = false)
     private int offlineMaxHours = 72;
     @Column(nullable = false)

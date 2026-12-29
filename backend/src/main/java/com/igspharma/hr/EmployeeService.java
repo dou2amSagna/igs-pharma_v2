@@ -56,9 +56,10 @@ public class EmployeeService {
             UUID userId, Boolean notifyEmail, Boolean notifyWhatsapp, @Size(max = 1000) String notes) {
     }
 
+    /** @param toComplete fiche créée d'office avec le compte : à compléter par le titulaire (contrat, salaire, identité) */
     public record EmployeeResponse(UUID id, String status, LocalDate exitDate, String exitReason, String username,
                                    String endingSoon, Map<String, Object> availability, List<Employee.Document> documents,
-                                   EmployeeData data, Instant createdAt) {
+                                   EmployeeData data, Instant createdAt, boolean toComplete) {
     }
 
     public record DocumentRequest(@Size(max = 150) String name, @Size(max = 500) String url) {
@@ -151,6 +152,10 @@ public class EmployeeService {
             if (d.paymentAccount() != null) e.setPaymentAccount(blank(d.paymentAccount()));
             if (d.savingsMonthly() != null) e.setSavingsMonthly(d.savingsMonthly());
             if (d.userId() != null) e.setUserId(d.userId());
+        }
+        if (full) {
+            // fiche relue et enregistrée par la RH : elle sort des fiches à compléter
+            e.setToComplete(false);
         }
         e.setUpdatedAt(Instant.now());
         employees.save(e);
@@ -265,6 +270,12 @@ public class EmployeeService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Aucune fiche du personnel n'est reliée à votre compte. Demandez au responsable RH."));
     }
 
+    /** Fiches du personnel créées d'office avec les comptes, que la RH n'a pas encore complétées. */
+    @Transactional(readOnly = true)
+    public long toCompleteCount() {
+        return employees.countByStatusAndToCompleteTrue(Employee.Status.ACTIVE);
+    }
+
     /** Personnel en activité. */
     @Transactional(readOnly = true)
     public List<Employee> active() {
@@ -309,7 +320,7 @@ public class EmployeeService {
                 full ? e.getPaymentAccount() : null, full ? e.getSavingsMonthly() : null, e.getWorkHoursWeek(),
                 e.getPlanningPosts(), e.getWeekTemplate(), e.getUserId(), e.isNotifyEmail(), e.isNotifyWhatsapp(), e.getNotes());
         return new EmployeeResponse(e.getId(), e.getStatus().name(), e.getExitDate(), e.getExitReason(), username, ending,
-                e.getAvailability(), e.getDocuments(), d, e.getCreatedAt());
+                e.getAvailability(), e.getDocuments(), d, e.getCreatedAt(), e.isToComplete());
     }
 
     private static String blank(String s) {

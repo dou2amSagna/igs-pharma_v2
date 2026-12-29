@@ -75,6 +75,12 @@
       <button v-if="session.isAdmin" class="btn ghost" @click="openAccess"><AppIcon name="shield" :size="15" />Accès du personnel</button>
       <label class="chk"><input v-model="showLeft" type="checkbox" @change="loadEmps"> Voir aussi les anciens employés</label>
     </div>
+    <!-- fiches créées d'office avec les comptes de l'équipe (Mon espace, pointage) : à compléter -->
+    <div v-if="emps && todoCount" class="todoBanner" role="status">
+      <AppIcon name="alert" :size="18" />
+      <span><b>{{ todoCount }} fiche{{ todoCount > 1 ? 's' : '' }} du personnel à compléter.</b> Créée{{ todoCount > 1 ? 's' : '' }} avec le compte de la personne (contrat par défaut selon son rôle) : vérifiez le contrat et ajoutez la date d'entrée, le salaire et le CNI, puis enregistrez.</span>
+      <button class="btn sm" :class="fTodo ? 'secondary' : 'primary'" @click="fTodo = !fTodo">{{ fTodo ? 'Voir toutes les fiches' : 'Voir seulement celles-ci' }}</button>
+    </div>
     <div v-if="emps" class="empBar">
       <span class="sumChip">Actifs<b>{{ emps.filter((x) => x.Status === 'Active').length }}</b></span>
       <span v-for="c in contracts" v-show="emps.some((x) => x.ContractType === c && x.Status === 'Active')" :key="c" class="sumChip">{{ c }}<b>{{ emps.filter((x) => x.ContractType === c && x.Status === 'Active').length }}</b></span>
@@ -84,16 +90,15 @@
       <select v-model="fPost" style="width:auto"><option value="">Tous les postes</option><option v-for="x in [...new Set(emps.map((e) => e.Position).filter(Boolean))].sort()" :key="x">{{ x }}</option></select>
     </div>
     <DataTable v-if="emps" :rows="empShown" :columns="empCols" export-name="Personnel" empty-icon="users" empty-text="Aucune fiche : créez la première.">
-      <template #cell-Name="{ row }"><a href="#" @click.prevent="openEmp(row)"><b>{{ row.Name }}</b></a><br><small style="color:var(--muted)">{{ row.Matricule }} · {{ row.EmpCategory }}</small><div v-if="row.EndingSoon" class="pill warn" style="margin-top:3px">{{ row.EndingSoon }}</div></template>
+      <template #cell-Name="{ row }"><a href="#" @click.prevent="openEmp(row)"><b>{{ row.Name }}</b></a><br><small style="color:var(--muted)">{{ row.Matricule }} · {{ row.EmpCategory }}</small><div v-if="row.ToComplete && row.Status === 'Active'" class="pill warn" style="margin-top:3px">fiche à compléter</div><div v-if="row.EndingSoon" class="pill warn" style="margin-top:3px">{{ row.EndingSoon }}</div></template>
       <template #cell-BaseSalary="{ value }">{{ value === undefined ? '—' : m(value) }}</template>
       <template #cell-Status="{ row }"><span class="pill" :class="row.Status === 'Active' ? 'ok' : ''">{{ row.Status === 'Active' ? 'Actif' : 'Sorti le ' + fmtDate(row.ExitDate) }}</span></template>
-      <template #cell-Username="{ row }"><span v-if="row.Username && !row.HasPhoneAccess" class="pill">compte {{ row.Username }}</span><span v-if="row.HasPhoneAccess" class="pill ok">accès téléphone</span><span v-if="row.HasPin" class="pill" style="margin-left:3px">code pointage</span></template>
+      <template #cell-Username="{ row }"><span v-if="row.Username" class="pill ok">compte {{ row.Username }}</span><span v-else-if="row.Status === 'Active'" class="pill">sans compte</span></template>
       <template #actions="{ row }">
         <button class="rowBtn" title="Voir la fiche" @click="viewEmp(row)"><AppIcon name="eye" :size="14" /></button>
         <button v-if="W" class="rowBtn" title="Modifier" @click="openEmp(row)"><AppIcon name="edit" :size="14" /></button>
         <template v-if="W && row.Status === 'Active'">
-          <button v-if="full" class="rowBtn" title="Accès Mon espace par téléphone" @click="phoneAccess(row)"><AppIcon name="pos" :size="14" /></button>
-          <button class="rowBtn" title="Code de pointage" @click="setPin(row)"><AppIcon name="lock" :size="14" /></button>
+          <button class="rowBtn" title="Accès à Mon espace (pointage, planning…)" @click="meAccess(row)"><AppIcon name="pos" :size="14" /></button>
           <button class="rowBtn" title="Disponibilités" @click="openAvail(row)"><AppIcon name="calendar" :size="14" /></button>
           <button class="rowBtn" title="Contrats de travail" @click="openContracts(row)"><AppIcon name="list" :size="14" /></button>
           <button class="rowBtn" title="Documents" @click="docs = row"><AppIcon name="bill" :size="14" /></button>
@@ -494,11 +499,10 @@
 
   <!-- cadre du pointage -->
   <AppModal v-if="clockOpen" title="Cadre du pointage" icon="clock" @close="clockOpen = false">
-    <label class="chk"><input v-model="clock.enabled" type="checkbox"> Activer le pointage (au poste, avec un code)</label><br>
-    <label class="chk" style="margin-top:8px"><input v-model="clock.phone" type="checkbox"> Autoriser le téléphone (Mon espace, position vérifiée au moment du pointage)</label>
-    <div class="field" style="margin-top:10px"><label>Position de la pharmacie</label><div class="rowFlex"><span>{{ clock.lat ? clock.lat.toFixed(5) + ', ' + clock.lng.toFixed(5) : 'non enregistrée' }}</span><button class="btn secondary sm" @click="here">Enregistrer la position (sur place)</button></div></div>
-    <div class="field"><label>Rayon</label><select v-model.number="clock.radius"><option :value="100">100 m</option><option :value="150">150 m</option><option :value="300">300 m</option><option :value="500">500 m</option></select></div>
-    <p class="fHint">Un pointage n'est jamais refusé : hors de la pharmacie ou sans position, il est noté et signalé. Seule la distance est gardée, jamais la position de la personne.</p>
+    <p class="fHint" style="margin-top:0">Chacun pointe depuis son téléphone (Mon espace) : en scannant le QR code de la caisse principale (ou son code à 6 chiffres), ou avec sa seule position. Dans les deux cas la position est obligatoire et doit être dans le rayon.</p>
+    <div class="field" style="margin-top:10px"><label>Repère de la pharmacie</label><div class="rowFlex" style="flex-wrap:wrap"><span>{{ clock.lat !== null && clock.lat !== undefined ? clock.lat.toFixed(5) + ', ' + clock.lng.toFixed(5) : 'non enregistré' }}<small v-if="clock.source" style="color:var(--muted)"> · {{ clock.source === 'DEVICE' ? 'poste de la caisse principale' : clock.source === 'PHARMACY' ? 'position de la pharmacie' : '' }}</small><small v-if="clock.moved" style="color:var(--warn-ink)"> · nouvelle position, à enregistrer</small></span><button class="btn secondary sm" @click="here">Relever ma position (à faire sur place)</button></div></div>
+    <div class="field"><label>Rayon autorisé</label><select v-model.number="clock.radius"><option :value="100">100 m</option><option :value="150">150 m</option><option :value="200">200 m</option><option :value="300">300 m (au plus)</option></select></div>
+    <p class="fHint">Hors du rayon, sans position ou avec une position trop imprécise, le pointage est refusé et vous êtes prévenu(e). Seule la distance est gardée, jamais la position de la personne. Un téléphone sans localisation : ajoutez le pointage à la main (« Ajouter un pointage »).</p>
     <template #footer><button class="btn primary" @click="saveClock">Enregistrer</button></template>
   </AppModal>
   <!-- embauche : fiche + contrat de travail, contrôles du Code du travail -->
@@ -681,7 +685,7 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import SeriesChart from '../components/charts/SeriesChart.vue';
 import HBars from '../components/charts/HBars.vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AppModal from '../components/AppModal.vue';
@@ -692,7 +696,7 @@ import ComboBox from '../components/ComboBox.vue';
 import DataTable from '../components/DataTable.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
-import { api } from '../api.js';
+import { api, getTenant } from '../api.js';
 import { money, num, fmtNum, fmtDate, todayStr, addDays, assetUrl, fileToBase64 } from '../utils/format.js';
 import { printPayslip, periodLabel, printDoc, numberToWords } from '../utils/print.js';
 import { docHead } from '../utils/docDesign.js';
@@ -702,6 +706,7 @@ import { printContract, printCertificate } from '../utils/contractDoc.js';
 const session = useSession();
 const ui = useUi();
 const route = useRoute();
+const router = useRouter();
 const m = (v) => money(v, session.settings);
 const full = computed(() => session.has('hr'));
 const W = computed(() => session.canWrite('hr') || session.canWrite('hrstaff'));
@@ -936,34 +941,26 @@ async function saveEmp() {
   if (full.value && !(num(e.BaseSalary) >= 0)) { ui.toast('Salaire invalide.', true); return; }
   const wt = {}; for (let d = 1; d <= 7; d++) if (tpl[d].s && tpl[d].e) wt[d] = [[tpl[d].s, tpl[d].e]];
   const r = await ui.run('Enregistrement...', () => api.post('/hr/employees', { ...e, WeekTemplate: wt, Parts: num(e.Parts), MinCategorySalary: num(e.MinCategorySalary) }));
-  if (r) { ui.toast('Fiche enregistrée.'); emp.value = null; loadEmps(); }
+  if (r) { ui.toast('Fiche enregistrée.'); emp.value = null; loadEmps(); if (staffOk.value) loadAlerts(); window.dispatchEvent(new Event('hr-todo')); }
 }
-async function setPin(row) {
-  const v = await ui.prompt('Code de pointage · ' + row.Name, 'Code de 4 à 6 chiffres (jamais réaffiché : donnez-le à la personne seule)', '', { type: 'password' });
-  if (!v) return;
-  const r = await ui.run('Enregistrement...', () => api.post('/hr/employees', { EmployeeID: row.EmployeeID, FirstName: row.FirstName, LastName: row.LastName, Pin: v }));
-  if (r) { ui.toast('Code de pointage enregistré.'); loadEmps(); }
-}
-async function phoneAccess(row) {
-  if (row.HasPhoneAccess) {
-    const ch = await ui.ask({ title: 'Accès par téléphone · ' + row.Name, icon: 'pos', message: 'Numéro : <b>' + row.PhoneLogin + '</b>', buttons: [{ label: 'Fermer', value: null, cls: 'secondary' }, { label: 'Retirer l\'accès', value: 'del', cls: 'danger' }, { label: 'Changer le numéro', value: 'num', cls: 'secondary' }, { label: 'Nouveau code', value: 'new', cls: 'primary' }] });
-    if (ch === 'del') { if (await ui.run('Retrait...', () => api.del('/hr/employees/' + row.EmployeeID + '/phone'))) { ui.toast('Accès retiré.'); loadEmps(); } return; }
-    if (ch === 'new') return createAccess(row, row.PhoneLogin);
-    if (ch === 'num') { const v = await ui.prompt('Changer le numéro', 'Nouveau numéro', row.PhoneLogin); if (v) createAccess(row, v); }
+/**
+ * Accès à Mon espace : la personne se connecte avec le code de la pharmacie, son identifiant et son mot de passe
+ * (onglet « Personnel » de la connexion). Sans compte : créez-le dans Administration › Équipe et droits, la fiche s'y relie.
+ */
+async function meAccess(row) {
+  const code = getTenant();
+  const url = location.origin + '/login?espace=personnel' + (code ? '&pharmacie=' + encodeURIComponent(code) : '');
+  if (!row.Username) {
+    const ch = await ui.ask({ title: 'Mon espace · ' + row.Name, icon: 'pos', message: 'Cette fiche n\'est reliée à aucun compte IGS Pharma.<br><br>Créez le compte de la personne dans <b>Administration › Équipe et droits</b> (même numéro de téléphone ou même nom) : la fiche s\'y relie toute seule. Ou choisissez un compte existant dans la fiche, champ « Compte IGS Pharma ».',
+      buttons: [{ label: 'Fermer', value: null, cls: 'secondary' }, ...(session.has('users') ? [{ label: 'Créer le compte', value: 'team', cls: 'primary' }] : [])] });
+    if (ch === 'team') router.push({ path: '/admin', query: { tab: 'team' } });
     return;
   }
-  const v = await ui.prompt('Créer l\'accès à Mon espace', 'Numéro de téléphone de ' + row.Name, row.Phone || '', { type: 'tel' });
-  if (v) createAccess(row, v);
-}
-async function createAccess(row, phone) {
-  const r = await ui.run('Création...', () => api.post('/hr/employees/' + row.EmployeeID + '/phone', { phone }));
-  if (!r) return;
-  loadEmps();
-  const ch = await ui.ask({ title: 'À remettre à ' + r.name, icon: 'pos', message: `Montré une seule fois :<br><br>Site : <b>${location.origin}</b><br>Onglet « Personnel »<br>Numéro : <b>${r.phone}</b><br>Code de première connexion : <b style="font-size:20px;letter-spacing:3px">${r.code}</b><br><br>À sa première connexion, la personne choisit son propre code.`,
+  const ch = await ui.ask({ title: 'Mon espace · ' + row.Name, icon: 'pos', message: `Sur son téléphone : <b>${location.origin}</b>, onglet <b>« Personnel »</b>.<br><br>Code pharmacie : <b>${code || '(celui de la pharmacie)'}</b><br>Identifiant : <b>${row.Username}</b><br>Mot de passe : le sien (mot de passe oublié : le réinitialiser dans Administration › Équipe et droits).<br><br>Dans Mon espace : pointer son arrivée et son départ (QR de la caisse principale ou sa position, à ${(clock.value && clock.value.radius) || 300} m au plus de la pharmacie), son planning, ses congés, ses bulletins, ses avances.`,
     buttons: [{ label: 'Fermer', value: null, cls: 'secondary' }, { label: 'Imprimer la fiche', value: 'print', cls: 'primary' }] });
   if (ch === 'print') printDoc(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mon espace</title><style>body{font-family:Arial;padding:30px;max-width:640px;margin:auto}h1{color:#1B475D}.box{border:2px solid #1B475D;border-radius:12px;padding:16px;margin:16px 0;font-size:16px;line-height:1.8}li{margin:6px 0}</style></head><body>
-    ${docHead(session.settings, 'report', 'Mon espace')}<p>Pour <b>${r.name}</b></p><div class="box">Site : <b>${location.origin}</b><br>Onglet : <b>Personnel</b><br>Numéro : <b>${r.phone}</b><br>Code de première connexion : <b>${r.code}</b></div>
-    <ol><li>Ouvrez le site sur votre téléphone, onglet « Personnel ».</li><li>Tapez votre numéro et ce code, puis choisissez votre propre code à 6 chiffres.</li><li>Dans Mon espace : votre planning, vos congés, vos bulletins, vos avances, votre épargne${clock.value && clock.value.phone ? ', et le bouton « Pointer mon arrivée / mon départ »' : ''}.</li></ol><p style="color:#777">Gardez votre code pour vous. Code oublié : demandez un nouveau code au responsable.</p></body></html>`);
+    ${docHead(session.settings, 'report', 'Mon espace')}<p>Pour <b>${row.Name}</b></p><div class="box">Site : <b>${location.origin}</b><br>Onglet : <b>Personnel</b><br>Code pharmacie : <b>${code}</b><br>Identifiant : <b>${row.Username}</b><br>Mot de passe : le vôtre</div>
+    <ol><li>Ouvrez le site sur votre téléphone (lien direct : ${url}), onglet « Personnel ».</li><li>Tapez le code de la pharmacie, votre identifiant et votre mot de passe.</li><li>Dans Mon espace : « Pointer mon arrivée / mon départ » en scannant le QR code de la caisse principale, ou « avec ma position » (autorisez la localisation ; à ${(clock.value && clock.value.radius) || 300} m au plus de la pharmacie). Puis votre planning, vos congés, vos bulletins, vos avances et votre épargne.</li></ol><p style="color:#777">Gardez votre mot de passe pour vous. Mot de passe oublié : demandez-en un nouveau au responsable.</p></body></html>`);
 }
 /* planning du mois */
 const planView = ref('week');
@@ -1044,8 +1041,10 @@ function printMonth() {
 }
 
 /* employés : filtres, voir, dupliquer, supprimer, réintégrer */
-const fContract = ref(''), fCategory = ref(''), fPost = ref('');
-const empShown = computed(() => (emps.value || []).filter((e) => (!fContract.value || e.ContractType === fContract.value) && (!fCategory.value || e.EmpCategory === fCategory.value) && (!fPost.value || e.Position === fPost.value)));
+const fContract = ref(''), fCategory = ref(''), fPost = ref(''), fTodo = ref(route.query.todo === '1');
+watch(() => route.query.todo, (v) => { fTodo.value = v === '1'; });
+const todoCount = computed(() => (emps.value || []).filter((e) => e.ToComplete && e.Status === 'Active').length);
+const empShown = computed(() => (emps.value || []).filter((e) => (!fTodo.value || (e.ToComplete && e.Status === 'Active')) && (!fContract.value || e.ContractType === fContract.value) && (!fCategory.value || e.EmpCategory === fCategory.value) && (!fPost.value || e.Position === fPost.value)));
 const empView = ref(null);
 function editFromView() { const r0 = (emps.value || []).find((x) => x.EmployeeID === empView.value.employee.EmployeeID) || empView.value.employee; empView.value = null; openEmp(r0); }
 async function viewEmp(row) { const r = await ui.run('Fiche...', () => api.get('/hr/employees/' + encodeURIComponent(row.EmployeeID) + '/detail')); if (r) empView.value = r; }
@@ -1166,7 +1165,11 @@ async function punchDlg(p) {
 async function verify(p) { if (await ui.run('Vérification...', () => api.post('/hr/punches/' + p.id + '/verify'))) { loadAtt(); loadAlerts(); } }
 function here() {
   if (!navigator.geolocation) { ui.toast('Ce navigateur ne donne pas la position.', true); return; }
-  navigator.geolocation.getCurrentPosition((pos) => { clock.value.lat = pos.coords.latitude; clock.value.lng = pos.coords.longitude; ui.toast(`Position relevée (précision ${Math.round(pos.coords.accuracy)} m) : enregistrez.`); }, () => ui.toast('Position refusée ou introuvable.', true), { enableHighAccuracy: true, timeout: 15000 });
+  navigator.geolocation.getCurrentPosition((pos) => {
+    if (pos.coords.accuracy > 100) { ui.toast(`Position trop imprécise (${Math.round(pos.coords.accuracy)} m) : rapprochez-vous d'une fenêtre ou activez le GPS, puis recommencez.`, true); return; }
+    clock.value = { ...clock.value, lat: pos.coords.latitude, lng: pos.coords.longitude, moved: true };
+    ui.toast(`Position relevée (précision ${Math.round(pos.coords.accuracy)} m) : enregistrez.`);
+  }, () => ui.toast('Position refusée ou introuvable.', true), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
 }
 async function saveClock() { const r = await ui.run('Enregistrement...', () => api.post('/hr/clock-settings', clock.value)); if (r) { clock.value = r.clock; clockOpen.value = false; ui.toast('Cadre du pointage enregistré.'); loadAtt(); } }
 
@@ -1281,6 +1284,8 @@ function simulate() { clearTimeout(simT); simT = setTimeout(async () => { try { 
 </script>
 
 <style scoped>
+.todoBanner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; padding: 10px 14px; border-radius: 12px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13.5px; }
+.todoBanner span { flex: 1 1 320px; }
 .viewSwitch { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--softer); border: 1px solid var(--line); margin-bottom: 10px; }
 .viewSwitch button { border: none; background: transparent; padding: 6px 16px; border-radius: 9px; font-weight: 700; cursor: pointer; color: var(--ink); }
 .viewSwitch button.on { background: var(--brand); color: #fff; }

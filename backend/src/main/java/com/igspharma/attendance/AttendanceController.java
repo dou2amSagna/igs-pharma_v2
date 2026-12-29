@@ -31,13 +31,13 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/attendance")
 @RequiredArgsConstructor
-@Tag(name = "Pointage", description = "Pointage géolocalisé avec QR tournant de la caisse principale")
+@Tag(name = "Pointage", description = "Pointage géolocalisé : QR tournant de la caisse principale ou position du téléphone, à 300 m au plus")
 @SecurityRequirement(name = "bearer")
 public class AttendanceController {
 
     private final AttendanceService service;
 
-    public record RadiusRequest(@Min(20) @Max(5000) int radiusM) {
+    public record RadiusRequest(@Min(AttendanceService.MIN_RADIUS_M) @Max(AttendanceService.MAX_RADIUS_M) int radiusM) {
     }
 
     @Operation(summary = "QR de pointage (caisse principale uniquement, renouvelé toutes les 30 s)")
@@ -47,13 +47,22 @@ public class AttendanceController {
         return service.currentQr(deviceId);
     }
 
-    @Operation(summary = "Pointer l'arrivée ou le départ (QR scanné + position GPS)")
+    @Operation(summary = "Pointer l'arrivée ou le départ (QR scanné ou code à 6 chiffres + position obligatoire, 300 m au plus)")
     @PostMapping("/check")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('PERM_attendance:self')")
     public AttendanceService.RecordResponse check(@Valid @RequestBody AttendanceService.CheckRequest req,
                                                   @RequestHeader(value = "X-Device-Id", required = false) UUID deviceId) {
         return service.check(req, deviceId, CurrentUser.jwt().getClaimAsString(Claims.CHANNEL));
+    }
+
+    @Operation(summary = "Pointer l'arrivée ou le départ avec la position du téléphone seule (300 m au plus)")
+    @PostMapping("/check-position")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('PERM_attendance:self')")
+    public AttendanceService.RecordResponse checkByPosition(@Valid @RequestBody AttendanceService.PositionCheckRequest req,
+                                                            @RequestHeader(value = "X-Device-Id", required = false) UUID deviceId) {
+        return service.checkByPosition(req, deviceId, CurrentUser.jwt().getClaimAsString(Claims.CHANNEL));
     }
 
     @Operation(summary = "Mes pointages")
@@ -93,10 +102,17 @@ public class AttendanceController {
         return service.referencePoint();
     }
 
-    @Operation(summary = "Modifier le rayon autorisé (200 m par défaut)")
+    @Operation(summary = "Modifier le rayon autorisé (300 m par défaut et au plus)")
     @PutMapping("/radius")
     @PreAuthorize("hasAuthority('PERM_settings:write')")
     public AttendanceService.ReferencePoint radius(@Valid @RequestBody RadiusRequest req) {
         return service.setRadius(req.radiusM());
+    }
+
+    @Operation(summary = "Recaler le repère du pointage sur la position relevée sur place (poste de pointage, sinon pharmacie)")
+    @PutMapping("/location")
+    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    public AttendanceService.ReferencePoint location(@Valid @RequestBody AttendanceService.LocationRequest req) {
+        return service.setLocation(req);
     }
 }

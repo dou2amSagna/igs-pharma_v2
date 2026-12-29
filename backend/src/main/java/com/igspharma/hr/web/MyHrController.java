@@ -32,7 +32,10 @@ import java.util.List;
 import java.util.UUID;
 import java.util.Map;
 
-/** Espace personnel : chaque salarié connecté ne voit et ne modifie que sa propre fiche (planning publié, demandes). */
+/**
+ * Espace personnel : chaque salarié connecté ne voit et ne modifie que sa propre fiche (planning publié, demandes,
+ * pointage). Chaque compte d'une pharmacie a sa fiche, créée d'office avec le compte (voir StaffFileService).
+ */
 @RestController
 @RequestMapping("/api/v1/me")
 @RequiredArgsConstructor
@@ -50,6 +53,7 @@ public class MyHrController {
     private final AdvanceService advances;
     private final PayrollService payroll;
     private final HrAttendanceService attendance;
+    private final com.igspharma.attendance.AttendanceService clock;
 
     @Operation(summary = "Mon espace : fiche, solde de congés, heures du mois, congés, avances, épargne, bulletins")
     @GetMapping("/hr")
@@ -84,6 +88,12 @@ public class MyHrController {
         out.put("payslips", payroll.slipsOf(e.getId()));
         out.put("planning", planning.publishedFor(e.getId(), today.with(java.time.DayOfWeek.MONDAY), today.with(java.time.DayOfWeek.MONDAY).plusDays(13)));
         out.put("holidays", holidays.confirmedBetween(today, today.plusDays(60)));
+        // pointage : QR de la caisse principale ou position du téléphone, dans le rayon du repère
+        var ref = clock.referencePoint();
+        Map<String, Object> ck = new LinkedHashMap<>();
+        ck.put("radiusM", ref.radiusM());
+        ck.put("reference", ref.source());
+        out.put("clock", ck);
         return out;
     }
 
