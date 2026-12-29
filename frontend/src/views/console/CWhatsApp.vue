@@ -93,8 +93,9 @@
           <tbody><tr v-for="t in (s.templates || [])" :key="t.name">
             <td><b class="cxMono">{{ t.name }}</b><small class="sub">{{ t.title }} · {{ t.category === 'AUTHENTICATION' ? 'Authentification (copier le code)' : 'Utilitaire' }}{{ t.header === 'DOCUMENT' ? ' · en-tête : document' : '' }}</small></td>
             <td><span class="tpl">{{ t.body }}</span><small class="sub">Exemples : {{ t.examples.map((x, i) => '{' + '{' + (i + 1) + '}' + '} ' + x).join(' · ') }}</small></td>
-            <td><span class="cxPill" :class="{ APPROVED: 'ok', REJECTED: 'bad', PENDING: 'warn', PAUSED: 'warn' }[t.metaStatus]">{{ TPL[t.metaStatus] || (t.metaStatus ? t.metaStatus : (s.templateCheckedAt ? 'absent' : '—')) }}</span>
-              <small v-if="t.metaCategory && t.metaCategory !== (t.category || 'UTILITY')" class="err">catégorie {{ t.metaCategory }}</small></td>
+            <td><span class="cxPill" :class="{ APPROVED: 'ok', REJECTED: 'bad', MISMATCH: 'bad', PENDING: 'warn', PAUSED: 'warn' }[t.metaStatus]">{{ TPL[t.metaStatus] || (t.metaStatus ? t.metaStatus : (s.templateCheckedAt ? 'absent' : '—')) }}</span>
+              <small v-if="t.metaCategory && t.metaCategory !== (t.category || 'UTILITY')" class="err">catégorie {{ t.metaCategory }}</small>
+              <small v-if="t.metaIssue" class="err">{{ t.metaIssue }}</small></td>
             <td><button class="cxLink" @click="copy(t.body)">Copier</button></td></tr></tbody></table></div>
       </div>
 
@@ -121,7 +122,7 @@ import { fd } from './fmt.js';
 
 const ui = useUi();
 const STATUS = { SENT: 'envoyé', PENDING: 'en attente', FAILED: 'en échec', SKIPPED: 'ignoré' };
-const TPL = { APPROVED: 'approuvé', PENDING: 'en examen', REJECTED: 'refusé', PAUSED: 'en pause', DISABLED: 'désactivé' };
+const TPL = { APPROVED: 'approuvé', PENDING: 'en examen', REJECTED: 'refusé', PAUSED: 'en pause', DISABLED: 'désactivé', MISMATCH: 'approuvé, non conforme' };
 const ov = ref(null), f = ref({}), token = ref(''), clearToken = ref(false), testTo = ref(''), busy = ref(false), result = ref(null), pin = ref('');
 const appSecret = ref(''), clearAppSecret = ref(false), coex = ref(true), signup = ref(null), created = ref(null);
 const s = computed(() => (ov.value ? ov.value.settings : {}));

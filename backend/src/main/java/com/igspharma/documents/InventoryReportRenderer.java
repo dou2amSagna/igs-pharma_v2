@@ -13,8 +13,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+
+import static com.igspharma.documents.ReportParts.*;
 
 /**
  * PDF du rapport d'inventaire (modèle {@code inventory-report}), au format des rapports choisi dans
@@ -24,8 +25,6 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 public class InventoryReportRenderer {
-
-    private static final Map<String, String> BAR = Map.of("EXPIRED", "#b91c1c", "M3", "#ea580c", "M6", "#d97706", "NONE", "#9ca3af");
 
     private final PdfService pdf;
     private final DocumentHeader header;
@@ -98,52 +97,8 @@ public class InventoryReportRenderer {
                 row("Excédents (au prix de cession)", f.money(lng(gaps.get("surplusValue"))), false),
                 row("Écart net de l'inventaire", f.money(lng(gaps.get("totalValueDiff"))), true)));
 
-        // péremptions : barres proportionnelles à la valeur (ou aux boîtes, sans prix de cession)
-        boolean byValue = lng(fig.get("costValue")) > 0;
-        List<Map<String, Object>> buckets = list(exp.get("buckets"));
-        double max = buckets.stream().mapToDouble(b -> num(b.get(byValue ? "pctValue" : "pctQty"))).max().orElse(0);
-        List<Map<String, Object>> bars = new ArrayList<>();
-        for (Map<String, Object> b : buckets) {
-            double p = num(b.get(byValue ? "pctValue" : "pctQty"));
-            Map<String, Object> r = new LinkedHashMap<>();
-            r.put("label", text(b.get("label")));
-            r.put("lots", f.money(lng(b.get("lots"))));
-            r.put("qty", qty(b.get("quantity")));
-            r.put("value", f.money(lng(b.get("cost"))));
-            r.put("pct", pct(p));
-            r.put("width", max > 0 ? Math.max(p > 0 ? 1 : 0, Math.round(p / max * 100)) : 0);
-            r.put("color", BAR.getOrDefault(text(b.get("key")), h.color()));
-            bars.add(r);
-        }
-        m.put("bars", bars);
-        m.put("barBasis", byValue ? "Part de la valeur au prix de cession" : "Part des boîtes comptées");
-        List<String> stats = new ArrayList<>();
-        if (soonPct != null) {
-            stats.add(pct(soonPct) + " du stock compté (" + f.money(lng(exp.get("within6Cost"))) + " " + cur + " au prix de cession, "
-                    + f.money(lng(exp.get("within6Public"))) + " " + cur + " au prix public) est périmé ou se périme dans les 6 mois.");
-        }
-        if (lng(exp.get("expiredLots")) > 0) {
-            stats.add(plural(lng(exp.get("expiredLots")), "lot compté est déjà périmé", "lots comptés sont déjà périmés") + " : "
-                    + f.money(lng(exp.get("expiredCost"))) + " " + cur + " au prix de cession, à retirer de la vente.");
-        }
-        if (exp.get("nextExpiry") != null) {
-            stats.add("Prochaine péremption : " + f.date(LocalDate.parse(text(exp.get("nextExpiry")))) + ".");
-        }
-        if (exp.get("averageMonths") != null) {
-            stats.add("Durée de vie restante moyenne (pondérée par la valeur) : " + dec(exp.get("averageMonths"), 1) + " mois.");
-        }
-        if (lng(exp.get("undatedLots")) > 0) {
-            stats.add(plural(lng(exp.get("undatedLots")), "lot n'a pas de date de péremption", "lots n'ont pas de date de péremption") + ".");
-        }
-        m.put("expiryStats", stats);
-        List<List<Object>> soon = new ArrayList<>();
-        for (Map<String, Object> s : list(exp.get("soon"))) {
-            soon.add(List.of(text(s.get("name")), s.get("lot") == null ? "-" : text(s.get("lot")), f.date(LocalDate.parse(text(s.get("expiry")))),
-                    qty(s.get("quantity")), f.money(lng(s.get("cost")))));
-        }
-        m.put("soon", soon);
-        long soonCount = lng(exp.get("soonCount"));
-        m.put("soonMore", soonCount > soon.size() ? "… et " + (soonCount - soon.size()) + " autre(s) lot(s) à écouler dans les 6 mois." : null);
+        // péremptions : barres proportionnelles à la valeur (ou aux boîtes, sans prix de cession), même section que le rapport de stock
+        ReportParts.expiry(m, exp, lng(fig.get("costValue")) > 0, f, cur, h.color(), ReportParts.Words.COUNTED);
 
         // comparaison (inventaire global)
         String source = text(cmp.get("source"));
@@ -219,71 +174,5 @@ public class InventoryReportRenderer {
         List<String> counters = strings(fig.get("counterNames"));
         m.put("counters", counters.isEmpty() ? null : String.join(", ", counters));
         return pdf.render("inventory-report", m);
-    }
-
-    private static Map<String, Object> kpi(String label, String value, String sub) {
-        Map<String, Object> k = new LinkedHashMap<>();
-        k.put("label", label);
-        k.put("value", value);
-        k.put("sub", sub);
-        return k;
-    }
-
-    private static List<Object> row(String label, String value, boolean bold) {
-        return List.of(label, value, bold);
-    }
-
-    private static String plural(long n, String one, String many) {
-        return String.format(Locale.FRANCE, "%,d", n).replace(' ', ' ').replace(' ', ' ') + " " + (n > 1 ? many : one);
-    }
-
-    /** Boîtes : entier sans décimale, sinon une décimale (12,5). */
-    private static String qty(Object o) {
-        double v = num(o);
-        if (Math.abs(v - Math.rint(v)) < 0.05) {
-            return String.format(Locale.FRANCE, "%,d", Math.round(v)).replace(' ', ' ').replace(' ', ' ');
-        }
-        return dec(v, 1);
-    }
-
-    private static String dec(Object o, int digits) {
-        return String.format(Locale.FRANCE, "%,." + digits + "f", num(o)).replace(' ', ' ').replace(' ', ' ');
-    }
-
-    private static String pct(Object o) {
-        return dec(o, 1) + " %";
-    }
-
-    private static double num(Object o) {
-        return o instanceof Number n ? n.doubleValue() : 0;
-    }
-
-    private static long lng(Object o) {
-        return o instanceof Number n ? Math.round(n.doubleValue()) : 0;
-    }
-
-    private static String text(Object o) {
-        return o == null ? "" : o.toString();
-    }
-
-    private static Instant instant(Object o) {
-        return o == null ? null : Instant.parse(o.toString());
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> map(Object o) {
-        return o instanceof Map<?, ?> mm ? (Map<String, Object>) mm : Map.of();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> list(Object o) {
-        if (!(o instanceof List<?> l)) {
-            return List.of();
-        }
-        return l.stream().filter(x -> x instanceof Map<?, ?>).map(x -> (Map<String, Object>) x).toList();
-    }
-
-    private static List<String> strings(Object o) {
-        return o instanceof List<?> l ? l.stream().filter(x -> x != null).map(Object::toString).toList() : List.of();
     }
 }

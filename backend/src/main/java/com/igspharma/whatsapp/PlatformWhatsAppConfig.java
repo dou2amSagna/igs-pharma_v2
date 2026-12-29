@@ -142,7 +142,7 @@ public class PlatformWhatsAppConfig {
                 r == null || r.get("updated_at") == null ? null : ((Timestamp) r.get("updated_at")).toInstant(),
                 r == null ? null : (String) r.get("updated_by"), r == null ? blank(props.whatsapp().wabaId()) : (String) r.get("waba_id"),
                 r == null || r.get("template_checked_at") == null ? null : ((Timestamp) r.get("template_checked_at")).toInstant(),
-                WhatsAppService.templateViews(statusOf(r, "status"), statusOf(r, "category")),
+                WhatsAppService.templateViews(statusOf(r, "status"), statusOf(r, "category"), statusOf(r, "issue")),
                 r == null ? null : (String) r.get("app_id"), r == null ? null : (String) r.get("signup_config_id"),
                 r != null && r.get("app_secret_enc") != null, r == null ? null : (String) r.get("business_id"),
                 r != null && Boolean.TRUE.equals(r.get("coexistence")),
@@ -222,7 +222,7 @@ public class PlatformWhatsAppConfig {
         }
     }
 
-    /** Enregistre le statut des modèles relu chez Meta (nom -> {status, category}). */
+    /** Enregistre le statut des modèles relu chez Meta (nom -> {status, category, issue éventuel}). */
     @Transactional
     public void recordTemplates(Map<String, Map<String, String>> status) {
         jdbc.update("insert into platform_whatsapp (id) values (1) on conflict (id) do nothing");

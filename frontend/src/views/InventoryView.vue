@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="Gestion des stocks" sub="Quantités par lot (FEFO), stock au rayon et en réserve, transferts, écarts constatés, mouvements, audit d'un produit et ventes hors stock.">
+  <PageHead title="Gestion des stocks" sub="Quantités par lot (FEFO), statistiques et péremptions (rapport PDF sur une période), stock au rayon et en réserve, transferts, écarts constatés, mouvements, audit d'un produit et ventes hors stock.">
     <button v-if="session.canWrite('inventory')" class="btn primary" @click="openAdjust()"><AppIcon name="updown" :size="15" />Mouvement de stock</button>
     <button v-if="session.canWrite('inventory')" class="btn secondary" title="Recompter un produit au rayon avec un téléphone : le stock devient ce compte" @click="phoneAdjOpen = true"><AppIcon name="phone" :size="15" />Ajuster le stock</button>
     <button class="btn secondary" @click="zonesOpen = true"><AppIcon name="layers" :size="15" />Rayons</button>
@@ -12,6 +12,7 @@
 
   <div class="tabs">
     <button :class="{ on: tab === 'stock' }" @click="tab = 'stock'">Tous les produits</button>
+    <button :class="{ on: tab === 'stats' }" @click="tab = 'stats'">Statistiques et péremptions</button>
     <button :class="{ on: tab === 'shelf' }" @click="tab = 'shelf'">Stock rayon</button>
     <button :class="{ on: tab === 'reserve' }" @click="tab = 'reserve'">Stock réserve<span v-if="sum && sum.productsInReserve" class="pill" style="margin-left:6px">{{ sum.productsInReserve }}</span></button>
     <button :class="{ on: tab === 'transfers' }" @click="tab = 'transfers'">Historique des transferts</button>
@@ -97,6 +98,7 @@
     </DataTable>
   </template>
 
+  <StockStatsTab v-if="tab === 'stats'" />
   <ShelfReserveTab v-if="tab === 'shelf'" where="shelf" @changed="loadSummary" />
   <ShelfReserveTab v-if="tab === 'reserve'" where="reserve" @changed="loadSummary" />
   <TransfersTab v-if="tab === 'transfers'" />
@@ -196,6 +198,7 @@ import ReserveModal from '../components/pos/ReserveModal.vue';
 import ShelfReserveTab from '../components/stock/ShelfReserveTab.vue';
 import TransfersTab from '../components/stock/TransfersTab.vue';
 import StockGapsTab from '../components/stock/StockGapsTab.vue';
+import StockStatsTab from '../components/stock/StockStatsTab.vue';
 import DateField from '../components/DateField.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
