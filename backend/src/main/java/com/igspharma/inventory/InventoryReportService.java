@@ -15,6 +15,8 @@ import com.igspharma.inventory.domain.InventoryCountRepository;
 import com.igspharma.inventory.domain.InventoryResult;
 import com.igspharma.inventory.domain.InventoryResultRepository;
 import com.igspharma.platform.tenant.TenantRepository;
+import com.igspharma.stock.ExpiryProfile;
+import com.igspharma.stock.ExpiryProfile.Acc;
 import com.igspharma.stock.domain.Batch;
 import com.igspharma.stock.domain.BatchRepository;
 import jakarta.validation.constraints.Email;
@@ -30,11 +32,9 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -101,9 +101,6 @@ public class InventoryReportService {
     static final int VERSION = 1;
     /** Lots à écouler en priorité (péremption dans les 6 mois) repris dans le rapport. */
     private static final int SOON_TOP = 15;
-    private static final String[][] BUCKETS = {
-            {"EXPIRED", "Périmés"}, {"M3", "Moins de 3 mois"}, {"M6", "3 à 6 mois"}, {"M12", "6 à 12 mois"},
-            {"M24", "12 à 24 mois"}, {"LATER", "Plus de 24 mois"}, {"NONE", "Sans date"}};
     private static final Map<String, String> KIND_LABEL = Map.of("STOCK", "Inventaire de stock",
             "DISPENSATION", "Inventaire de dispensation", "OPENING", "Inventaire de démarrage");
 
@@ -248,22 +245,14 @@ public class InventoryReportService {
         Map<UUID, Batch> bats = batches.findAllById(list.stream().map(Line::batchId).filter(Objects::nonNull)
                 .distinct().toList()).stream().collect(Collectors.toMap(Batch::getId, Function.identity()));
 
-        Map<String, Acc> buckets = new LinkedHashMap<>();
-        for (String[] b : BUCKETS) {
-            buckets.put(b[0], new Acc());
-        }
-        Acc total = new Acc();
+        ExpiryProfile profile = new ExpiryProfile(ref, SOON_TOP);
+        Acc total = profile.total();
         long publicHt = 0;
         long boxes = 0;
         long loose = 0;
         Set<UUID> varieties = new HashSet<>();
         Set<UUID> noCost = new HashSet<>();
         Set<UUID> noSale = new HashSet<>();
-        double monthsWeighted = 0;
-        long datedCost = 0;
-        double datedQty = 0;
-        LocalDate next = null;
-        List<Map<String, Object>> soon = new ArrayList<>();
         for (Line r : list) {
             Product p = prods.get(r.productId());
             if (p == null) {
@@ -287,34 +276,13 @@ public class InventoryReportService {
             if (p.getSalePriceBox() <= 0) {
                 noSale.add(p.getId());
             }
-            total.add(qty, cost, pub);
             LocalDate exp = r.expiry();
             if (exp == null && fromCounts && b != null) {
                 exp = b.getExpiryDate();
             }
-            buckets.get(bucket(exp, ref)).add(qty, cost, pub);
-            if (exp != null) {
-                double months = Math.max(0, ChronoUnit.DAYS.between(ref, exp) / 30.4375);
-                monthsWeighted += months * (cost > 0 ? cost : qty);
-                datedCost += cost;
-                datedQty += qty;
-                if (!exp.isBefore(ref) && (next == null || exp.isBefore(next))) {
-                    next = exp;
-                }
-                if (exp.isBefore(ref.plusMonths(6))) {
-                    Map<String, Object> s = new LinkedHashMap<>();
-                    s.put("name", p.getName());
-                    s.put("lot", b == null ? null : b.getLotNumber());
-                    s.put("expiry", exp.toString());
-                    s.put("quantity", round(qty, 2));
-                    s.put("cost", cost);
-                    s.put("public", pub);
-                    soon.add(s);
-                }
-            }
+            // total, tranches de péremption et lots à écouler : calcul commun avec le rapport de stock
+            profile.add(p.getName(), b == null ? null : b.getLotNumber(), exp, qty, cost, pub);
         }
-        soon.sort(Comparator.comparing((Map<String, Object> s) -> (String) s.get("expiry"))
-                .thenComparing(s -> -((Number) s.get("cost")).longValue()));
 
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("version", VERSION);
@@ -342,44 +310,7 @@ public class InventoryReportService {
         f.put("missingCost", noCost.size());
         f.put("missingSale", noSale.size());
 
-        Map<String, Object> exp = new LinkedHashMap<>();
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (String[] b : BUCKETS) {
-            Acc a = buckets.get(b[0]);
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("key", b[0]);
-            row.put("label", b[1]);
-            row.put("lots", a.lots);
-            row.put("quantity", round(a.qty, 2));
-            row.put("cost", a.cost);
-            row.put("public", a.pub);
-            row.put("pctValue", total.cost > 0 ? round(100.0 * a.cost / total.cost, 1) : null);
-            row.put("pctQty", total.qty > 0 ? round(100.0 * a.qty / total.qty, 1) : null);
-            rows.add(row);
-        }
-        exp.put("buckets", rows);
-        Acc expired = buckets.get("EXPIRED");
-        Acc within6 = new Acc().plus(expired).plus(buckets.get("M3")).plus(buckets.get("M6"));
-        exp.put("expiredLots", expired.lots);
-        exp.put("expiredCost", expired.cost);
-        exp.put("within6Lots", within6.lots);
-        exp.put("within6Cost", within6.cost);
-        exp.put("within6Public", within6.pub);
-        // part de la valeur (sinon des boîtes) ; rien de compté avec une quantité : pas de part (null, pas 0)
-        Double within6Pct = null;
-        if (total.cost > 0) {
-            within6Pct = round(100.0 * within6.cost / total.cost, 1);
-        } else if (total.qty > 0) {
-            within6Pct = round(100.0 * within6.qty / total.qty, 1);
-        }
-        exp.put("within6Pct", within6Pct);
-        exp.put("undatedLots", buckets.get("NONE").lots);
-        exp.put("nextExpiry", next == null ? null : next.toString());
-        double weight = datedCost > 0 ? datedCost : datedQty;
-        exp.put("averageMonths", weight > 0 ? round(monthsWeighted / weight, 1) : null);
-        exp.put("soonCount", soon.size());
-        exp.put("soon", soon.stream().limit(SOON_TOP).toList());
-        f.put("expiry", exp);
+        f.put("expiry", profile.toMap());
 
         Map<String, Object> gaps = new LinkedHashMap<>();
         gaps.put("available", !fromCounts);
@@ -435,25 +366,6 @@ public class InventoryReportService {
             }
         });
         return out;
-    }
-
-    private static String bucket(LocalDate exp, LocalDate ref) {
-        if (exp == null) {
-            return "NONE";
-        }
-        if (exp.isBefore(ref)) {
-            return "EXPIRED";
-        }
-        if (exp.isBefore(ref.plusMonths(3))) {
-            return "M3";
-        }
-        if (exp.isBefore(ref.plusMonths(6))) {
-            return "M6";
-        }
-        if (exp.isBefore(ref.plusMonths(12))) {
-            return "M12";
-        }
-        return exp.isBefore(ref.plusMonths(24)) ? "M24" : "LATER";
     }
 
     // ------------------------------------------------------------ comparaison
@@ -606,29 +518,6 @@ public class InventoryReportService {
     private static void put(Map<String, Object> m, String k, Object v) {
         if (v != null) {
             m.put(k, v);
-        }
-    }
-
-    /** Lots, boîtes, valeur au prix de cession et au prix public. */
-    private static final class Acc {
-        int lots;
-        double qty;
-        long cost;
-        long pub;
-
-        void add(double q, long c, long p) {
-            lots++;
-            qty += q;
-            cost += c;
-            pub += p;
-        }
-
-        Acc plus(Acc o) {
-            lots += o.lots;
-            qty += o.qty;
-            cost += o.cost;
-            pub += o.pub;
-            return this;
         }
     }
 }
