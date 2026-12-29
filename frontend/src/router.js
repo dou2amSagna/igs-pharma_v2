@@ -5,7 +5,7 @@ import { configureApi, configureOffline } from './api.js';
 import { useOffline } from './stores/offline.js';
 import AppLayout from './layouts/AppLayout.vue';
 import LoginView from './views/LoginView.vue';
-import { NAV, homeFor } from './nav.js';
+import { NAV, homeFor, ME_PATHS } from './nav.js';
 
 export { NAV, homeFor };
 
@@ -41,9 +41,11 @@ router.beforeEach((to) => {
   const session = useSession();
   if (to.meta.public) return session.loggedIn && to.name === 'login' ? homeFor(session) : true;
   if (!session.loggedIn) return { name: 'login' };
+  // connecté par l'onglet « Personnel » : Mon espace seul (pointage, planning, congés, bulletins, messagerie)
+  if (session.space === 'me' && !ME_PATHS.includes(to.path)) return '/me';
   // pendant une coupure, seules la caisse et l'aide fonctionnent ; le reste attend le retour du réseau
   const off = useOffline();
-  if (!off.online && to.meta.module && !['pos', 'help'].includes(to.meta.module) && session.has('pos')) {
+  if (!off.online && to.meta.module && !['pos', 'help'].includes(to.meta.module) && session.has('pos') && session.space !== 'me') {
     useUi().toast('« ' + (to.meta.title || 'Cette page') + ' » attend le retour du réseau.', true);
     return '/pos';
   }

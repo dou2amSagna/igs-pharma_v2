@@ -14,7 +14,7 @@
     <div v-if="qr" class="kiosk">
       <section class="qrPanel" aria-labelledby="qrTitle">
         <h2 id="qrTitle">Pointez votre arrivée ou votre départ</h2>
-        <p class="bHint">Sur votre téléphone : <b>Mon espace → Pointer mon arrivée / mon départ</b>, puis visez ce code. Localisation obligatoire : {{ radius }} m au plus de la pharmacie.</p>
+        <p class="bHint">Sur votre téléphone : <b>Mon espace → Pointer mon arrivée / mon départ</b>, puis visez ce code. Localisation obligatoire : pointez depuis la pharmacie.</p>
         <div class="qrFrame" :class="{ fading: secondsLeft <= 3 }">
           <img :src="qr.image" width="300" height="300" alt="QR code de pointage, renouvelé toutes les 30 secondes">
           <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" pathLength="100" :style="{ strokeDashoffset: 100 - (secondsLeft / qr.period) * 100 }" /></svg>

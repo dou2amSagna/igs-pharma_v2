@@ -248,8 +248,9 @@ public class AttendanceService {
         // loin à coup sûr (même en comptant toute l'imprécision annoncée) : refus pour distance
         if (d - acc > ref.radiusM() || (acc <= MAX_ACCURACY_M && d > ref.radiusM())) {
             refusedFar(user, kind, a.getDistanceM(), ref.radiusM(), method, t);
-            throw new ApiException(ErrorCode.ATTENDANCE_OUT_OF_ZONE, "Pointage refusé : vous êtes à " + dist(a.getDistanceM())
-                    + " de la pharmacie (" + ref.radiusM() + " m au plus). Pointez depuis la pharmacie.");
+            // le salarié voit sa distance, pas le rayon autorisé
+            throw new ApiException(ErrorCode.ATTENDANCE_OUT_OF_ZONE, "Vous êtes trop loin pour pointer : vous êtes à "
+                    + dist(a.getDistanceM()) + " de la pharmacie. Il faut être dans la pharmacie pour pouvoir pointer.");
         }
         if (acc > MAX_ACCURACY_M) {
             throw new ApiException(ErrorCode.ATTENDANCE_POSITION_REQUIRED, "Pointage refusé : position trop imprécise (± "

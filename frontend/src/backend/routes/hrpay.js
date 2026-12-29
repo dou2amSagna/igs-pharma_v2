@@ -219,7 +219,7 @@ route('GET', '/me', async ({ query }) => {
     linked: true, month: r.month,
     employee: { EmployeeID: r.employee.id, Name: r.employee.name, Position: r.employee.position || '', LeaveBalance: r.employee.leaveBalance === null ? null : Number(r.employee.leaveBalance) },
     today: { ...t, punches: (t.punches || []).map((p) => ({ id: p.id, time: p.time, kind: p.kind })) },
-    clock: { enabled: true, radiusM: (r.clock && r.clock.radiusM) || 300, reference: (r.clock && r.clock.reference) || 'NONE' },
+    clock: { enabled: true, reference: (r.clock && r.clock.reference) || 'NONE' },
     attendance: { minutes: att.minutes, daysPresent: att.daysPresent, days: (att.days || []).map((d) => ({ ...d, date: day(d.date) })) },
     leaves: r.leaves.map(leaveRow), leaveTypes: r.leaveTypes, advances: r.advances.map(advanceRow),
     savings: { monthly: r.savings.monthly, balance: r.savings.balance, moves: r.savings.moves.map((m) => ({ SavID: m.id, Date: day(m.date), Kind: m.kind === 'DEPOSIT' ? 'deposit' : 'withdraw', Amount: m.amount })) },
@@ -229,7 +229,7 @@ route('GET', '/me', async ({ query }) => {
     mustChangeCode: false, phoneUser: false
   };
 });
-// Pointage, toujours à la pharmacie (300 m au plus, contrôlé par le serveur) : QR tournant de la caisse principale (ou
+// Pointage, toujours à la pharmacie (rayon contrôlé par le serveur, non affiché au salarié) : QR tournant de la caisse principale (ou
 // son code à 6 chiffres), ou position du téléphone seule. Hors du rayon ou sans position, le serveur refuse.
 const WHERE = {
   IN_ZONE: (r) => `à la pharmacie${r.distanceM !== null && r.distanceM !== undefined ? ' (' + r.distanceM + ' m)' : ''}`,
