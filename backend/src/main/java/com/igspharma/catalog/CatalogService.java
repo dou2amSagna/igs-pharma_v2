@@ -52,6 +52,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class CatalogService {
 
+    /** Attribut d'un article à la charge du patient même avec un tiers payant (lu par SaleService.payerCovered). */
+    public static final String PAYER_EXCLUDED = "payerExcluded";
+
     private final ProductRepository products;
     private final ProductBarcodeRepository barcodes;
     private final CategoryRepository categories;
