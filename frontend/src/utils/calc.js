@@ -26,9 +26,25 @@ export function computeTotals(items, s, opts = {}) {
   const serviceCharge = yes(s.ServiceChargeEnabled) ? rc(Math.max(0, num(opts.serviceCharge))) : 0;
   const tip = yes(s.TipEnabled) ? rc(Math.max(0, num(opts.tip))) : 0;
   const total = rc(subtotal - disc + (inclusive ? 0 : tax) + serviceCharge + tip);
-  // tiers payant : part assureur sur les lignes remboursables (TTC, après remise) — identique au serveur
+  // tiers payant : part de l'assureur sur les lignes prises en charge (TTC, après remises), calculée comme le serveur
+  // (SaleService.compute) : remise globale répartie au prorata des lignes, le reste sur la dernière, puis arrondi au franc.
+  // Le serveur fait foi : la caisse compare sa part patient avant d'encaisser (buildSale).
   const covRate = Math.min(100, Math.max(0, num(opts.coverageRate)));
-  const covered = lines.filter((l) => l.reimbursable).reduce((a, l) => a + l.gross * factor + (inclusive ? 0 : roundTo((l.gross * l.rate * factor) / 100, 4)), 0);
+  let covered = 0;
+  if (opts.insurerId && covRate > 0) {
+    const afterLines = lines.reduce((a, l) => a + l.gross, 0);
+    let distributed = 0;
+    lines.forEach((l, i) => {
+      let share = 0;
+      if (disc > 0 && afterLines > 0) {
+        share = i === lines.length - 1 ? disc - distributed : Math.round((disc * l.gross) / afterLines);
+        share = Math.min(share, l.gross);
+        distributed += share;
+      }
+      const net = l.gross - share;
+      if (l.reimbursable) covered += net + (inclusive ? 0 : roundTo((net * l.rate) / 100, 4));
+    });
+  }
   const insurerShare = opts.insurerId && covRate > 0 ? Math.min(total, rc((covered * covRate) / 100)) : 0;
   return {
     subtotal, discount: disc, tax, serviceCharge, tip, total,

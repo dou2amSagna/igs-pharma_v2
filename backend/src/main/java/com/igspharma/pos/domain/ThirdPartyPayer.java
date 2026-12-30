@@ -30,4 +30,7 @@ public class ThirdPartyPayer extends TenantAuditedEntity {
     private String address;
     @Column(nullable = false)
     private boolean active = true;
+    /** Bordereau du mois écoulé établi et envoyé par e-mail le 1er du mois (voir PayerMonthEndJob). */
+    @Column(name = "auto_monthly", nullable = false)
+    private boolean autoMonthly;
 }

@@ -393,7 +393,17 @@ public class CatalogService {
             p.setProductFamily(families.normalize(r.productFamily()));
         }
         if (r.attributes() != null) {
-            p.setAttributes(new HashMap<>(customFields.normalize(r.attributes(), p.getAttributes(), false)));
+            // « Pris en charge (tiers payant) ? » de la fiche : clé de l'application, hors champs personnalisés.
+            // true = article à la charge du patient, false = de nouveau pris en charge, absente = inchangé.
+            Map<String, Object> submitted = new HashMap<>(r.attributes());
+            Object payerExcluded = submitted.remove(PAYER_EXCLUDED);
+            Map<String, Object> attrs = new HashMap<>(customFields.normalize(submitted, p.getAttributes(), false));
+            if (Boolean.TRUE.equals(payerExcluded)) {
+                attrs.put(PAYER_EXCLUDED, true);
+            } else if (Boolean.FALSE.equals(payerExcluded)) {
+                attrs.remove(PAYER_EXCLUDED);
+            }
+            p.setAttributes(attrs);
         }
         if (r.globalProductId() != null) {
             products.findByGlobalProductId(r.globalProductId()).filter(o -> !o.getId().equals(p.getId()))

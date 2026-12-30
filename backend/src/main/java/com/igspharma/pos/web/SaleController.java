@@ -101,7 +101,12 @@ public class SaleController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to,
-            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "30") int size) {
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "30") int size,
+            @io.swagger.v3.oas.annotations.Parameter(description = "Ventes à la charge d'un tiers payant seulement (toutes périodes)") @RequestParam(defaultValue = "false") boolean thirdParty,
+            @RequestParam(required = false) UUID payerId) {
+        if (thirdParty || payerId != null) {
+            return service.searchThirdParty(status, payerId, PageRequest.of(page, Math.min(size, 100)));
+        }
         return service.search(status, kind, sessionId, customerId, q, from, to, PageRequest.of(page, Math.min(size, 100)));
     }
 

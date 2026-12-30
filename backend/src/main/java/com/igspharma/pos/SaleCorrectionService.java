@@ -241,8 +241,11 @@ public class SaleCorrectionService {
         // 3. totaux de la vente
         long subtotal = current.stream().mapToLong(l -> l.getUnitPrice() * l.getQuantity()).sum();
         long total = current.stream().mapToLong(SaleLine::getLineTotal).sum();
+        // part du tiers payant : sur les lignes prises en charge, au taux de la vente (comme à l'encaissement)
+        long covered = current.stream().filter(l -> SaleService.payerCovered(l.getProductId() == null ? null
+                : products.findById(l.getProductId()).orElse(null))).mapToLong(SaleLine::getLineTotal).sum();
         long payer = s.getCoveragePct() == null || s.getPayerId() == null ? 0
-                : BigDecimal.valueOf(total).multiply(s.getCoveragePct()).divide(BigDecimal.valueOf(100), 0, RoundingMode.HALF_UP).longValue();
+                : Math.min(total, BigDecimal.valueOf(covered).multiply(s.getCoveragePct()).divide(BigDecimal.valueOf(100), 0, RoundingMode.HALF_UP).longValue());
         long payerBefore = s.getPayerAmount();
         s.setSubtotal(subtotal);
         s.setTotal(total);

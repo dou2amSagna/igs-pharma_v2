@@ -161,7 +161,9 @@ route('POST', '/customers/:id/credit-repayment', async ({ params, body }) => {
 route('GET', '/modules/insurers', async () => ({ rows: (await payersAndMembers()).payers.map(payerFromJava) }));
 route('POST', '/modules/insurers', async ({ body }) => {
   const req = { name: String(body.Name || '').trim(), shortName: body.ShortName || null, kind: ['IPM', 'ASSURANCE', 'MUTUELLE', 'ENTREPRISE'].includes(String(body.Type || body.Kind).toUpperCase()) ? String(body.Type || body.Kind).toUpperCase() : 'IPM', defaultCoveragePct: Number(body.DefaultCoverage) || 0,
-    phone: body.Phone || null, email: body.Email || null, address: body.Address || null, active: body.Status !== 'Inactive' };
+    phone: body.Phone || null, email: body.Email || null, address: body.Address || null, active: body.Status !== 'Inactive',
+    // bordereau du mois écoulé établi et envoyé par e-mail le 1er du mois (absent : réglage inchangé)
+    autoMonthly: body.AutoMonthly === undefined ? null : body.AutoMonthly === 'YES' || body.AutoMonthly === true };
   const p = body.InsurerID ? await java.put('/third-party-payers/' + body.InsurerID, req) : await java.post('/third-party-payers', req);
   return { id: p.id, mode: body.InsurerID ? 'updated' : 'created' };
 });

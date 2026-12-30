@@ -86,6 +86,10 @@ class MailDocumentsIT extends IntegrationTest {
     StockService stock;
     @Autowired
     SaleService saleService;
+    @Autowired
+    com.igspharma.pos.AccountService accounts;
+    @Autowired
+    PayerMonthEndJob monthEnd;
 
     private Tenant demo;
 
@@ -307,6 +311,80 @@ class MailDocumentsIT extends IntegrationTest {
             }
         }
         throw new AssertionError("tiers payant introuvable : " + name);
+    }
+
+    /**
+     * Tiers payant : le patient ne paie que sa part (taux saisi à la caisse, articles exclus à sa charge) ; le 1er du
+     * mois, le bordereau de l'organisme en envoi automatique part par e-mail avec le récapitulatif et les factures.
+     */
+    @Test
+    void ipmShareIsChargedToThePatientAndTheMonthEndBordereauIsEmailed() {
+        SellerContext assistant = seller("assistant");
+        var session = openFresh(assistant);
+        try {
+            var payer = as(null, () -> accounts.savePayer(null, new com.igspharma.pos.AccountService.PayerRequest("IPM Fin de mois", "IPM-FDM",
+                    com.igspharma.pos.domain.PosEnums.PayerKind.IPM, new BigDecimal("80"), null, "factures@ipm-fdm.example",
+                    null, true, true)));
+            assertThat(payer.autoMonthly()).isTrue();
+            UUID covered = product("IPM COUVERT", "MAIL-IPM-1", 5000L, null);
+            // fiche article : « Pris en charge (tiers payant) ? » NON
+            UUID excluded = product("IPM EXCLU", "MAIL-IPM-2", 3000L, Map.of(com.igspharma.catalog.CatalogService.PAYER_EXCLUDED, true));
+            assertThat(as(null, () -> catalog.get(excluded)).attributes()).containsEntry("payerExcluded", true);
+
+            List<SaleDtos.LineRequest> lines = List.of(new SaleDtos.LineRequest(covered, null, SaleMode.BOX, 1, null, null, null),
+                    new SaleDtos.LineRequest(excluded, null, SaleMode.BOX, 1, null, null, null));
+            // taux modifié à la caisse (50 %) : 50 % de 5 000 à l'IPM, l'article exclu reste au patient
+            var sale = as(assistant, () -> saleService.complete(ipmSale(lines, payer.id(), new BigDecimal("50"), 5500), assistant));
+            assertThat(sale.total()).isEqualTo(8000);
+            assertThat(sale.payerAmount()).isEqualTo(2500);
+            assertThat(sale.patientAmount()).isEqualTo(5500);
+            // encaisser le prix entier au patient est refusé
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> as(assistant, () -> saleService.complete(
+                    ipmSale(lines, payer.id(), new BigDecimal("50"), 8000), assistant))).isInstanceOf(ApiException.class);
+
+            java.time.YearMonth month = java.time.YearMonth.now(java.time.ZoneId.of("Africa/Dakar"));
+            var done = as(null, () -> monthEnd.runFor(demo.getId(), month));
+            var mine = done.stream().filter(o -> o.payerId().equals(payer.id())).findFirst().orElseThrow();
+            assertThat(mine.amount()).isEqualTo(2500);
+            assertThat(mine.claim()).startsWith("FT-");
+            assertThat(mine.sentTo()).isEqualTo("factures@ipm-fdm.example");
+            UUID claimId = as(null, () -> jdbc.queryForObject(
+                    "select invoice_id from payer_invoice_lines where sale_id = ?", UUID.class, sale.id()));
+            Map<String, Object> mail = outbox("PayerInvoice", claimId.toString()).get(0);
+            assertThat(mail.get("message_type")).isEqualTo("PAYER_DOCUMENTS");
+            assertThat(mail.get("to_address")).isEqualTo("factures@ipm-fdm.example");
+            assertThat(attachments((UUID) mail.get("id"))).extracting(a -> a.get("doc_kind")).containsExactly(
+                    WhatsAppAttachments.PAYER_INVOICE, WhatsAppAttachments.PAYER_STATEMENT, WhatsAppAttachments.PAYER_BILLS);
+            assertThat(as(null, () -> jdbc.queryForObject("select status from payer_invoices where id = ?", String.class, claimId))).isEqualTo("SENT");
+            // le mois n'est traité qu'une fois, et le titulaire est prévenu dans l'application
+            assertThat(as(null, () -> monthEnd.runFor(demo.getId(), month))).noneMatch(o -> o.payerId().equals(payer.id()));
+            assertThat(as(null, () -> jdbc.queryForObject("select count(*) from notifications where tenant_id = ? and message_type = 'PAYER_MONTH_END'",
+                    Integer.class, demo.getId()))).isPositive();
+            // « OUI » sur la fiche : l'article est de nouveau pris en charge
+            as(null, () -> catalog.update(excluded, productRequest("IPM EXCLU", "MAIL-IPM-2", 3000L,
+                    Map.of(com.igspharma.catalog.CatalogService.PAYER_EXCLUDED, false)), true));
+            assertThat(as(null, () -> catalog.get(excluded)).attributes()).doesNotContainKey("payerExcluded");
+        } finally {
+            close(assistant, session.id());
+        }
+    }
+
+    private UUID product(String name, String code, long price, Map<String, Object> attributes) {
+        UUID pid = as(null, () -> catalog.create(productRequest(name, code, price, attributes)).id());
+        as(null, () -> stock.receive(new StockDtos.ReceiptRequest(pid, "L-" + code, LocalDate.now().plusYears(1), 5, 0,
+                null, null, MovementType.RECEIPT, null, null)));
+        return pid;
+    }
+
+    private static CatalogDtos.ProductRequest productRequest(String name, String code, long price, Map<String, Object> attributes) {
+        return new CatalogDtos.ProductRequest(name, code, null, null, null, null, null, null, null, null, null, null, false, null,
+                price / 2, price, false, 1, null, null, 0, 0, true, attributes, List.of(), null);
+    }
+
+    private static SaleDtos.SaleRequest ipmSale(List<SaleDtos.LineRequest> lines, UUID payerId, BigDecimal pct, long cash) {
+        return new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null, lines, null, null, null, null, null,
+                payerId, null, null, List.of(new SaleDtos.PaymentRequest(PaymentMethod.CASH, cash, null)), null, null,
+                null, null, null, null, pct);
     }
 
     private List<Map<String, Object>> outbox(String refType, String refId) {

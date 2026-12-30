@@ -89,7 +89,19 @@ public final class SaleDtos {
             UUID heldSaleId,
             UUID quoteId,
             Map<String, String> approvals,
-            UUID deviceId) {
+            UUID deviceId,
+            @DecimalMin("0") @DecimalMax("100")
+            @Schema(description = "Taux de prise en charge de cette vente (bon de prise en charge) ; vide = taux de l'adhérent, sinon de l'organisme")
+            BigDecimal coveragePct) {
+
+        /** Sans taux propre à la vente (taux de l'adhérent ou de l'organisme). */
+        public SaleRequest(UUID clientUuid, SaleKind kind, String orderType, List<LineRequest> lines, BigDecimal discountPct,
+                           Long discountAmount, UUID customerId, String customerName, String customerPhone, UUID payerId,
+                           UUID memberId, PrescriptionRequest prescription, List<PaymentRequest> payments, Long cashTendered,
+                           String notes, UUID heldSaleId, UUID quoteId, Map<String, String> approvals, UUID deviceId) {
+            this(clientUuid, kind, orderType, lines, discountPct, discountAmount, customerId, customerName, customerPhone,
+                    payerId, memberId, prescription, payments, cashTendered, notes, heldSaleId, quoteId, approvals, deviceId, null);
+        }
     }
 
     public record LineResponse(UUID id, int lineNo, UUID productId, String label, SaleMode mode, int quantity,

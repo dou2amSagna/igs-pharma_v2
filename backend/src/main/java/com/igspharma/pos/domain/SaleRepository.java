@@ -41,4 +41,14 @@ public interface SaleRepository extends JpaRepository<Sale, UUID> {
     Page<Sale> search(@Param("status") PosEnums.SaleStatus status, @Param("kind") PosEnums.SaleKind kind,
                       @Param("sessionId") UUID sessionId, @Param("customerId") UUID customerId,
                       @Param("q") String q, @Param("from") Instant from, @Param("to") Instant to, Pageable pageable);
+
+    /** Ventes à la charge d'un tiers payant (créances IPM et assurances), toutes périodes. */
+    @Query("""
+            select s from Sale s
+            where s.payerId is not null and s.payerAmount > 0
+              and (:status is null or s.status = :status)
+              and (:payerId is null or s.payerId = :payerId)
+            order by s.createdAt desc
+            """)
+    Page<Sale> searchThirdParty(@Param("status") PosEnums.SaleStatus status, @Param("payerId") UUID payerId, Pageable pageable);
 }

@@ -139,6 +139,50 @@ public class StaffFileService {
         return null;
     }
 
+    /**
+     * Coordonnées du compte corrigées (Administration › Équipe ou console IGS) : la fiche du personnel reliée reprend le
+     * prénom, le nom, l'e-mail et le téléphone, pour que Mon espace, les contrats et les bulletins suivent. Une fiche
+     * sans compte n'est pas touchée.
+     *
+     * @return true si la fiche a changé
+     */
+    @Transactional
+    public boolean syncFromAccount(User u) {
+        Employee e = employees.findByUserId(u.getId()).orElse(null);
+        if (e == null || e.getStatus() == Employee.Status.DELETED) {
+            return false;
+        }
+        Map<String, Object> changes = new LinkedHashMap<>();
+        String first = clean(u.getFirstName());
+        String last = clean(u.getLastName());
+        String phone = clean(u.getPhone() != null ? u.getPhone() : u.getWhatsapp());
+        String email = clean(u.getEmail());
+        if (first != null && !first.equals(e.getFirstName())) {
+            changes.put("firstName", first);
+            e.setFirstName(first);
+        }
+        if (last != null && !last.equals(e.getLastName())) {
+            changes.put("lastName", last);
+            e.setLastName(last);
+        }
+        if (!Objects.equals(email, clean(e.getEmail()))) {
+            changes.put("email", String.valueOf(email));
+            e.setEmail(email);
+        }
+        if (phone != null && !phone.equals(e.getPhone())) {
+            changes.put("phone", phone);
+            e.setPhone(phone);
+        }
+        if (changes.isEmpty()) {
+            return false;
+        }
+        e.setUpdatedAt(Instant.now());
+        employees.save(e);
+        changes.put("username", u.getUsername());
+        audit.record("EMPLOYEE_SYNCED_FROM_ACCOUNT", "Employee", e.getId(), changes);
+        return true;
+    }
+
     /** Rappel aux titulaires (hors comptes IGS) : une fiche créée d'office est à compléter dans RH › Employés. */
     private void remindOwners(Employee e, User created) {
         String body = "Le compte « " + created.getUsername() + " » a sa fiche du personnel (" + e.getPosition() + ", "

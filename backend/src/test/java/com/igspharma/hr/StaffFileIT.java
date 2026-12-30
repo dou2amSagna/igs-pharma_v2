@@ -116,6 +116,33 @@ class StaffFileIT extends IntegrationTest {
         assertThat(todo(owner)).isEqualTo(todoBefore + 3);
     }
 
+    /** Le titulaire corrige le nom et l'e-mail d'un compte (Administration › Utilisateurs) : la fiche RH suit, et l'inverse. */
+    @Test
+    void accountAndStaffFileStayInStep() throws Exception {
+        String owner = owner();
+        String n = String.format("%05d", System.nanoTime() % 100000);
+        UUID user = createUser(owner, "sync.auto" + n, "Awa", "Ndiaye" + n, null, "CAISSIER");
+
+        MvcResult r = mvc.perform(put("/api/v1/users/" + user).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"firstName\":\"Awa\",\"lastName\":\"Ndiaye Sarr" + n + "\",\"email\":\"awa" + n + "@example.com\",\"phone\":\"77 100 20 30\"}"))
+                .andReturn();
+        assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(200);
+        assertThat(mapper.readTree(r.getResponse().getContentAsString()).get("email").asText()).isEqualTo("awa" + n + "@example.com");
+        Employee file = fileOf(user).orElseThrow();
+        assertThat(file.getLastName()).isEqualTo("Ndiaye Sarr" + n);
+        assertThat(file.getEmail()).isEqualTo("awa" + n + "@example.com");
+        assertThat(file.getPhone()).isEqualTo("77 100 20 30");
+
+        // la RH corrige la fiche : le compte suit (nom, e-mail, téléphone), le login ne change pas
+        mvc.perform(put("/api/v1/hr/employees/" + file.getId()).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"lastName\":\"Sarr" + n + "\",\"email\":\"awa.sarr" + n + "@example.com\"}")).andExpect(status().isOk());
+        JsonNode account = mapper.readTree(mvc.perform(get("/api/v1/users/" + user).header("Authorization", owner))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(account.get("lastName").asText()).isEqualTo("Sarr" + n);
+        assertThat(account.get("email").asText()).isEqualTo("awa.sarr" + n + "@example.com");
+        assertThat(account.get("username").asText()).isEqualTo("sync.auto" + n);
+    }
+
     @Test
     void anExistingFileWithoutAccountIsLinkedInsteadOfDuplicated() throws Exception {
         String owner = owner();

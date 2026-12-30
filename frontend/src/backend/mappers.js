@@ -76,7 +76,8 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
     PrescriptionRequired: yn(p.rxRequired),
     DrugList: SCHEDULE_TO_LIST[p.drugSchedule] || '',
     DrugSchedule: p.drugSchedule || 'NONE',
-    Reimbursable: yn(p.socialList !== false),
+    // pris en charge par le tiers payant : oui sauf article exclu sur sa fiche (la « liste sociale » d'IGS v1 est une autre information)
+    Reimbursable: yn(!(p.attributes && (p.attributes.payerExcluded === true || p.attributes.freePrice === true))),
     SocialList: yn(p.socialList),
     // conditionnement à vérifier (reprise) : invendable tant que la fiche n'est pas revue et enregistrée
     UnitSetupRequired: yn(p.unitSetupRequired), UnitSetupNote: p.unitSetupNote || '',
@@ -105,6 +106,15 @@ export function productFromJava(p, batches = null, categories = {}, shelves = {}
   };
 }
 
+/** Exclusion du tiers payant gardée dans les attributs de la fiche (« Pris en charge (tiers payant) ? » NON). */
+function payerAttrs(attrs, reimbursable) {
+  const out = { ...attrs };
+  if (reimbursable === undefined) return out;
+  // false = de nouveau pris en charge (le serveur retire la clé), true = à la charge du patient
+  out.payerExcluded = !isYes(reimbursable);
+  return out;
+}
+
 /** Produit saisi dans le formulaire du template -> ProductRequest Java (les champs absents gardent la valeur Java). */
 export function productToJava(rec, existing = null, categoriesByName = {}) {
   const e = existing || {};
@@ -131,7 +141,7 @@ export function productToJava(rec, existing = null, categoriesByName = {}) {
     shelfId: rec.ShelfID || e.shelfId || null,
     drugSchedule: rec.DrugList !== undefined ? (rec.DrugList === '' && e.drugSchedule === 'ST' ? 'ST' : (LIST_TO_SCHEDULE[rec.DrugList] || 'NONE')) : (e.drugSchedule || 'NONE'),
     rubric: pick(rec.SubCategory, e.rubric) || null,
-    socialList: rec.Reimbursable !== undefined ? isYes(rec.Reimbursable) : e.socialList,
+    socialList: rec.SocialList !== undefined ? isYes(rec.SocialList) : !!e.socialList,
     rxRequired: rec.PrescriptionRequired !== undefined ? isYes(rec.PrescriptionRequired) : !!e.rxRequired,
     vatRate: rec.TaxRate !== undefined && rec.TaxRate !== '' ? n(rec.TaxRate) : (e.vatRate ?? 0),
     purchasePriceBox: Math.round(n(pick(rec.PurchasePrice, e.purchasePriceBox))),
@@ -143,7 +153,7 @@ export function productToJava(rec, existing = null, categoriesByName = {}) {
     reorderMin: Math.round(n(pick(rec.ReorderLevel, e.reorderMin))),
     reorderMax: Math.round(n(pick(rec.MaxStock, e.reorderMax))),
     trackStock: rec.StockTracking !== undefined ? isYes(rec.StockTracking) : e.trackStock !== false,
-    attributes: rec.Attributes || e.attributes || {},
+    attributes: payerAttrs(rec.Attributes || e.attributes || {}, rec.Reimbursable),
     barcodes,
     globalProductId: rec.GlobalProductID || e.globalProductId || null,
     productFamily: rec.ProductFamily || null
@@ -252,7 +262,7 @@ export function payerFromJava(p) {
   return {
     InsurerID: p.id, Name: p.name, ShortName: p.shortName || '', Kind: p.kind, Type: p.kind, DefaultCoverage: n(p.defaultCoveragePct),
     Phone: p.phone || '', Email: p.email || '', Address: p.address || '', Status: p.active ? 'Active' : 'Inactive',
-    Balance: n(p.balance), RequireRef: 'NO'
+    Balance: n(p.balance), RequireRef: 'NO', AutoMonthly: yn(!!p.autoMonthly)
   };
 }
 

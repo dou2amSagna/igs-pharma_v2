@@ -252,13 +252,36 @@ public class SaleService {
                     throw new ApiException(ErrorCode.VALIDATION_FAILED, "Adhérent inactif ou droits expirés");
                 }
             }
-            coverage = member != null && member.getCoveragePct() != null ? member.getCoveragePct()
-                    : payer.getDefaultCoveragePct();
-            payerAmount = BigDecimal.valueOf(total).multiply(coverage).divide(BigDecimal.valueOf(100), 0,
-                    RoundingMode.HALF_UP).longValue();
+            // taux du bon de prise en charge saisi à la caisse, sinon celui de l'adhérent, sinon celui de l'organisme
+            coverage = req.coveragePct() != null ? req.coveragePct()
+                    : member != null && member.getCoveragePct() != null ? member.getCoveragePct()
+                    : payer.getDefaultCoveragePct() == null ? BigDecimal.ZERO : payer.getDefaultCoveragePct();
+            // part de l'organisme : sur les lignes prises en charge (après remises), comme la caisse l'affiche
+            long covered = 0;
+            for (SaleLine l : out) {
+                if (payerCovered(l.getProductId() == null ? null : prods.get(l.getProductId()))) {
+                    covered += l.getLineTotal();
+                }
+            }
+            payerAmount = Math.min(total, BigDecimal.valueOf(covered).multiply(coverage).divide(BigDecimal.valueOf(100), 0,
+                    RoundingMode.HALF_UP).longValue());
         }
         return new Draft(out, prods, subtotal, discountTotal, total, rx, payer, member, coverage, payerAmount,
                 total - payerAmount, customer);
+    }
+
+    /**
+     * Article pris en charge par le tiers payant : oui par défaut ; non pour un article exclu sur sa fiche (attribut
+     * {@code payerExcluded} : parapharmacie, matériel…) et pour un service à prix libre (frais de livraison). Une ligne
+     * libre d'une vente hors visa (sans article) est prise en charge. La « liste sociale » héritée d'IGS v1 n'entre pas
+     * en compte.
+     */
+    static boolean payerCovered(Product p) {
+        if (p == null) {
+            return true;
+        }
+        Map<String, Object> a = p.getAttributes();
+        return a == null || !(Boolean.TRUE.equals(a.get(com.igspharma.catalog.CatalogService.PAYER_EXCLUDED)) || Boolean.TRUE.equals(a.get("freePrice")));
     }
 
     /** Prix promo d'une boîte, ou de l'unité au détail (proportionnel au prix de la boîte). */
@@ -1011,11 +1034,20 @@ public class SaleService {
         return toResponse(s, lines.findBySaleIdOrderByLineNo(id), payments.findBySaleId(id));
     }
 
+    /** Ventes à la charge d'un tiers payant (écran Tiers payant › Créances), sans limite de période. */
+    @Transactional(readOnly = true)
+    public PageResponse<SaleResponse> searchThirdParty(SaleStatus status, UUID payerId, Pageable pageable) {
+        return page(sales.searchThirdParty(status, payerId, pageable));
+    }
+
     @Transactional(readOnly = true)
     public PageResponse<SaleResponse> search(SaleStatus status, SaleKind kind, UUID sessionId, UUID customerId,
                                              String q, Instant from, Instant to, Pageable pageable) {
-        var page = sales.search(status, kind, sessionId, customerId, q == null || q.isBlank() ? null : q.trim(), from,
-                to, pageable);
+        return page(sales.search(status, kind, sessionId, customerId, q == null || q.isBlank() ? null : q.trim(), from,
+                to, pageable));
+    }
+
+    private PageResponse<SaleResponse> page(org.springframework.data.domain.Page<Sale> page) {
         List<UUID> ids = page.getContent().stream().map(Sale::getId).toList();
         Map<UUID, List<SaleLine>> ls = ids.isEmpty() ? Map.of()
                 : lines.findBySaleIdIn(ids).stream().collect(Collectors.groupingBy(SaleLine::getSaleId));

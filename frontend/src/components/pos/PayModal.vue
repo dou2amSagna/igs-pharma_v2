@@ -4,7 +4,7 @@
       <div class="card" style="margin-bottom:12px;border-color:var(--infoc)"><div class="cardBody">
         <div style="font-weight:700;margin-bottom:8px;display:flex;gap:7px;align-items:center"><AppIcon name="shield" :size="16" />Tiers payant : {{ pos.insurer ? pos.insurer.Name : '' }} ({{ pos.coverageRate }} %)</div>
         <div class="tRow"><span class="tl">Total de la facture</span><b>{{ m(t.total) }}</b></div>
-        <div class="tRow"><span class="tl">Part assureur (créance)</span><b style="color:var(--infoc)">{{ m(t.insurerShare) }}</b></div>
+        <div class="tRow"><span class="tl">Part assureur (créance)</span><b style="color:var(--infoc)">{{ m(serverDue !== null ? Math.max(0, t.total - serverDue) : t.insurerShare) }}</b></div>
         <div class="fGrid" style="margin-top:8px">
           <div class="field"><label>Matricule / n° d'adhérent *</label><input v-model="pos.memberNo" type="text"></div>
           <div class="field"><label>N° bon de prise en charge{{ pos.insurer && pos.insurer.RequireRef === 'YES' ? ' *' : '' }}</label><input v-model="pos.coverageRef" type="text"></div>
@@ -128,8 +128,11 @@ const creditAmount = computed(() => lines.value.filter((l) => l.mode === CREDIT)
 const creditChosen = computed(() => creditAmount.value > 0);
 // hors du crédit accordé : le serveur demande la validation d'un responsable (PIN) si le vendeur n'a pas le droit
 const creditOver = computed(() => !!acc.value && (!acc.value.creditAllowed || creditAmount.value > creditLeft.value + 0.001));
-// part patient : ce qu'il reste à payer après la part de l'assureur
-const due = computed(() => t.value.patientShare);
+// part patient : ce qu'il reste à payer après la part de l'assureur (montant du serveur s'il a corrigé celui de l'écran)
+const serverDue = ref(null);
+const due = computed(() => (serverDue.value !== null ? serverDue.value : t.value.patientShare));
+// panier ou taux changé : la correction du serveur ne vaut plus
+watch(() => [t.value.patientShare, pos.coverageRate, pos.insurerId], () => { serverDue.value = null; });
 // le montant saisi dans le panier (« Montant encaissé ») est repris ici
 const recv = Number(pos.received);
 // commande de la boutique en ligne : le mode choisi par le client (Wave, Orange Money) est proposé
@@ -218,7 +221,9 @@ async function confirm() {
   busy.value = true;
   const body = () => pos.payload({
     payments: lines.value.filter((l) => Number(l.amount) > 0), sourceOrderId: pos.sourceOrderId,
-    rxVerified: needRx.value ? rx.verified : listed.value.length > 0, prescriptionRef: rx.ref
+    rxVerified: needRx.value ? rx.verified : listed.value.length > 0, prescriptionRef: rx.ref,
+    // part patient montrée au caissier : le serveur refuse d'encaisser un autre montant sans le dire
+    expectedDue: pos.insurerId ? due.value : null
   });
   let r;
   // remise au-delà du plafond (ou action réservée) : le serveur demande la validation d'un responsable (PIN), puis la vente repart
@@ -229,6 +234,14 @@ async function confirm() {
       r = await api.post('/sales', body());
     } catch (e) {
       ui.loading(false);
+      // part patient corrigée par le serveur (tiers payant) : montant repris dans l'encaissement, le caissier revalide
+      if (e.code === 'PATIENT_SHARE_CHANGED' && e.details) {
+        serverDue.value = e.details.due;
+        if (lines.value.length === 1) lines.value[0].amount = e.details.due;
+        else balance(0);
+        ui.toast(e.message, true);
+        break;
+      }
       const short = ['STOCK_INSUFFICIENT', 'BATCH_EXPIRED'].includes(e.code) && e.details && e.details.productId;
       if (short) {
         const name = e.details.productName || 'cet article';

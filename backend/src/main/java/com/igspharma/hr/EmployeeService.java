@@ -160,7 +160,63 @@ public class EmployeeService {
         e.setUpdatedAt(Instant.now());
         employees.save(e);
         audit.record(creating ? "EMPLOYEE_CREATED" : "EMPLOYEE_UPDATED", "Employee", e.getId(), Map.of("name", e.fullName()));
+        syncAccount(e);
         return toResponse(e, full);
+    }
+
+    /**
+     * Fiche corrigée par le titulaire (ou un responsable des comptes, droit « users:manage ») : le compte relié reprend le
+     * prénom, le nom, l'e-mail et le téléphone (écran Équipe, e-mails et WhatsApp envoyés à la personne). Sans ce droit
+     * (profil RH seul), le compte n'est pas touché ; le compte du titulaire ne change que par lui-même ou un autre titulaire.
+     */
+    private void syncAccount(Employee e) {
+        if (e.getUserId() == null || !actorMay("users:manage")) {
+            return;
+        }
+        User u = users.findById(e.getUserId()).orElse(null);
+        if (u == null) {
+            return;
+        }
+        UUID actor = TenantContext.actorId();
+        if (isOwner(u) && !u.getId().equals(actor) && (actor == null || users.findById(actor).filter(EmployeeService::isOwner).isEmpty())) {
+            return;
+        }
+        Map<String, Object> changes = new LinkedHashMap<>();
+        String first = blank(e.getFirstName());
+        String last = blank(e.getLastName());
+        if (first != null && !first.equals(u.getFirstName())) {
+            changes.put("firstName", first);
+            u.setFirstName(first);
+        }
+        if (last != null && !last.equals(u.getLastName())) {
+            changes.put("lastName", last);
+            u.setLastName(last);
+        }
+        String email = blank(e.getEmail());
+        if (email != null && !email.equalsIgnoreCase(String.valueOf(u.getEmail()))) {
+            changes.put("email", email);
+            u.setEmail(email);
+        }
+        String phone = blank(e.getPhone());
+        if (phone != null && !phone.equals(u.getPhone())) {
+            changes.put("phone", phone);
+            u.setPhone(phone);
+        }
+        if (changes.isEmpty()) {
+            return;
+        }
+        users.save(u);
+        changes.put("username", u.getUsername());
+        audit.record("USER_SYNCED_FROM_STAFF_FILE", "User", u.getId(), changes);
+    }
+
+    private static boolean isOwner(User u) {
+        return u.getRoles().stream().anyMatch(r -> "TITULAIRE".equals(r.getCode()));
+    }
+
+    private static boolean actorMay(String perm) {
+        var a = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return a != null && a.getAuthorities().stream().anyMatch(g -> ("PERM_" + perm).equals(g.getAuthority()));
     }
 
     @Transactional

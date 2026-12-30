@@ -187,6 +187,59 @@ public class DocumentMailService {
         return new MailResult(id, r.to().trim(), names);
     }
 
+    /**
+     * Envoi automatique de fin de mois (PayerMonthEndJob, sans utilisateur connecté) : bordereau du mois, récapitulatif
+     * détaillé par patient et factures des patients (si elles sont au plus {@link PayerDocumentService#MAX_BILLS}), à
+     * l'adresse de la fiche de l'organisme. Le bordereau passe « envoyé ».
+     */
+    @Transactional
+    public MailResult sendMonthEnd(UUID payerId, UUID claimId, java.time.YearMonth month) {
+        Tenant t = tenant();
+        quota(t.getId());
+        PayerDocumentService.Payer payer = payers.payer(payerId);
+        if (blank(payer.email()) == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "E-mail de " + payer.name() + " à renseigner");
+        }
+        Map<String, Object> c = payers.claimInfo(claimId);
+        String number = (String) c.get("number");
+        PayerDocumentService.Period p = PayerDocumentService.Period.parse(month.toString());
+        List<NotificationService.Doc> docs = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        add(docs, names, WhatsAppAttachments.PAYER_INVOICE, claimId.toString(), "Bordereau_" + PayerDocumentService.safe(number) + ".pdf");
+        add(docs, names, WhatsAppAttachments.PAYER_STATEMENT, payerId + "|" + p.ref(),
+                "Recapitulatif_" + PayerDocumentService.safe(payer.name()) + "_" + p.ref() + ".pdf");
+        int bills = payers.billIds(payerId, claimId, null).size();
+        boolean withBills = bills > 0 && bills <= PayerDocumentService.MAX_BILLS;
+        if (withBills) {
+            add(docs, names, WhatsAppAttachments.PAYER_BILLS, PayerDocumentService.billsRef(payerId, claimId, null),
+                    "Factures_patients_" + PayerDocumentService.safe(number) + ".pdf");
+        }
+        String title = "Facturation " + p.label().toLowerCase(java.util.Locale.FRENCH) + " · bordereau " + number;
+        String html = MailTemplates.card(t.getName(), title)
+                .para("Bonjour,")
+                .para("Veuillez trouver ci-joint le bordereau de facturation n° " + number + " des ventes du mois de "
+                        + p.label().toLowerCase(java.util.Locale.FRENCH) + " à votre charge, établi par " + t.getName()
+                        + ", avec le récapitulatif détaillé par patient" + (withBills ? " et les factures des patients." : ".")
+                        + (bills > PayerDocumentService.MAX_BILLS ? " Les " + bills + " factures des patients sont disponibles sur demande." : ""))
+                .row("Organisme", payer.name())
+                .row("Période", "du " + fr(c.get("period_from")) + " au " + fr(c.get("period_to")))
+                .row("Pièces jointes", String.join(", ", names))
+                .para(contactLine(t))
+                .footer(t.getName() + " · document envoyé avec IGS Pharma. Pour répondre, utilisez simplement « Répondre ».")
+                .html();
+        UUID id = notifications.queue(new NotificationService.Outgoing(t.getId(), TYPE_PAYER, payer.email().trim(),
+                title + " · " + t.getName(), html)
+                .from(t.getName() + " via IGS Pharma", t.getEmail())
+                .attach(docs)
+                .about("PayerInvoice", claimId.toString(), "Envoi automatique de fin de mois"));
+        if ("DRAFT".equals(c.get("status"))) {
+            billing.send(claimId);
+        }
+        audit.record("PAYER_DOCUMENTS_EMAILED", "PayerInvoice", claimId, Map.of("payer", payer.name(), "to", payer.email().trim(),
+                "files", String.join(", ", names), "auto", true));
+        return new MailResult(id, payer.email().trim(), names);
+    }
+
     /** Derniers documents transmis pour une référence (historique affiché à l'écran). */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> history(String refType, String refId) {

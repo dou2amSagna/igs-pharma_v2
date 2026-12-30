@@ -131,10 +131,15 @@ public class UserManagementService {
     @Transactional
     public UserResponse update(UUID id, UserDtos.UpdateUserRequest req) {
         User u = load(id);
+        // un délégué (droit « users:manage » sans être titulaire) ne change pas les coordonnées du titulaire
+        guardOwnerTarget(u);
+        // langue absente de la demande (écran Équipe) : celle du compte est gardée
         applyProfile(u, req.firstName(), req.lastName(), req.email(), req.phone(), req.whatsapp(), req.matricule(),
-                req.jobTitle(), req.team(), req.language());
+                req.jobTitle(), req.team(), req.language() == null ? u.getLanguage() : req.language());
         users.save(u);
         audit.record("USER_UPDATED", "User", u.getId(), Map.of("username", u.getUsername()));
+        // la fiche du personnel reliée suit (Mon espace, contrats, bulletins)
+        staffFiles.ifAvailable(s -> s.syncFromAccount(u));
         return UserResponse.of(u);
     }
 
