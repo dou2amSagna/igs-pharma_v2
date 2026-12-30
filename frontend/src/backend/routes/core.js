@@ -74,7 +74,9 @@ route('GET', '/health', async () => ({}));
 route('GET', '/public/settings', async () => ({ data: {} }));
 route('GET', '/tenant/info', async ({ query }) => ({ tenant: { code: String(query.code || '').toUpperCase(), name: '' } }));
 
-route('GET', '/settings', async () => ({ data: await settingsCache.load(true) }));
+// copie : l'écran Paramètres modifie ses champs en place ; s'il tenait l'objet du cache, l'enregistrement comparait
+// la fiche avec elle-même, ne voyait aucun changement et n'envoyait rien au serveur (nom, adresse, e-mail…)
+route('GET', '/settings', async () => ({ data: { ...(await settingsCache.load(true)) } }));
 
 // Listes paramétrables (formes, unités de détail, motifs…) : listes de référence du backend
 const LIST_TYPES = { Unit: 'RETAIL_UNIT', Form: 'FORM', AdjustmentReason: 'ADJUSTMENT_REASON', Rubric: 'RUBRIC', Team: 'TEAM' };

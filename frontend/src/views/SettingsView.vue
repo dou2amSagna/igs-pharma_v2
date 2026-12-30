@@ -4,7 +4,8 @@
   <template v-else>
     <div class="settGrid">
       <div v-if="sec('org')" class="card"><div class="cardHead"><h3><AppIcon name="box" :size="16" /> Identité de la pharmacie</h3></div><div class="cardBody">
-        <div class="field"><label>Nom de la pharmacie</label><input v-model="s.BusinessName" type="text"></div>
+        <div class="fGrid"><div class="field"><label>Nom de la pharmacie</label><input v-model="s.BusinessName" type="text"></div><div class="field"><label>Raison sociale</label><input v-model="s.LegalName" type="text" placeholder="Pharmacie du Plateau SARL"></div></div>
+        <p class="fHint" style="margin:-4px 0 8px">Le titulaire corrige ici le nom et les coordonnées de la pharmacie. Le code pharmacie (connexion) se change seulement par l'équipe IGS.</p>
         <div class="field"><label>URL de l'image de connexion</label><input v-model="s.LoginImageURL" type="text"></div>
         <div class="fGrid"><div class="field"><label>NINEA</label><input v-model="s.TaxID" type="text"></div><div class="field"><label>RCCM</label><input v-model="s.RCCM" type="text"></div></div>
         <div class="fGrid"><div class="field"><label>Représentant légal (signe les contrats de travail)</label><input v-model="s.OwnerName" type="text" placeholder="Dr Aminata Diop, pharmacien titulaire"></div><div class="field"><label>Ville (« Fait à … »)</label><input v-model="s.City" type="text"></div></div>
@@ -201,7 +202,7 @@ async function dropImg(b) {
 
 const sup = ref(null);
 async function setSupport(d) { const r = await ui.run('...', () => api.post('/support/access', { duration: d })); if (r) { sup.value = r.access; ui.toast(r.access.allowed ? 'Accès du support autorisé.' : 'Accès du support retiré.'); } }
-onMounted(async () => { const r = await ui.run('Chargement...', () => api.get('/settings')); if (r) s.value = r.data; try { sup.value = (await api.get('/support/access')).access; } catch (e) { sup.value = null; } });
+onMounted(async () => { const r = await ui.run('Chargement...', () => api.get('/settings')); if (r) s.value = { ...r.data }; try { sup.value = (await api.get('/support/access')).access; } catch (e) { sup.value = null; } });
 
 async function save() {
   const r = await ui.run('Enregistrement...', () => api.put('/settings', s.value));

@@ -48,6 +48,7 @@
         <button class="rowBtn" title="Voir / régler" @click="openClaim(row.ClaimID)"><AppIcon name="eye" :size="14" /></button>
         <button class="rowBtn" title="Imprimer le bordereau" @click="printIt(row.ClaimID)"><AppIcon name="print" :size="14" /></button>
         <button v-if="canW && row.Status !== 'Annulé'" class="rowBtn" title="Transmettre par mail" @click="mailClaim(row)"><AppIcon name="mail" :size="14" /></button>
+        <button v-if="canW && row.Status !== 'Annulé'" class="rowBtn" title="Envoyer le bordereau par WhatsApp (PDF joint)" @click="waClaim(row)"><AppIcon name="whatsapp" :size="14" /></button>
       </template>
     </DataTable>
   </template>
@@ -62,6 +63,7 @@
       <template #cell-Email="{ value }"><a v-if="value" :href="'mailto:' + value">{{ value }}</a><span v-else class="sub">à renseigner</span></template>
       <template #actions="{ row }">
         <button v-if="canW" class="rowBtn" title="Transmettre par mail (bordereau, récap mensuel ou annuel)" @click="mailPayer(row)"><AppIcon name="mail" :size="14" /></button>
+        <button v-if="canW" class="rowBtn" title="Envoyer le récapitulatif d'un mois par WhatsApp (PDF joint)" @click="waStatement(row)"><AppIcon name="whatsapp" :size="14" /></button>
         <button v-if="canW" class="rowBtn" title="Modifier" @click="edit = { ...row }"><AppIcon name="edit" :size="14" /></button>
         <button v-if="session.isAdmin" class="rowBtn del" title="Supprimer" @click="removeIns(row)"><AppIcon name="trash" :size="14" /></button>
       </template>
@@ -81,6 +83,8 @@
       <div class="field full"><label>Adresse</label><input v-model="edit.Address" type="text"></div>
       <div class="field"><label>Statut</label><select v-model="edit.Status"><option value="Active">Actif</option><option value="Inactive">Inactif</option></select></div>
       <div class="field"><label>Notes</label><input v-model="edit.Notes" type="text"></div>
+      <div class="field full"><label class="switch"><input v-model="edit.AutoMonthly" type="checkbox" true-value="YES" false-value="NO"><span class="tr"></span>Envoi automatique en fin de mois</label>
+        <div class="fHint">Le 1er du mois, IGS établit le bordereau du mois écoulé et l'envoie à l'e-mail ci-dessus, avec le récapitulatif détaillé par patient et les factures des patients. Sans cette case, vous êtes seulement prévenu du montant à facturer.</div></div>
     </div>
     <template #footer><button class="btn primary" @click="saveIns"><AppIcon name="check" :size="15" />Enregistrer</button></template>
   </AppModal>
@@ -114,6 +118,7 @@
     <template #footer>
       <button class="btn secondary" @click="printClaim(cl, session.settings)"><AppIcon name="print" :size="15" />Imprimer</button>
       <button v-if="canW && cl.claim.Status !== 'Annulé'" class="btn secondary" @click="mailClaim(cl.claim)"><AppIcon name="mail" :size="15" />Transmettre par mail</button>
+      <button v-if="canW && cl.claim.Status !== 'Annulé'" class="btn secondary" @click="waClaim(cl.claim)"><AppIcon name="whatsapp" :size="15" />WhatsApp</button>
       <button v-if="canW && cl.claim.Status !== 'Paid' && cl.claim.Status !== 'Cancelled'" class="btn primary" @click="pay"><AppIcon name="wallet" :size="15" />Enregistrer un règlement</button>
     </template>
   </AppModal>
@@ -133,7 +138,7 @@ import PayerSettlementTab from '../components/finance/PayerSettlementTab.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
-import { api } from '../api.js';
+import { api, fetchBlob } from '../api.js';
 import { money, fmtDate, num, r2 } from '../utils/format.js';
 import { printClaim } from '../utils/print.js';
 
@@ -237,6 +242,27 @@ function mailPayer(row) { mail.value = { insurer: row, claim: null }; if (!claim
 function mailClaim(c) {
   const ins = insurers.value.find((i) => i.InsurerID === c.InsurerID) || { InsurerID: c.InsurerID, Name: c.InsurerName, Email: '' };
   mail.value = { insurer: ins, claim: c };
+}
+// WhatsApp : le PDF part joint au message (bordereau, ou récapitulatif détaillé d'un mois), au numéro de la fiche
+const waPhone = (insurerId) => ((insurers.value || []).find((i) => i.InsurerID === insurerId) || {}).Phone || '';
+function waClaim(c) {
+  const id = c.ClaimUUID || c.ClaimID;
+  ui.sendPdf({ title: 'Bordereau ' + c.ClaimID + ' par WhatsApp', phone: waPhone(c.InsurerID),
+    make: async () => ({ blob: await fetchBlob('/api/v1/finance/payer-invoices/' + encodeURIComponent(id) + '/pdf'), name: 'Bordereau_' + c.ClaimID + '.pdf' }),
+    caption: 'Bordereau de facturation ' + c.ClaimID + ' · ' + (session.settings.BusinessName || ''), ref: 'claim-' + id });
+}
+async function waStatement(row) {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  const prev = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  const f = await ui.form({ title: 'Récapitulatif par WhatsApp', icon: 'whatsapp', okLabel: 'Continuer',
+    message: 'Ventes du mois à la charge de ' + row.Name + ', détaillées par patient (PDF joint).',
+    fields: [{ key: 'period', label: 'Mois', type: 'month', value: prev, required: true }] });
+  if (!f || !/^\d{4}-\d{2}$/.test(String(f.period || ''))) return;
+  ui.sendPdf({ title: 'Récapitulatif ' + f.period + ' par WhatsApp', phone: row.Phone || '',
+    make: async () => ({ blob: await fetchBlob('/api/v1/third-party-payers/' + encodeURIComponent(row.InsurerID) + '/statement.pdf?period=' + f.period), name: 'Recapitulatif_' + f.period + '.pdf' }),
+    caption: 'Récapitulatif ' + f.period + ' · ' + row.Name + ' · ' + (session.settings.BusinessName || ''), ref: 'payer-' + row.InsurerID + '-' + f.period });
 }
 function onMailSent() { if (tab.value === 'claims') loadClaims(); if (cl.value) openClaim(cl.value.claim.ClaimUUID || cl.value.claim.ClaimID); }
 

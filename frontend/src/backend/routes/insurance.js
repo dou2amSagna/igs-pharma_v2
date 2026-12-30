@@ -15,9 +15,10 @@ async function claimsByLine() {
 }
 
 route('GET', '/insurance/receivables', async ({ query }) => {
-  const [sales, { bySale }, pm] = await Promise.all([java.all('/sales', { status: 'COMPLETED' }, 100, 20), claimsByLine(), payersAndMembers()]);
+  const [sales, { bySale }, pm] = await Promise.all([java.all('/sales', { status: 'COMPLETED', thirdParty: true }, 100, 100), claimsByLine(), payersAndMembers()]);
   const names = Object.fromEntries(pm.payers.map((p) => [p.id, p.name]));
   const members = Object.fromEntries(pm.members.map((m) => [m.id, m]));
+  // ventes à la charge d'un tiers payant, toutes périodes (et non plus les 2 000 dernières ventes de la pharmacie)
   let rows = sales.filter((s) => s.payerId && s.payerAmount > 0).map((s) => {
     const b = saleFromJava(s, knownProducts()).bill;
     const c = bySale[s.id];

@@ -131,6 +131,9 @@ async function saleRequest(p, extra = {}) {
     customerPhone: p.customerMobile || null,
     payerId: p.insurerId || null,
     memberId,
+    // taux affiché (et éventuellement corrigé selon le bon de prise en charge) : le serveur calcule la part avec lui
+    coveragePct: p.insurerId && p.coverageRate !== '' && p.coverageRate !== null && p.coverageRate !== undefined
+      ? Math.min(100, Math.max(0, Number(p.coverageRate) || 0)) : null,
     // contrôle d'ordonnance + ordonnancier (patient, prescripteur de l'annuaire, date de l'ordonnance)
     prescription: p.rxVerified || rxRef || p.prescriberName || p.prescriberId || p.patientName ? {
       verified: !!p.rxVerified, number: rxRef || p.coverageRef || null, prescriber: p.prescriberName || null,
@@ -155,6 +158,16 @@ export async function buildSale(body, clientUuid) {
   // montant dû calculé par le serveur (remises, part du tiers payant) : la monnaie rendue sort des espèces
   const preview = await java.post('/sales/preview', { ...req, payments: [] });
   const due = preview.patientAmount;
+  // tiers payant : la part patient affichée à la caisse doit être celle du serveur. Sinon le trop-perçu repartait en
+  // « monnaie » et le patient payait tout pendant que l'organisme était aussi facturé : la caisse reprend le bon montant.
+  if (body.insurerId && body.expectedDue !== undefined && body.expectedDue !== null && Math.round(Number(body.expectedDue)) !== due) {
+    const fmt = (v) => Number(v || 0).toLocaleString('fr-FR') + ' F';
+    const err = new Error('Part patient recalculée par le serveur : ' + fmt(due) + ' (part de l\'organisme ' + fmt(preview.payerAmount)
+      + ', taux ' + Number(preview.coveragePct || 0).toLocaleString('fr-FR') + ' %). Le montant à encaisser a été corrigé : vérifiez puis validez.');
+    err.code = 'PATIENT_SHARE_CHANGED';
+    err.details = { due, payerAmount: preview.payerAmount };
+    throw err;
+  }
   const pays = (body.payments || []).filter((x) => Number(x.amount) > 0).map((x) => ({ method: payMethod(x.mode), amount: Math.round(Number(x.amount)), reference: x.reference || null }));
   const paid = pays.reduce((a, x) => a + x.amount, 0);
   if (paid < due) throw new Error('Montant payé insuffisant : ' + due.toLocaleString('fr-FR') + ' attendus.');

@@ -64,11 +64,19 @@ public class AccountService {
 
     public record PayerRequest(@NotBlank @Size(max = 160) String name, @Size(max = 40) String shortName,
                                @NotNull PayerKind kind, @DecimalMin("0") @DecimalMax("100") BigDecimal defaultCoveragePct,
-                               String phone, @Email String email, String address, Boolean active) {
+                               String phone, @Email String email, String address, Boolean active,
+                               @io.swagger.v3.oas.annotations.media.Schema(description = "Bordereau du mois écoulé établi et envoyé par e-mail le 1er du mois ; vide = inchangé")
+                               Boolean autoMonthly) {
+
+        public PayerRequest(String name, String shortName, PayerKind kind, BigDecimal defaultCoveragePct, String phone,
+                            String email, String address, Boolean active) {
+            this(name, shortName, kind, defaultCoveragePct, phone, email, address, active, null);
+        }
     }
 
     public record PayerResponse(UUID id, String name, String shortName, PayerKind kind, BigDecimal defaultCoveragePct,
-                                String phone, String email, String address, boolean active, long balance) {
+                                String phone, String email, String address, boolean active, long balance,
+                                boolean autoMonthly) {
     }
 
     public record MemberRequest(@NotBlank @Size(max = 160) String name, @NotBlank @Size(max = 60) String memberNumber,
@@ -240,6 +248,9 @@ public class AccountService {
         p.setEmail(blank(r.email()));
         p.setAddress(blank(r.address()));
         p.setActive(r.active() == null || r.active());
+        if (r.autoMonthly() != null) {
+            p.setAutoMonthly(r.autoMonthly());
+        }
         payers.save(p);
         audit.record(id == null ? "PAYER_CREATED" : "PAYER_UPDATED", "ThirdPartyPayer", p.getId(),
                 Map.of("name", p.getName(), "coverage", p.getDefaultCoveragePct()));
@@ -294,7 +305,8 @@ public class AccountService {
 
     private PayerResponse toPayer(ThirdPartyPayer p) {
         return new PayerResponse(p.getId(), p.getName(), p.getShortName(), p.getKind(), p.getDefaultCoveragePct(),
-                p.getPhone(), p.getEmail(), p.getAddress(), p.isActive(), movements.balance(AccountType.PAYER, p.getId()));
+                p.getPhone(), p.getEmail(), p.getAddress(), p.isActive(), movements.balance(AccountType.PAYER, p.getId()),
+                p.isAutoMonthly());
     }
 
     private static MemberResponse toMember(PayerMember m, ThirdPartyPayer p) {

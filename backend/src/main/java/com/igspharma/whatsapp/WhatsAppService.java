@@ -425,7 +425,9 @@ public class WhatsAppService {
             result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
                     info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
         } catch (Exception ex) {
-            result = new TestResult(false, "Échec du test : " + ex.getMessage(), null, null, null, null);
+            String err = ex.getMessage();
+            result = new TestResult(false, "Échec du test : " + explainSendError(err,
+                    err != null && err.contains("131037") ? nameStatus(e) : null), null, null, null, null);
         }
         UUID tenant = TenantContext.requireTenantId();
         jdbc.update("insert into whatsapp_settings (tenant_id, enabled) values (?, ?) on conflict (tenant_id) do nothing",
@@ -611,12 +613,15 @@ public class WhatsAppService {
         Effective e = new Effective(c.token(), c.phoneId(), c.version(), c.templatesEnabled(), c.documentTemplate(), c.lang(), true,
                 "platform", c.templateStatus());
         TestResult result;
+        String[] name = {null};
         try {
             JsonNode info = graph(e, "?fields=display_phone_number,verified_name,quality_rating", "GET", null);
             String to = normPhone(rawTo);
             String messageId = null;
+            name[0] = nameStatus(e);
             String msg = "Numéro WhatsApp Business d'IGS joignable : " + info.path("verified_name").asText("") + " "
-                    + info.path("display_phone_number").asText("") + " (qualité " + info.path("quality_rating").asText("?") + ")";
+                    + info.path("display_phone_number").asText("") + " (qualité " + info.path("quality_rating").asText("?") + ")"
+                    + (name[0] == null ? "" : " · nom affiché : " + name[0]);
             if (to != null) {
                 SendResult sr = testMessage(e, to, "✅ Test IGS Pharma : le compte WhatsApp Business général d'IGS est bien configuré.");
                 if (!sr.ok()) {
@@ -628,10 +633,55 @@ public class WhatsAppService {
             result = new TestResult(true, msg, info.path("display_phone_number").asText(null),
                     info.path("verified_name").asText(null), info.path("quality_rating").asText(null), messageId);
         } catch (Exception ex) {
-            result = new TestResult(false, "Échec du test : " + ex.getMessage(), null, null, null, null);
+            result = new TestResult(false, "Échec du test : " + explainSendError(ex.getMessage(), name[0]), null, null, null, null);
         }
         platform.recordTest(result.ok(), result.message());
         return result;
+    }
+
+    /**
+     * Statut du nom affiché du numéro chez Meta (champs name_status et new_name_status), en clair ; null s'il est
+     * illisible. Un numéro « 555 » fourni par Meta n'envoie rien tant que son nom affiché n'est pas approuvé (131037).
+     */
+    private String nameStatus(Effective e) {
+        try {
+            JsonNode n = graph(e, "?fields=name_status,new_name_status,new_display_name", "GET", null);
+            String cur = nameStatusFr(n.path("name_status").asText(null));
+            String pending = n.path("new_name_status").asText(null);
+            if (pending != null && !pending.isBlank() && !"NONE".equals(pending)) {
+                cur += ", changement « " + n.path("new_display_name").asText("") + " » " + nameStatusFr(pending);
+            }
+            return cur;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    static String nameStatusFr(String st) {
+        if (st == null || st.isBlank()) {
+            return "statut inconnu";
+        }
+        return switch (st) {
+            case "APPROVED" -> "approuvé";
+            case "AVAILABLE_WITHOUT_REVIEW" -> "utilisable sans examen";
+            case "PENDING_REVIEW" -> "en cours d'examen chez Meta";
+            case "DECLINED" -> "refusé par Meta";
+            case "EXPIRED" -> "expiré (à soumettre de nouveau)";
+            case "NONE" -> "pas encore soumis à Meta";
+            default -> st;
+        };
+    }
+
+    /** Erreur d'envoi de Meta traduite en marche à suivre quand on la connaît (131037 : nom affiché non approuvé). */
+    static String explainSendError(String error, String nameStatus) {
+        if (error == null || !error.contains("131037")) {
+            return error;
+        }
+        return "Meta bloque l'envoi tant que le nom affiché de ce numéro n'est pas approuvé (erreur 131037"
+                + (nameStatus == null ? "" : ", nom affiché : " + nameStatus) + "). Dans WhatsApp Manager › Numéros de "
+                + "téléphone › ce numéro › Profil, soumettez le nom affiché (ou corrigez-le s'il a été refusé). Une fois le "
+                + "nom approuvé, cliquez « Enregistrer le numéro sur l'API (code PIN) » ici dans les 14 jours, puis refaites "
+                + "le test. La vérification de l'entreprise dans le Business Manager aide à faire accepter le nom.";
     }
 
     /**
