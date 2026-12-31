@@ -509,6 +509,8 @@ class ParityModulesIT extends IntegrationTest {
         JsonNode st1 = phone("GET", "/state", t1, null).body();
         assertThat(st1.path("mine").size()).as("renvoi idempotent").isEqualTo(1);
         assertThat(st1.path("counted").toString()).contains(pid.toString());
+        // lot compté par deux personnes : les autres téléphones voient qui l'a compté (pas de recomptage en double)
+        assertThat(st1.path("countedBy").path(itemId).asText()).contains("Compteur 1").contains("Compteur 2");
         String entryId = st1.at("/mine/0/EntryID").asText();
         assertThat(phone("PUT", "/entries/" + entryId, t1, Map.of("qty", 3, "mode", "correct")).ok()).isTrue();
         assertThat(phone("PUT", "/entries/" + entryId, t1, Map.of("qty", 1, "mode", "recount")).ok()).isTrue();

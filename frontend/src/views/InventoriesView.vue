@@ -125,11 +125,26 @@
 
     <!-- lots -->
     <template v-if="!hasResults || view === 'counts'">
-    <div class="rowFlex" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
+    <!-- avancement du comptage (toute l'équipe, relu toutes les 5 s) -->
+    <div v-if="cur.summary.lots" class="invProgress">
+      <span><b>{{ cur.summary.counted }}</b> / {{ cur.summary.lots }} lots comptés</span>
+      <div class="bar"><span :style="{ width: Math.round((cur.summary.counted / cur.summary.lots) * 100) + '%' }"></span></div>
+      <b>{{ Math.round((cur.summary.counted / cur.summary.lots) * 100) }} %</b>
+    </div>
+    <div ref="tableTop" class="rowFlex" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
       <input v-model="q" type="text" placeholder="Médicament, lot, rayon..." style="max-width:260px">
-      <button v-for="(l, k) in FILTERS" :key="k" class="btn sm" :class="filter === k ? 'primary' : 'ghost'" @click="filter = k">{{ l }}</button>
+      <button v-for="(l, k) in FILTERS" :key="k" class="btn sm" :class="filter === k ? 'primary' : 'ghost'" @click="filter = k">{{ l }} <span class="fCount">{{ filterCounts[k] }}</span></button>
       <span style="flex:1"></span>
       <span class="fHint" style="margin:0">{{ shown.length }} lot(s)</span>
+    </div>
+    <div v-if="shown.length > PER_OPTS[0]" class="invPager" style="margin:0 0 8px">
+      <button class="btn secondary sm" :disabled="page <= 1" title="Première page" @click="goPage(1)">«</button>
+      <button class="btn secondary" :disabled="page <= 1" @click="goPage(page - 1)">‹ Précédent</button>
+      <span class="pgInfo"><span class="pgLine">Page <select v-model.number="page" aria-label="Aller à la page"><option v-for="n in pageCount" :key="n" :value="n">{{ n }}</option></select> / {{ pageCount }}</span>
+        <small>lots {{ (page - 1) * per + 1 }} à {{ Math.min(page * per, shown.length) }} sur {{ shown.length }}</small></span>
+      <button class="btn primary" :disabled="page >= pageCount" @click="goPage(page + 1)">Suivant ›</button>
+      <button class="btn secondary sm" :disabled="page >= pageCount" title="Dernière page" @click="goPage(pageCount)">»</button>
+      <label class="pgPer">Lots par page <select v-model.number="per"><option v-for="n in PER_OPTS" :key="n" :value="n">{{ n }}</option></select></label>
     </div>
     <div class="tScroll"><table class="dt compact invTbl">
       <thead><tr><th style="width:28px"></th><th>Médicament</th>
@@ -163,10 +178,14 @@
         <tr v-if="!shown.length"><td :colspan="nCols"><div class="empty">Aucun lot.</div></td></tr>
       </tbody>
     </table></div>
-    <div v-if="pageCount > 1" class="rowFlex invPager">
-      <button class="btn ghost sm" :disabled="page <= 1" @click="page--">‹ Précédent</button>
-      <span class="fHint" style="margin:0">Page {{ page }} / {{ pageCount }} · lots {{ (page - 1) * PER + 1 }} à {{ Math.min(page * PER, shown.length) }} sur {{ shown.length }}</span>
-      <button class="btn ghost sm" :disabled="page >= pageCount" @click="page++">Suivant ›</button>
+    <div v-if="shown.length > PER_OPTS[0]" class="invPager" style="margin-top:10px">
+      <button class="btn secondary sm" :disabled="page <= 1" title="Première page" @click="goPage(1, true)">«</button>
+      <button class="btn secondary" :disabled="page <= 1" @click="goPage(page - 1, true)">‹ Précédent</button>
+      <span class="pgInfo"><span class="pgLine">Page <select v-model.number="page" aria-label="Aller à la page"><option v-for="n in pageCount" :key="n" :value="n">{{ n }}</option></select> / {{ pageCount }}</span>
+        <small>lots {{ (page - 1) * per + 1 }} à {{ Math.min(page * per, shown.length) }} sur {{ shown.length }}</small></span>
+      <button class="btn primary" :disabled="page >= pageCount" @click="goPage(page + 1, true)">Suivant ›</button>
+      <button class="btn secondary sm" :disabled="page >= pageCount" title="Dernière page" @click="goPage(pageCount, true)">»</button>
+      <label class="pgPer">Lots par page <select v-model.number="per"><option v-for="n in PER_OPTS" :key="n" :value="n">{{ n }}</option></select></label>
     </div>
     </template>
   </template>
@@ -391,9 +410,11 @@ const qr = ref(null);
 const q = ref('');
 const filter = ref('all');
 const openRows = ref({});
-// tableau des lots : 50 par page (un inventaire global compte des milliers de lots)
-const PER = 50;
+// tableau des lots : page par page (un inventaire global compte des milliers de lots) ; nombre par page gardé sur le poste
+const PER_OPTS = [25, 50, 100, 200];
+const per = ref((() => { try { const n = Number(localStorage.getItem('igs-inv-per')); return PER_OPTS.includes(n) ? n : 50; } catch (e) { return 50; } })());
 const page = ref(1);
+const tableTop = ref(null);
 const view = ref('results');
 const hasResults = computed(() => !!(cur.value && st.value === 'Validated' && (cur.value.resultRows || []).length));
 // attendu et écart : pour le titulaire pendant le comptage ; après la validation, voir « Résultat »
@@ -430,9 +451,15 @@ const resumeProducts = computed(() => (cur.value ? new Set(cur.value.items.filte
 // « 26/12/2026 à 22:53 » (date et heure de la validation)
 const whenTxt = (v) => (v ? fmtDate(String(v).slice(0, 10)) + ' à ' + String(v).slice(11, 16) : '');
 const canCount = computed(() => canW.value && ['Counting', 'ToValidate'].includes(st.value) && (st.value === 'Counting' || cur.value.owner));
-const pageCount = computed(() => Math.max(1, Math.ceil(shown.value.length / PER)));
-const pageRows = computed(() => shown.value.slice((page.value - 1) * PER, page.value * PER));
-watch([q, filter, () => cur.value && cur.value.inventory.InvID], () => { page.value = 1; });
+const pageCount = computed(() => Math.max(1, Math.ceil(shown.value.length / per.value)));
+const pageRows = computed(() => shown.value.slice((page.value - 1) * per.value, page.value * per.value));
+watch([q, filter, per, () => cur.value && cur.value.inventory.InvID], () => { page.value = 1; });
+watch(per, (n) => { try { localStorage.setItem('igs-inv-per', String(n)); } catch (e) { /* stockage indisponible */ } });
+/** Page demandée ; depuis la barre du bas, retour en haut du tableau. */
+function goPage(n, fromBottom) {
+  page.value = Math.max(1, Math.min(n, pageCount.value));
+  if (fromBottom && tableTop.value) tableTop.value.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 const FILTERS = computed(() => (cur.value && cur.value.inventory.Mode === 'check' ? { all: 'Tous', todo: 'À compter', done: 'Vus', check: 'À vérifier' }
   : { all: 'Tous', todo: 'À compter', done: 'Comptés', gaps: 'Écarts', ...(dups.value.length ? { dups: 'Doublons ?' } : {}) }));
 /** Quantité sans virgule : boîtes entières + boîte entamée (unités au détail). */
@@ -460,15 +487,21 @@ const monthTxt = (v) => (v && v.length >= 7 ? v.slice(5, 7) + '/' + v.slice(0, 4
 const defaultMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + 24); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 /** Mois saisi : la date exacte du lot est gardée si le mois n'a pas changé (AAAA-MM sinon : fin du mois). */
 const expiryValue = (month, base) => (!month ? '' : base && base.slice(0, 7) === month ? base : month);
-const shown = computed(() => {
+const inFilter = (it, k) => k === 'all' || (k === 'todo' && it.counted === null) || (k === 'done' && it.counted !== null)
+  || (k === 'gaps' && it.gap !== null && it.gap !== undefined && Math.abs(it.gap) > 0)
+  || (k === 'check' && it.constat && it.constat !== 'Trouvé')
+  || (k === 'dups' && dupItems.value.has(it.ItemID));
+const searched = computed(() => {
   if (!cur.value) return [];
   const t = q.value.toLowerCase();
-  return cur.value.items.filter((it) => (!t || [it.ProductName, it.LotNo, it.Zone].join(' ').toLowerCase().includes(t))
-    && (filter.value === 'all' || (filter.value === 'todo' && it.counted === null) || (filter.value === 'done' && it.counted !== null)
-      || (filter.value === 'gaps' && it.gap !== null && it.gap !== undefined && Math.abs(it.gap) > 0)
-      || (filter.value === 'check' && it.constat && it.constat !== 'Trouvé')
-      || (filter.value === 'dups' && dupItems.value.has(it.ItemID))));
+  return t ? cur.value.items.filter((it) => [it.ProductName, it.LotNo, it.Zone].join(' ').toLowerCase().includes(t)) : cur.value.items;
 });
+const shown = computed(() => searched.value.filter((it) => inFilter(it, filter.value)));
+/** Nombre de lots de chaque filtre (avec la recherche en cours) : « À compter 138 ». */
+const filterCounts = computed(() => Object.fromEntries(Object.keys(FILTERS.value).map((k) => [k, searched.value.filter((it) => inFilter(it, k)).length])));
+// « À compter » se vide au fil des comptages (relus toutes les 5 s) : la page reste dans les bornes
+// (après « shown » : un watch lit sa source tout de suite)
+watch(pageCount, (n) => { if (page.value > n) page.value = n; });
 const zoneGroups = computed(() => {
   const g = {};
   zones.value.filter((z) => !zq.value || z.toLowerCase().includes(zq.value.toLowerCase())).forEach((z) => { const p = z.split(/[-\s]/)[0]; (g[p] = g[p] || []).push(z); });
@@ -851,7 +884,16 @@ onMounted(() => { loadList(); api.get('/zones').then((r) => { zones.value = r.ro
 .detail td { background: var(--softer); }
 .invTbl td.num { white-space: normal; min-width: 70px; }
 .invTbl small.sub { margin-top: 2px; }
-.invPager { justify-content: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.invPager { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.invPager .pgInfo { font-size: 13.5px; text-align: center; line-height: 1.3; min-width: 170px; }
+.invPager .pgLine { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 700; }
+.invPager .pgInfo small { display: block; color: var(--muted); font-size: 12px; }
+.invPager select { width: auto; padding: 4px 6px; font-weight: 700; min-width: 64px; }
+.invPager .pgPer { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.fCount { display: inline-block; min-width: 18px; padding: 0 6px; margin-left: 3px; border-radius: 99px; background: rgba(0, 0, 0, .08); font-size: 11.5px; }
+.invProgress { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 13.5px; }
+.invProgress .bar { flex: 1; height: 9px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.invProgress .bar span { display: block; height: 100%; background: var(--price); transition: width .3s; }
 .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 10px; overflow: hidden; }
 .seg button { border: none; background: var(--card); padding: 7px 11px; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--muted); cursor: pointer; }
 .seg button.on { background: var(--brand); color: #fff; }
