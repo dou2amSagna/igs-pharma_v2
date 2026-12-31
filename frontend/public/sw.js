@@ -1,12 +1,25 @@
 // Service worker : garde les fichiers de l'application pour qu'elle s'ouvre même sans internet.
 // Les appels /api/ et /uploads/ ne passent JAMAIS par lui (les données hors ligne sont gérées par l'application),
 // ni IGS Dico (/igs-dico/ : page ouverte dans un cadre, bibliothèque PDF et dictionnaires, toujours par le réseau).
-const CACHE = 'pharmpos-app-v3';
+//
+// Une version par construction : main.js l'enregistre sous /sw.js?v=<date de construction>. Chaque mise en ligne
+// change donc l'adresse, le navigateur l'installe de nouveau et garde TOUTES les pages de la nouvelle version,
+// même celles jamais ouvertes (Achat - BL, avoirs clients… utilisables pendant une coupure dès la connexion).
+// Avant, le fichier ne changeait jamais : seules les pages déjà ouvertes depuis la dernière mise en ligne étaient gardées.
+const VERSION = new URL(self.location.href).searchParams.get('v') || 'dev';
+const CACHE = 'igs-app-' + VERSION;
+const BASE = ['/', '/index.html', '/manifest.webmanifest', '/logo.png', '/logo-tuile.png', '/favicon.ico', '/icons/icon-192.png', '/icons/icon-512.png'];
+
+// fichier par fichier : un fichier en échec ne fait pas perdre les autres (cache.addAll garde tout ou rien)
+// Copie retrouvée sans tenir compte de « Vary » : un fichier compilé (nom avec empreinte) ne change jamais, et le
+// navigateur demande la page principale avec un en-tête Origin absent de la copie gardée (page blanche hors ligne sinon)
+const MATCH = { ignoreVary: true };
+const keep = (cache, urls) => Promise.allSettled(urls.map((u) => cache.add(u)));
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(['/', '/index.html', '/manifest.webmanifest', '/logo.png', '/logo-tuile.png', '/favicon.ico', '/icons/icon-192.png', '/icons/icon-512.png']).catch(() => {});
+    await keep(cache, BASE);
     try {
       // toutes les pages de l'application (y compris celles pas encore ouvertes) d'après le manifeste de Vite
       const manifest = await (await fetch('/.vite/manifest.json', { cache: 'no-store' })).json();
@@ -16,7 +29,7 @@ self.addEventListener('install', (event) => {
         (e.css || []).forEach((f) => files.add('/' + f));
         (e.assets || []).forEach((f) => files.add('/' + f));
       });
-      await cache.addAll([...files]);
+      await keep(cache, [...files]);
     } catch (e) { /* mode développement : pas de manifeste */ }
     await self.skipWaiting();
   })());
@@ -24,6 +37,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
+    // versions précédentes (et ancien cache « pharmpos-app-v3 ») : retirées, la nouvelle est complète
     for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
     await self.clients.claim();
   })());
@@ -40,11 +54,11 @@ self.addEventListener('fetch', (event) => {
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put('/index.html', copy));
       return res;
-    }).catch(async () => (await caches.match('/index.html')) || (await caches.match('/'))));
+    }).catch(async () => (await caches.match('/index.html', MATCH)) || (await caches.match('/', MATCH))));
     return;
   }
   // fichiers (noms avec empreinte) : la copie d'abord, sinon le réseau puis on garde
-  event.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+  event.respondWith(caches.match(req, MATCH).then((hit) => hit || fetch(req).then((res) => {
     if (res.ok && (url.pathname.startsWith('/assets/') || /\.(js|css|woff2?|png|svg|ico)$/.test(url.pathname))) {
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put(req, copy));
