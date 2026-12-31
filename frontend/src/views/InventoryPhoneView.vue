@@ -103,13 +103,29 @@
           </div>
           <div v-if="choices" class="box">
             <b>Quel lot est imprimé sur la boîte ?</b>
-            <button v-for="c in choices" :key="c.itemId" class="lotBtn" @click="openItem(c)">{{ c.lotNo || 'sans n°' }} · {{ c.expiryDate || 'sans date' }}<span v-if="c.counted"> ✓</span></button>
+            <button v-for="c in choices" :key="c.itemId" class="lotBtn" @click="openItem(c)">{{ c.lotNo || 'sans n°' }} · {{ c.expiryDate || 'sans date' }}<span v-if="isDone(c)"> ✓ {{ byTxt(c) }}</span></button>
             <button class="btn ghost" @click="declare(choices[0].productId)">Aucun de ces lots ? Le déclarer</button>
           </div>
-          <div class="box">
-            <div class="rowB"><b>{{ search ? 'Résultats' : st.part.length ? 'Ma part' : 'Lots' }}</b><span v-if="st.part.length && !search">{{ st.part.filter((x) => x.counted).length }} / {{ st.part.length }} comptés</span></div>
-            <button v-for="x in list" :key="x.itemId" class="lotRow" @click="openItem(x)"><span>{{ x.counted ? '✓' : '○' }}</span><span><b>{{ x.name }}</b><small>{{ x.lotNo || '-' }} · {{ x.expiryDate || '' }} · {{ x.zone }}</small></span></button>
-            <p v-if="!list.length" class="hint">Aucun lot. Cherchez par nom ou scannez une boîte.</p>
+          <!-- liste complète, page par page : chaque compteur voit tout ce qui reste à compter ; les lots comptés par
+               les autres téléphones sont cochés avec leur nom (relu toutes les 6 s) pour éviter les recomptages -->
+          <div ref="listBox" class="box">
+            <div class="rowB"><b>{{ search ? 'Résultats' : st.part.length ? 'Ma part' : 'Lots à compter' }}</b><span><b>{{ counts.done }}</b> / {{ counts.all }} comptés</span></div>
+            <div class="bar" :title="pct + ' %'"><span :style="{ width: pct + '%' }"></span></div>
+            <div class="seg">
+              <button v-for="(l, k) in VIEWS" :key="k" type="button" :class="{ on: view === k }" @click="view = k">{{ l }}<small>{{ counts[k] }}</small></button>
+            </div>
+            <div v-if="pages > 1" class="pager">
+              <button class="btn secondary" :disabled="pageNow <= 1" @click="go(pageNow - 1)">‹ Précédent</button>
+              <span>Page <b>{{ pageNow }}</b> / {{ pages }}<small>lots {{ fromN }} à {{ toN }} sur {{ filtered.length }}</small></span>
+              <button class="btn primary" :disabled="pageNow >= pages" @click="go(pageNow + 1)">Suivant ›</button>
+            </div>
+            <button v-for="x in list" :key="x.itemId" class="lotRow" :class="{ done: isDone(x) }" @click="openItem(x)"><span class="mark">{{ isDone(x) ? '✓' : '○' }}</span><span><b>{{ x.name }}</b><small>{{ x.lotNo || '-' }} · {{ x.expiryDate || '' }} · {{ x.zone }}</small><small v-if="isDone(x)" class="by">Compté par {{ byTxt(x) }}</small></span></button>
+            <p v-if="!list.length" class="hint">{{ view === 'todo' && counts.all ? 'Tout est compté ici.' : view === 'done' ? 'Rien n\'est encore compté ici.' : 'Aucun lot. Cherchez par nom ou scannez une boîte.' }}</p>
+            <div v-if="pages > 1" class="pager">
+              <button class="btn secondary" :disabled="pageNow <= 1" @click="go(pageNow - 1, true)">‹ Précédent</button>
+              <span>Page <b>{{ pageNow }}</b> / {{ pages }}</span>
+              <button class="btn primary" :disabled="pageNow >= pages" @click="go(pageNow + 1, true)">Suivant ›</button>
+            </div>
           </div>
           <div class="row2">
             <button class="btn secondary" @click="declare()">Lot absent de la liste ? Le déclarer</button>
@@ -165,7 +181,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute } from 'vue-router';
 import { API_ORIGIN } from '../utils/format.js';
 import { describeStock } from '../utils/packaging.js';
@@ -190,8 +206,8 @@ const item = ref(null);
 const choices = ref(null);
 /** Autres lots du dernier article compté, pas encore comptés : { name, lots } ou null. */
 const others = ref(null);
-/** Lots comptés depuis ce téléphone (avant que l'état relu ne les marque comptés). */
-const sentIds = new Set();
+/** Lots comptés depuis ce téléphone (cochés tout de suite, avant que l'état relu ne les marque comptés). */
+const sentIds = reactive(new Set());
 const zone = ref('');
 /** Comptages déjà reçus pour l'article ouvert (alerte « déjà compté »). */
 const prev = ref([]);
@@ -284,15 +300,48 @@ async function readState() {
   const done = new Set(s.counted || []);
   const items = cat.value.items.map((x) => ({ ...x, counted: done.has(x.itemId) }));
   const scoped = s.counter.zones.length || s.counter.rangeFrom || s.counter.rangeTo;
-  return { ...s, items, products: cat.value.products, zones: cat.value.zones, part: scoped ? items.filter((x) => inPart(s.counter, x)) : [] };
+  return { ...s, items, countedBy: s.countedBy || {}, products: cat.value.products, zones: cat.value.zones, part: scoped ? items.filter((x) => inPart(s.counter, x)) : [] };
 }
 const closed = computed(() => st.value && (st.value.counter.finished || st.value.inventory.Status !== 'Counting'));
-const list = computed(() => {
+/* ---------- liste des lots : complète, page par page (avant : 40 premiers seulement, le reste par la recherche) ---------- */
+const PER = 25;
+const VIEWS = { all: 'Tous', todo: 'À compter', done: 'Comptés' };
+// « Tous » par défaut : les pages restent stables pendant que l'équipe compte (les lots se cochent sur place)
+const view = ref('all');
+const page = ref(1);
+const listBox = ref(null);
+const isDone = (x) => !!x && (x.counted || sentIds.has(x.itemId));
+/** « vous », « Awa Diop », « vous, Moussa Ba »… ; compté ici mais pas encore relu : « vous (en cours d'envoi) ». */
+function byTxt(x) {
+  // le serveur note « Prénom Nom (téléphone) » pour un comptage fait au téléphone : le nom seul suffit ici
+  const bare = (n) => String(n).replace(/\s*\(téléphone\)$/, '').trim();
+  const names = [...new Set(((st.value && st.value.countedBy[x.itemId]) || '').split(', ').map(bare).filter(Boolean))];
+  const mine = bare((st.value && st.value.counter.name) || '').toLowerCase();
+  const out = names.map((n) => (n.toLowerCase() === mine ? 'vous' : n));
+  if (!out.length) return sentIds.has(x.itemId) ? 'vous (en cours d\'envoi)' : 'l\'équipe';
+  return out.join(', ');
+}
+const base = computed(() => {
   if (!st.value) return [];
   const q = search.value.trim().toLowerCase();
-  if (q) return st.value.items.filter((x) => q.split(/\s+/).every((w) => [x.name, x.lotNo, x.barcode].join(' ').toLowerCase().includes(w))).slice(0, 40);
-  return st.value.part.length ? st.value.part : st.value.items.slice(0, 40);
+  if (q) return st.value.items.filter((x) => q.split(/\s+/).every((w) => [x.name, x.lotNo, x.barcode, x.zone].join(' ').toLowerCase().includes(w)));
+  return st.value.part.length ? st.value.part : st.value.items;
 });
+const counts = computed(() => { const done = base.value.filter(isDone).length; return { all: base.value.length, todo: base.value.length - done, done }; });
+const pct = computed(() => (counts.value.all ? Math.round((counts.value.done / counts.value.all) * 100) : 0));
+const filtered = computed(() => (view.value === 'todo' ? base.value.filter((x) => !isDone(x)) : view.value === 'done' ? base.value.filter(isDone) : base.value));
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / PER)));
+// « À compter » se vide au fil des comptages : la page reste dans les bornes
+const pageNow = computed(() => Math.min(page.value, pages.value));
+const fromN = computed(() => (filtered.value.length ? (pageNow.value - 1) * PER + 1 : 0));
+const toN = computed(() => Math.min(pageNow.value * PER, filtered.value.length));
+const list = computed(() => filtered.value.slice((pageNow.value - 1) * PER, pageNow.value * PER));
+watch([search, view], () => { page.value = 1; });
+/** Page suivante / précédente ; depuis les boutons du bas, retour en haut de la liste. */
+function go(n, fromBottom) {
+  page.value = Math.max(1, Math.min(n, pages.value));
+  if (fromBottom) nextTick(() => { if (listBox.value) listBox.value.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+}
 const itemName = (id) => { const x = st.value && st.value.items.find((i) => i.itemId === id); return x ? x.name : '#' + id; };
 
 async function refresh() {
@@ -370,7 +419,7 @@ async function replaceMine(n) {
 }
 /** Article à plusieurs lots : propose de compter les lots restants (ou de les noter sans boîte). */
 function remindOtherLots(done) {
-  const rest = st.value.items.filter((x) => x.productId === done.productId && x.itemId !== done.itemId && !x.counted && !sentIds.has(x.itemId));
+  const rest = st.value.items.filter((x) => x.productId === done.productId && x.itemId !== done.itemId && !isDone(x));
   others.value = rest.length ? { name: done.name, lots: rest } : null;
 }
 /** « Aucune boîte » : le lot est compté à 0 (vérifié, absent). */
@@ -507,8 +556,10 @@ async function startCam() {
 }
 async function stopCam() { cam.value = false; if (reader) { try { await reader.stop(); } catch (e) { /* déjà arrêtée */ } } }
 
-onMounted(() => { if (!t && !self) error.value = 'Lien incomplet : scannez à nouveau le QR code.'; refresh(); timer = setInterval(refresh, 6000); window.addEventListener('online', flush); });
-onBeforeUnmount(() => { clearInterval(timer); stopCam(); window.removeEventListener('online', flush); });
+// téléphone rallumé ou onglet revenu au premier plan : la liste est relue tout de suite (comptages des autres)
+function onVisible() { if (document.visibilityState === 'visible') refresh(); }
+onMounted(() => { if (!t && !self) error.value = 'Lien incomplet : scannez à nouveau le QR code.'; refresh(); timer = setInterval(refresh, 6000); window.addEventListener('online', flush); document.addEventListener('visibilitychange', onVisible); });
+onBeforeUnmount(() => { clearInterval(timer); stopCam(); window.removeEventListener('online', flush); document.removeEventListener('visibilitychange', onVisible); });
 </script>
 
 <style scoped>
@@ -533,6 +584,20 @@ onBeforeUnmount(() => { clearInterval(timer); stopCam(); window.removeEventListe
 .qty input { text-align: center; font-size: 26px !important; font-weight: 800; }
 .lotRow { display: grid; grid-template-columns: 26px 1fr; gap: 8px; text-align: left; padding: 9px 6px; border: none; border-top: 1px solid var(--line); background: none; color: var(--ink); font-size: 14px; }
 .lotRow small { display: block; color: var(--muted); }
+.lotRow .mark { font-weight: 800; }
+.lotRow.done { opacity: .62; }
+.lotRow.done .mark { color: var(--price); }
+.lotRow .by { color: var(--price); font-weight: 600; }
+.bar { height: 7px; border-radius: 99px; background: var(--softer); overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--price); transition: width .3s; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line2); border-radius: 10px; overflow: hidden; }
+.seg button { border: none; background: var(--card); padding: 9px 4px; font: inherit; font-size: 13px; font-weight: 700; color: var(--muted); }
+.seg button small { display: block; font-size: 11.5px; font-weight: 600; }
+.seg button.on { background: var(--brand); color: #fff; }
+.pager { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
+.pager .btn { min-height: 44px; font-size: 14.5px; }
+.pager > span { text-align: center; font-size: 13.5px; }
+.pager small { display: block; color: var(--muted); font-size: 11.5px; }
 .lotBtn { padding: 12px; border-radius: 10px; border: 1px solid var(--line2); background: var(--softer); color: var(--ink); font-weight: 700; text-align: left; }
 .entry { display: grid; gap: 4px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .row3 { display: flex; gap: 6px; }

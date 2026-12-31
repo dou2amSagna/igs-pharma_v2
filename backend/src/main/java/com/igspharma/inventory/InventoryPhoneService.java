@@ -624,15 +624,24 @@ public class InventoryPhoneService {
                 m.put("Locked", rs.getBoolean("locked"));
                 return m;
             }, c.campaignId(), c.id());
-            List<String> counted = jdbc.queryForList("""
-                    select distinct product_id::text || '|' || coalesce(batch_id::text, '') from inventory_counts where campaign_id = ?
-                    """, String.class, c.campaignId());
+            // lots déjà comptés par toute l'équipe, avec le nom des compteurs : les autres téléphones les voient cochés
+            // (« ✓ compté par … ») et ne les recomptent pas
+            Map<String, String> countedBy = new LinkedHashMap<>();
+            jdbc.query("""
+                    select product_id::text || '|' || coalesce(batch_id::text, '') as item,
+                           string_agg(distinct coalesce(nullif(trim(counted_by_name), ''), 'un compteur'), ', ') as names
+                    from inventory_counts where campaign_id = ? group by 1
+                    """, rs -> {
+                countedBy.put(rs.getString("item"), rs.getString("names"));
+            }, c.campaignId());
+            List<String> counted = new ArrayList<>(countedBy.keySet());
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("ok", true);
             out.put("inventory", inv);
             out.put("counter", counter);
             out.put("mine", mine);
             out.put("counted", counted);
+            out.put("countedBy", countedBy);
             out.put("asks", List.of());
             return out;
         });
