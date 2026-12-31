@@ -17,10 +17,14 @@ import com.igspharma.notification.NotificationService;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
 import com.igspharma.pos.CashSessionService;
+import com.igspharma.pos.CustomerOrderService;
 import com.igspharma.pos.ReadingService;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SaleService;
 import com.igspharma.pos.SellerContext;
+import com.igspharma.purchasing.DeliveryService;
+import com.igspharma.purchasing.PurchaseEntryService;
+import com.igspharma.purchasing.PurchasingDtos;
 import com.igspharma.sync.SyncOperation.Status;
 import com.igspharma.sync.SyncOperation.Type;
 import jakarta.validation.ConstraintViolation;
@@ -28,6 +32,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
@@ -65,6 +70,7 @@ public class SyncService {
     static final String PERM_COUNT = "inventory:count";
     static final String PERM_VALIDATE = "cash:validate";
     static final String PERM_SESSION = "cash:session";
+    static final String PERM_PURCHASE = "purchase:manage";
 
     /** Codes rejetés (données invalides) ; toute autre erreur métier est un conflit à résoudre. */
     static final Set<ErrorCode> REJECTIONS = Set.of(ErrorCode.VALIDATION_FAILED, ErrorCode.NOT_FOUND);
@@ -89,6 +95,35 @@ public class SyncService {
                                       Boolean floatIncluded, @PositiveOrZero Long floatSetAside) {
     }
 
+    /** ENTRY : BL saisi à la main (écran Achat - BL) ; IMPORT : BL chargé d'un fichier (CSV, Excel). */
+    public enum PurchaseMode { ENTRY, IMPORT }
+
+    /**
+     * BL fait pendant une coupure. ENTRY : comme l'écran Achat - BL (lignes sans péremption valide en attente, facture
+     * et paiement éventuels) ; IMPORT : comme le chargement d'un fichier (BL validé, péremptions absentes acceptées).
+     */
+    public record PurchasePayload(@NotNull PurchaseMode mode, @Valid PurchasingDtos.PurchaseEntryRequest entry,
+                                  @Valid PurchasingDtos.DeliveryRequest delivery,
+                                  @Pattern(regexp = "shelf|reserve|fill") String storeMode) {
+    }
+
+    public enum AvoirAction { DEPOSIT, CONTACT, DELIVERY, CANCEL }
+
+    /**
+     * Action sur un avoir pendant une coupure : avoir du serveur ({@code orderId}) ou avoir créé lui aussi pendant la
+     * coupure ({@code createOperation} = clientUuid de son opération AVOIR_CREATE).
+     */
+    public record AvoirActionPayload(UUID orderId, UUID createOperation, @NotNull AvoirAction action,
+                                     CustomerOrderService.@Valid DepositRequest deposit,
+                                     CustomerOrderService.@Valid ContactRequest contact,
+                                     CustomerOrderService.@Valid DeliveryRequest delivery,
+                                     CustomerOrderService.@Valid CancelRequest cancel) {
+    }
+
+    /** Avoir remis par une vente de la coupure : avoir du serveur ou créé lui aussi pendant la coupure. */
+    public record CustomerOrderLink(UUID orderId, UUID createOperation) {
+    }
+
     public record OperationRequest(
             @NotNull UUID clientUuid,
             @NotNull Type type,
@@ -97,13 +132,29 @@ public class SyncService {
             SaleDtos.SaleRequest sale,
             CountsPayload counts,
             @Valid SessionOpenPayload sessionOpen,
-            @Valid SessionClosePayload sessionClose) {
+            @Valid SessionClosePayload sessionClose,
+            @Valid PurchasePayload purchase,
+            CustomerOrderService.@Valid AvoirRequest avoir,
+            CustomerOrderService.@Valid MoneyAvoirRequest moneyAvoir,
+            @Valid AvoirActionPayload avoirAction,
+            CustomerOrderLink customerOrder) {
+
+        public OperationRequest(UUID clientUuid, Type type, String offlineNumber, Instant offlineAt,
+                                SaleDtos.SaleRequest sale, CountsPayload counts, SessionOpenPayload sessionOpen,
+                                SessionClosePayload sessionClose) {
+            this(clientUuid, type, offlineNumber, offlineAt, sale, counts, sessionOpen, sessionClose, null, null, null,
+                    null, null);
+        }
     }
 
     /** Contenu d'une opération, selon son type. */
-    record Content(SaleDtos.SaleRequest sale, CountsPayload counts, SessionOpenPayload open, SessionClosePayload close) {
+    record Content(SaleDtos.SaleRequest sale, CountsPayload counts, SessionOpenPayload open, SessionClosePayload close,
+                   PurchasePayload purchase, CustomerOrderService.AvoirRequest avoir,
+                   CustomerOrderService.MoneyAvoirRequest moneyAvoir, AvoirActionPayload avoirAction,
+                   CustomerOrderLink customerOrder) {
         static Content of(OperationRequest op) {
-            return new Content(op.sale(), op.counts(), op.sessionOpen(), op.sessionClose());
+            return new Content(op.sale(), op.counts(), op.sessionOpen(), op.sessionClose(), op.purchase(), op.avoir(),
+                    op.moneyAvoir(), op.avoirAction(), op.customerOrder());
         }
     }
 
@@ -142,6 +193,9 @@ public class SyncService {
     private final SyncOperationRepository operations;
     private final SaleService sales;
     private final CashSessionService cashSessions;
+    private final PurchaseEntryService purchaseEntries;
+    private final DeliveryService deliveries;
+    private final CustomerOrderService customerOrders;
     private final InventoryService inventory;
     private final UserRepository users;
     private final TenantRepository tenants;
@@ -209,6 +263,10 @@ public class SyncService {
                     case INVENTORY_COUNTS -> applyCounts(o, c.counts(), seller);
                     case CASH_SESSION_OPEN -> applyOpen(o, c.open(), seller);
                     case CASH_SESSION_CLOSE -> applyClose(o, c.close(), seller);
+                    case PURCHASE_ENTRY -> applyPurchase(o, c.purchase(), seller);
+                    case AVOIR_CREATE -> applyAvoir(o, c.avoir(), seller);
+                    case AVOIR_MONEY -> applyMoneyAvoir(o, c.moneyAvoir(), seller);
+                    case AVOIR_ACTION -> applyAvoirAction(o, c.avoirAction(), seller);
                 }
                 o.setStatus(Status.APPLIED);
                 o.setErrorCode(null);
@@ -216,6 +274,15 @@ public class SyncService {
                 o.setUpdatedAt(Instant.now());
                 return operations.save(o);
             });
+            if (applied.getType() == Type.SALE && c.customerOrder() != null) {
+                // avoir remis par la vente : rattaché après coup, sans jamais bloquer la vente (comme en ligne)
+                String warning = collectAvoir(c.customerOrder(), applied.getResultId());
+                if (warning != null) {
+                    return new OperationResult(applied.getClientUuid(), applied.getId(), applied.getType(),
+                            Outcome.APPLIED, applied.getOfflineNumber(), applied.getResultId(),
+                            applied.getResultNumber(), null, warning);
+                }
+            }
             return result(applied, Outcome.APPLIED);
         } catch (ApiException e) {
             return fail(o, REJECTIONS.contains(e.code()) ? Status.REJECTED : Status.CONFLICT, e.code().name(), e.getMessage());
@@ -321,12 +388,150 @@ public class SyncService {
         o.setResultNumber(s.number());
     }
 
+    /**
+     * BL fait pendant la coupure : entré en stock comme à l'écran, daté de sa saisie (mouvements de stock, validation).
+     * Un n° de facture déjà pris chez le fournisseur ou un produit retiré du catalogue laisse le BL en conflit, sans
+     * rien enregistrer : il est repris ou abandonné par un responsable.
+     */
+    private void applyPurchase(SyncOperation o, PurchasePayload p, SellerContext seller) {
+        if (!seller.has(PERM_PURCHASE)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Droit « Achats » requis pour synchroniser un BL");
+        }
+        PurchasingDtos.DeliveryResponse d;
+        if (p.mode() == PurchaseMode.ENTRY) {
+            if (p.entry() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "BL saisi manquant");
+            }
+            d = purchaseEntries.record(p.entry());
+        } else {
+            if (p.delivery() == null) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "BL chargé manquant");
+            }
+            d = deliveries.create(p.delivery());
+            d = deliveries.validate(d.id(), new PurchasingDtos.ValidateRequest(true, null, p.storeMode()));
+        }
+        if (o.getOfflineAt() != null) {
+            operations.flush();
+            java.sql.Timestamp at = java.sql.Timestamp.from(o.getOfflineAt());
+            jdbc.update("update stock_movements set created_at = ? where reference_type = 'DELIVERY' and reference_id = ?",
+                    at, d.number());
+            jdbc.update("update deliveries set validated_at = ? where id = ? and validated_at is not null", at, d.id());
+        }
+        o.setResultId(d.id());
+        o.setResultNumber(d.number());
+    }
+
+    /** Avoir client fait pendant la coupure : n° BAV- définitif, paiement d'avance dans la caisse de son auteur. */
+    private void applyAvoir(SyncOperation o, CustomerOrderService.AvoirRequest req, SellerContext seller) {
+        requireSell(seller, "un avoir client");
+        Instant mark = Instant.now().minusMillis(5);
+        CustomerOrderService.OrderResponse a = customerOrders.createAvoir(req, seller);
+        if (o.getOfflineAt() != null) {
+            operations.flush();
+            jdbc.update("update customer_orders set created_at = ? where id = ?", java.sql.Timestamp.from(o.getOfflineAt()), a.id());
+            datePayments(a.customerId(), mark, o.getOfflineAt());
+        }
+        o.setResultId(a.id());
+        o.setResultNumber(a.number());
+    }
+
+    /** Avoir en argent fait pendant la coupure (argent reçu, ou accordé par le titulaire). */
+    private void applyMoneyAvoir(SyncOperation o, CustomerOrderService.MoneyAvoirRequest req, SellerContext seller) {
+        requireSell(seller, "un avoir en argent");
+        Instant mark = Instant.now().minusMillis(5);
+        CustomerOrderService.MoneyAvoirResponse r = customerOrders.addMoneyAvoir(req, seller);
+        if (o.getOfflineAt() != null) {
+            operations.flush();
+            datePayments(r.customerId(), mark, o.getOfflineAt());
+        }
+        o.setResultId(r.customerId());
+        String name = "Avoir " + r.name();
+        o.setResultNumber(name.length() > 40 ? name.substring(0, 40) : name);
+    }
+
+    /** Paiement, contact, retrait ou livraison, annulation d'un avoir pendant la coupure. */
+    private void applyAvoirAction(SyncOperation o, AvoirActionPayload p, SellerContext seller) {
+        requireSell(seller, "un avoir client");
+        UUID id = avoirId(p.orderId(), p.createOperation());
+        Instant mark = Instant.now().minusMillis(5);
+        CustomerOrderService.OrderResponse a = switch (p.action()) {
+            case DEPOSIT -> customerOrders.deposit(id, required(p.deposit(), "Paiement"), seller);
+            case CONTACT -> customerOrders.contact(id, required(p.contact(), "Contact"), seller);
+            case DELIVERY -> customerOrders.delivery(id, required(p.delivery(), "Retrait ou livraison"));
+            case CANCEL -> customerOrders.cancel(id, required(p.cancel(), "Annulation"), seller);
+        };
+        if (o.getOfflineAt() != null && (p.action() == AvoirAction.DEPOSIT || p.action() == AvoirAction.CANCEL)) {
+            operations.flush();
+            datePayments(a.customerId(), mark, o.getOfflineAt());
+        }
+        o.setResultId(a.id());
+        o.setResultNumber(a.number());
+    }
+
+    /** Avoir désigné par son id, ou par l'opération qui l'a créé pendant la coupure (déjà appliquée). */
+    private UUID avoirId(UUID orderId, UUID createOperation) {
+        if (orderId != null) {
+            return orderId;
+        }
+        if (createOperation == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Avoir non précisé");
+        }
+        return operations.findByClientUuid(createOperation)
+                .filter(x -> x.getStatus() == Status.APPLIED && x.getResultId() != null)
+                .map(SyncOperation::getResultId)
+                .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT, "Avoir créé pendant la coupure non enregistré :"
+                        + " reprenez d'abord sa création"));
+    }
+
+    /**
+     * Rattache la vente à l'avoir remis, dans sa propre transaction : un avoir annulé entre-temps ou sans produit dû
+     * dans la vente ne bloque pas la vente. Renvoie le problème rencontré, sinon null.
+     */
+    private String collectAvoir(CustomerOrderLink link, UUID saleId) {
+        try {
+            new TransactionTemplate(txManager).executeWithoutResult(s ->
+                    customerOrders.collect(avoirId(link.orderId(), link.createOperation()), saleId));
+            return null;
+        } catch (ApiException e) {
+            return "Vente enregistrée, avoir non rattaché : " + e.getMessage();
+        } catch (RuntimeException e) {
+            log.warn("Synchronisation : avoir non rattaché à la vente {}", saleId, e);
+            return "Vente enregistrée, avoir non rattaché : remettez-le depuis Avoirs clients";
+        }
+    }
+
+    /** Paiements et ajustements du compte client faits par l'opération : datés de la coupure (caisse, rapports du jour). */
+    private void datePayments(UUID customerId, Instant mark, Instant at) {
+        if (customerId == null) {
+            return;
+        }
+        jdbc.update("update account_movements set created_at = ? where account_type = 'CUSTOMER' and account_id = ?"
+                + " and created_at >= ?", java.sql.Timestamp.from(at), customerId, java.sql.Timestamp.from(mark));
+    }
+
+    private static void requireSell(SellerContext seller, String what) {
+        if (!seller.has(PERM_SELL)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Droit de vente requis pour synchroniser " + what);
+        }
+    }
+
+    private static <T> T required(T value, String what) {
+        if (value == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, what + " manquant pour l'action sur l'avoir");
+        }
+        return value;
+    }
+
     private void validate(Type type, Content c) {
         Object target = switch (type) {
             case SALE -> c.sale();
             case INVENTORY_COUNTS -> c.counts();
             case CASH_SESSION_OPEN -> c.open();
             case CASH_SESSION_CLOSE -> c.close();
+            case PURCHASE_ENTRY -> c.purchase();
+            case AVOIR_CREATE -> c.avoir();
+            case AVOIR_MONEY -> c.moneyAvoir();
+            case AVOIR_ACTION -> c.avoirAction();
         };
         if (target == null) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Contenu manquant pour une opération " + type);
@@ -394,7 +599,12 @@ public class SyncService {
         CountsPayload counts = req != null && req.counts() != null ? req.counts()
                 : o.getType() == Type.INVENTORY_COUNTS ? convert(o.getPayload().get("counts"), CountsPayload.class) : null;
         Content content = new Content(sale, counts, convert(o.getPayload().get("sessionOpen"), SessionOpenPayload.class),
-                convert(o.getPayload().get("sessionClose"), SessionClosePayload.class));
+                convert(o.getPayload().get("sessionClose"), SessionClosePayload.class),
+                convert(o.getPayload().get("purchase"), PurchasePayload.class),
+                convert(o.getPayload().get("avoir"), CustomerOrderService.AvoirRequest.class),
+                convert(o.getPayload().get("moneyAvoir"), CustomerOrderService.MoneyAvoirRequest.class),
+                convert(o.getPayload().get("avoirAction"), AvoirActionPayload.class),
+                convert(o.getPayload().get("customerOrder"), CustomerOrderLink.class));
         o.setAttempts(o.getAttempts() + 1);
         o.setPayload(payload(content));
         SellerContext author = o.getUserId().equals(actor.userId()) ? actor : sellerOf(o.getUserId(), o.getDeviceId());
@@ -470,6 +680,21 @@ public class SyncService {
         }
         if (c.close() != null) {
             out.put("sessionClose", mapper.convertValue(c.close(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.purchase() != null) {
+            out.put("purchase", mapper.convertValue(c.purchase(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.avoir() != null) {
+            out.put("avoir", mapper.convertValue(c.avoir(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.moneyAvoir() != null) {
+            out.put("moneyAvoir", mapper.convertValue(c.moneyAvoir(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.avoirAction() != null) {
+            out.put("avoirAction", mapper.convertValue(c.avoirAction(), new TypeReference<Map<String, Object>>() { }));
+        }
+        if (c.customerOrder() != null) {
+            out.put("customerOrder", mapper.convertValue(c.customerOrder(), new TypeReference<Map<String, Object>>() { }));
         }
         return out;
     }

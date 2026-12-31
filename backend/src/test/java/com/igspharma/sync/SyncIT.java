@@ -17,10 +17,12 @@ import com.igspharma.inventory.domain.InventoryCampaign;
 import com.igspharma.platform.tenant.Tenant;
 import com.igspharma.platform.tenant.TenantRepository;
 import com.igspharma.pos.CashSessionService;
+import com.igspharma.pos.CustomerOrderService;
 import com.igspharma.pos.SaleDtos;
 import com.igspharma.pos.SellerContext;
 import com.igspharma.pos.domain.PosEnums.PaymentMethod;
 import com.igspharma.pos.domain.PosEnums.SaleKind;
+import com.igspharma.purchasing.PurchasingDtos;
 import com.igspharma.stock.StockDtos;
 import com.igspharma.stock.StockService;
 import com.igspharma.support.IntegrationTest;
@@ -115,6 +117,9 @@ class SyncIT extends IntegrationTest {
         UUID id = as(null, () -> catalog.create(new CatalogDtos.ProductRequest("SYNC " + code, code, null, null, null,
                 null, null, null, null, null, null, null, false, null, 3000L, 4500L, false, 1, null, null, 0, 0, true,
                 null, List.of(), null)).id());
+        if (boxes == 0) {
+            return id;
+        }
         as(null, () -> stock.receive(new StockDtos.ReceiptRequest(id, "L-" + code, LocalDate.now().plusYears(1), boxes,
                 0, null, null, MovementType.RECEIPT, null, null)));
         return id;
@@ -348,5 +353,117 @@ class SyncIT extends IntegrationTest {
 
     private List<UUID> collect(Instant since) {
         return as(cashier, () -> data.catalog(since, 0, 500)).items().stream().map(i -> i.product().id()).toList();
+    }
+
+    // ------------------------------------------------------------------ BL et avoirs faits pendant une coupure (V70)
+
+    private int boxes(UUID productId) {
+        return as(null, () -> jdbc.queryForObject("select coalesce(sum(sealed_boxes), 0) from batches where product_id = ?",
+                Integer.class, productId));
+    }
+
+    private UUID supplierId() {
+        return as(null, () -> jdbc.queryForObject("select id from suppliers where active order by code limit 1", UUID.class));
+    }
+
+    private static PurchasingDtos.DeliveryLineRequest blLine(UUID productId, int qty, LocalDate expiry) {
+        return new PurchasingDtos.DeliveryLineRequest(productId, null, null, qty, 0, expiry == null ? null : "L-HL",
+                expiry, 2500L, null, null, null, null);
+    }
+
+    @Test
+    void deliveryEnteredOrLoadedDuringAnOutageIsReplayedWithItsStock() {
+        UUID dated = product("BLHL1", 0);
+        UUID undated = product("BLHL2", 0);
+        UUID loaded = product("BLHL3", 0);
+        UUID sup = supplierId();
+        LocalDate exp = LocalDate.now().plusYears(2);
+        Instant at = Instant.now().minus(Duration.ofHours(2)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        UUID entryUuid = UUID.randomUUID();
+        String tag = entryUuid.toString().substring(0, 8);
+        // saisi à la main : la ligne datée entre en stock, celle sans péremption attend sa complétion
+        var entry = new OperationRequest(entryUuid, Type.PURCHASE_ENTRY, "HL-TEST-0101", at, null, null, null, null,
+                new SyncService.PurchasePayload(SyncService.PurchaseMode.ENTRY, new PurchasingDtos.PurchaseEntryRequest(sup,
+                        LocalDate.now(), "HL-FAC-" + tag, "Saisi pendant une coupure",
+                        List.of(blLine(dated, 4, exp), blLine(undated, 2, null)), null, null, null), null, null),
+                null, null, null, null);
+        // chargé d'un fichier : péremption absente acceptée, comme au chargement en ligne
+        var imported = new OperationRequest(UUID.randomUUID(), Type.PURCHASE_ENTRY, "HL-TEST-0102", at, null, null, null,
+                null, new SyncService.PurchasePayload(SyncService.PurchaseMode.IMPORT, null, new PurchasingDtos.DeliveryRequest(
+                        sup, null, "HL-IMP-" + tag, LocalDate.now(), "Import bl.csv", List.of(blLine(loaded, 3, null))), null),
+                null, null, null, null);
+        var r = push(owner, entry, imported);
+        assertThat(r.results()).extracting(SyncService.OperationResult::outcome).containsExactly(Outcome.APPLIED, Outcome.APPLIED);
+        assertThat(boxes(dated)).isEqualTo(4);
+        assertThat(boxes(undated)).isZero();
+        assertThat(boxes(loaded)).isEqualTo(3);
+        Instant moved = as(null, () -> jdbc.queryForObject("select max(created_at) from stock_movements where reference_type"
+                + " = 'DELIVERY' and reference_id = ?", Instant.class, r.results().get(0).number()));
+        assertThat(moved).isEqualTo(at);
+        // renvoi du journal : aucun doublon de stock
+        var again = push(owner, entry);
+        assertThat(again.results().get(0).outcome()).isEqualTo(Outcome.DUPLICATE);
+        assertThat(boxes(dated)).isEqualTo(4);
+        // le caissier sans le droit « Achats » ne fait pas entrer de BL
+        var refused = push(cashier, new OperationRequest(UUID.randomUUID(), Type.PURCHASE_ENTRY, "HL-TEST-0103", at, null,
+                null, null, null, new SyncService.PurchasePayload(SyncService.PurchaseMode.ENTRY,
+                new PurchasingDtos.PurchaseEntryRequest(sup, LocalDate.now(), null, null, List.of(blLine(dated, 1, exp)), null,
+                        null, null), null, null), null, null, null, null));
+        assertThat(refused.results().get(0).outcome()).isEqualTo(Outcome.REJECTED);
+        assertThat(boxes(dated)).isEqualTo(4);
+    }
+
+    @Test
+    void avoirsMadeDuringAnOutageAreReplayedAndServedBySaleOfTheOutage() {
+        UUID due = product("AVHL1", 0);
+        String phone = "+221 77" + String.format("%07d", Math.floorMod(UUID.randomUUID().getMostSignificantBits(), 10_000_000L));
+        Instant at = Instant.now().minus(Duration.ofHours(1)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        UUID create = UUID.randomUUID();
+        var avoir = new OperationRequest(create, Type.AVOIR_CREATE, "HL-TEST-0201", at, null, null, null, null, null,
+                new CustomerOrderService.AvoirRequest(null, "Client Coupure", phone,
+                        List.of(new CustomerOrderService.LineRequest(due, 2)), 4500L, PaymentMethod.CASH,
+                        null, null, null, null), null, null, null);
+        // reste payé pendant la même coupure, sur l'avoir créé hors ligne
+        var pay = new OperationRequest(UUID.randomUUID(), Type.AVOIR_ACTION, "HL-TEST-0202", at, null, null, null, null, null,
+                null, null, new SyncService.AvoirActionPayload(null, create, SyncService.AvoirAction.DEPOSIT,
+                new CustomerOrderService.DepositRequest(4500L, PaymentMethod.CASH, null), null, null, null), null);
+        var r = push(cashier, avoir, pay);
+        assertThat(r.results()).extracting(SyncService.OperationResult::outcome).containsExactly(Outcome.APPLIED, Outcome.APPLIED);
+        assertThat(r.results().get(0).number()).startsWith("BAV-");
+        UUID orderId = r.results().get(0).resultId();
+        assertThat(as(null, () -> jdbc.queryForObject("select deposit from customer_orders where id = ?", Long.class, orderId)))
+                .isEqualTo(9000L);
+        assertThat(as(null, () -> jdbc.queryForObject("select created_at from customer_orders where id = ?", Instant.class,
+                orderId))).isEqualTo(at);
+        UUID customerId = as(null, () -> jdbc.queryForObject("select customer_id from customer_orders where id = ?", UUID.class,
+                orderId));
+        assertThat(as(null, () -> jdbc.queryForObject("select count(*) from account_movements where account_id = ?"
+                + " and created_at = ?", Long.class, customerId, java.sql.Timestamp.from(at)))).isEqualTo(2L);
+
+        // le produit arrive, puis il est remis par une vente de la coupure payée avec l'avoir
+        as(null, () -> stock.receive(new StockDtos.ReceiptRequest(due, "L-AVHL", LocalDate.now().plusYears(1), 2, 0, null,
+                null, MovementType.RECEIPT, null, null)));
+        UUID saleUuid = UUID.randomUUID();
+        var served = new SaleDtos.SaleRequest(saleUuid, SaleKind.SALE, null,
+                List.of(new SaleDtos.LineRequest(due, null, SaleMode.BOX, 2, null, null, null)), null, null,
+                customerId, null, null, null, null, null,
+                List.of(new SaleDtos.PaymentRequest(PaymentMethod.CREDIT, 9000L, null)), null, null, null, null, null, null);
+        var sold = push(cashier, new OperationRequest(saleUuid, Type.SALE, "HL-TEST-0203", Instant.now(), served, null, null,
+                null, null, null, null, null, new SyncService.CustomerOrderLink(null, create)));
+        assertThat(sold.results().get(0).outcome()).isEqualTo(Outcome.APPLIED);
+        assertThat(sold.results().get(0).message()).isNull();
+        assertThat(as(null, () -> jdbc.queryForObject("select status from customer_orders where id = ?", String.class, orderId)))
+                .isEqualTo("COLLECTED");
+
+        // avoir en argent ; action sur un avoir dont la création n'est pas arrivée : à reprendre
+        var money = push(cashier, new OperationRequest(UUID.randomUUID(), Type.AVOIR_MONEY, "HL-TEST-0204", at, null, null,
+                null, null, null, null, new CustomerOrderService.MoneyAvoirRequest(customerId, null, null,
+                1000L, true, PaymentMethod.CASH, null, "Monnaie non rendue"), null, null));
+        assertThat(money.results().get(0).outcome()).isEqualTo(Outcome.APPLIED);
+        assertThat(money.results().get(0).resultId()).isEqualTo(customerId);
+        var orphan = push(cashier, new OperationRequest(UUID.randomUUID(), Type.AVOIR_ACTION, "HL-TEST-0205", at, null, null,
+                null, null, null, null, null, new SyncService.AvoirActionPayload(null, UUID.randomUUID(),
+                SyncService.AvoirAction.CONTACT, null, new CustomerOrderService.ContactRequest("CALL", null), null, null), null));
+        assertThat(orphan.results().get(0).outcome()).isEqualTo(Outcome.CONFLICT);
     }
 }

@@ -5,6 +5,8 @@
     <button v-if="canWrite" class="btn primary" @click="openNew(false)"><AppIcon name="plus" :size="15" />Nouvel avoir</button>
   </PageHead>
 
+  <div v-if="!off.online" class="offNote"><b>Hors ligne</b> : les avoirs se créent et se suivent sur ce poste (paiement, client prévenu, remise à la caisse, annulation) ; numéro BAV définitif au retour du réseau.
+    Le bouton WhatsApp demande internet sur le téléphone ou l'ordinateur. Un avoir créé pendant la coupure pour un nouveau client se remet à la caisse une fois le réseau revenu.</div>
   <div v-if="ready.length" class="avBan"><span>🔔</span><div><b>{{ ready.length }} avoir(s) disponible(s) : prévenez les clients</b><small>{{ ready.map((a) => a.customerName).slice(0, 4).join(', ') }}{{ ready.length > 4 ? '…' : '' }}</small></div><button class="btn primary sm" @click="f = 'ready'">Voir</button></div>
   <div class="avTool">
     <div class="slSearch"><AppIcon name="search" :size="16" /><input v-model="q" type="search" placeholder="Client, téléphone, produit, n° d'avoir"></div>
@@ -100,7 +102,8 @@ import ComboBox from '../components/ComboBox.vue';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
-import { java } from '../api.js';
+import { api } from '../api.js';
+import { useOffline } from '../stores/offline.js';
 import { money as fmtMoney, num, fmtNum, fmtDate, CASH_MODE } from '../utils/format.js';
 // horodatage du serveur (ISO) -> « JJ/MM/AAAA HH:MM » en heure locale
 const fdt = (iso) => fmtDate(dt(iso)).slice(0, 16);
@@ -114,6 +117,7 @@ const ICON = { CALL: '📞', AUTO: '🤖', ERROR: '⚠️', PAY: '💰', SERVE: 
 const session = useSession();
 const pos = usePos();
 const ui = useUi();
+const off = useOffline();
 const router = useRouter();
 const m = (v) => fmtMoney(v, session.settings);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -154,7 +158,8 @@ const count = (k) => (k === 'money' ? money.value.length : k === 'all' ? 0 : (ro
 
 async function load() {
   const r = await ui.run('Chargement...', async () => {
-    const [list, st, cr] = await Promise.all([java.get('/customer-avoirs'), java.get('/customer-avoirs/settings').catch(() => null), java.get('/customer-credits').catch(() => null)]);
+    const [list, st, cr] = await Promise.all([api.get('/avoirs').then((x) => x.rows), api.get('/avoirs/settings').then((x) => x.settings).catch(() => null),
+      api.get('/avoirs/credits').then((x) => x.credits).catch(() => null)]);
     return { list, st, cr };
   });
   if (!r) return;
@@ -202,10 +207,10 @@ async function saveMoney() {
   if (!String(d.reason || '').trim()) { ui.toast('Indiquez le motif.', true); return; }
   busy.value = true;
   try {
-    const r = await ui.run('Enregistrement...', () => java.post('/customer-avoirs/money', {
+    const r = await ui.run('Enregistrement...', () => api.post('/avoirs/money', {
       customerId: picked, customerName: name, phone: d.phone || null, amount, received: d.received !== false,
       method: d.received !== false ? payMethod(d.mode) : null, reference: d.reference || null, reason: String(d.reason).trim()
-    }));
+    }).then((x) => x.result));
     if (!r) return;
     mv.value = null;
     ui.toast(r.debtSettled > 0 ? `Dette de ${r.name} soldée de ${m(r.debtSettled)} ; avoir disponible : ${m(r.avoir)}.` : `Avoir de ${m(r.avoir)} disponible pour ${r.name}.`);
@@ -233,11 +238,11 @@ async function save() {
   const paid = Math.max(0, Math.min(nvTotal.value, Math.round(num(d.paid))));
   busy.value = true;
   try {
-    const a = await ui.run('Enregistrement...', () => java.post('/customer-avoirs', {
+    const a = await ui.run('Enregistrement...', () => api.post('/avoirs', {
       customerId: picked, customerName: name, phone: d.phone, notes: d.notes || null, delivery: d.delivery, deliveryAddress: d.delivery === 'DELIVERY' ? d.address || null : null,
       lines: d.lines.filter((l) => num(l.qty) > 0).map((l) => ({ productId: l.productId, quantity: Math.max(1, Math.round(num(l.qty))) })),
       paid, method: paid > 0 ? payMethod(d.mode) : null
-    }));
+    }).then((x) => x.avoir));
     if (!a) return;
     nv.value = null;
     if (d.fromCart) pos.resetCart();
@@ -247,13 +252,14 @@ async function save() {
       window.open(waLink(a.phone, a.state === 'READY' ? a.readyMessage : a.waitMessage), '_blank', 'noopener');
       contact(a, 'WHATSAPP', 'Bon d\'avoir envoyé');
     }
-    ui.toast('Avoir ' + a.number + ' créé.' + (a.state === 'READY' ? ' Le produit est déjà en stock.' : ' Le client sera à prévenir dès l\'arrivée du produit.'));
+    ui.toast('Avoir ' + a.number + ' créé.' + (a.state === 'READY' ? ' Le produit est déjà en stock.' : ' Le client sera à prévenir dès l\'arrivée du produit.')
+      + (a.offline ? ' Numéro BAV définitif au retour du réseau.' : ''));
   } finally { busy.value = false; }
 }
 
 /* ---------------------------------------------------------------- actions */
 async function contact(a, how, text) {
-  try { replace(await java.post('/customer-orders/' + a.id + '/contacts', { how, text: text || null })); } catch (e) { ui.error(e); }
+  try { replace((await api.post('/avoirs/' + encodeURIComponent(a.id) + '/contacts', { how, text: text || null })).avoir); } catch (e) { ui.error(e); }
 }
 async function pay(a) {
   const ff = await ui.form({ title: 'Encaisser sur l\'avoir ' + a.number, icon: 'wallet', okLabel: 'Encaisser', message: `Total ${m(a.total)} · déjà payé ${m(a.deposit)}. Le paiement entre dans votre caisse ouverte.`,
@@ -261,7 +267,7 @@ async function pay(a) {
   if (!ff) return;
   const v = Math.min(Math.round(num(ff.amount)), rest(a));
   if (v <= 0) { ui.toast('Montant invalide.', true); return; }
-  const o = await ui.run('Encaissement...', () => java.post('/customer-orders/' + a.id + '/deposits', { amount: v, method: payMethod(ff.mode), reference: ff.ref || null }));
+  const o = await ui.run('Encaissement...', () => api.post('/avoirs/' + encodeURIComponent(a.id) + '/deposits', { amount: v, method: payMethod(ff.mode), reference: ff.ref || null }).then((x) => x.avoir));
   if (!o) return;
   replace(o);
   printDepositReceipt({ at: new Date().toISOString(), customer: o.customerName, custOrderId: o.number, mode: ff.mode, amount: v, balances: { avoir: o.customerAvoir } }, session.settings);
@@ -269,6 +275,8 @@ async function pay(a) {
 }
 /** Remise : le panier reprend les produits disponibles ; le paiement déjà fait passe en « Avoir client ». */
 async function serve(a) {
+  // avoir de la coupure pour un client pas encore enregistré : sa fiche client n'existe qu'au retour du réseau
+  if (a.offline && !a.customerId) { ui.toast('Avoir créé pendant la coupure pour un nouveau client : il se remet à la caisse une fois le réseau revenu.', true); return; }
   if (pos.cart.length && !(await ui.confirm('Panier en cours', 'Le panier n\'est pas vide. Le remplacer par les produits de l\'avoir ' + esc(a.number) + ' ?', 'Remplacer'))) return;
   await ui.run('Chargement...', () => pos.load(true));
   const items = [];
@@ -295,7 +303,7 @@ async function delivery(a) {
     fields: [{ key: 'd', label: 'Remise', type: 'select', options: [{ value: 'PICKUP', label: 'Retrait à la pharmacie' }, { value: 'DELIVERY', label: 'Livraison' }], value: a.delivery },
       { key: 'addr', label: 'Adresse de livraison', type: 'text', value: a.deliveryAddress || '' }] });
   if (!ff) return;
-  const o = await ui.run('Enregistrement...', () => java.post('/customer-orders/' + a.id + '/delivery', { delivery: ff.d, address: ff.addr || null }));
+  const o = await ui.run('Enregistrement...', () => api.post('/avoirs/' + encodeURIComponent(a.id) + '/delivery', { delivery: ff.d, address: ff.addr || null }).then((x) => x.avoir));
   if (o) replace(o);
 }
 async function cancel(a) {
@@ -310,7 +318,7 @@ async function cancel(a) {
     if (!ch) return;
     refund = ch === 'cash';
   } else if (!(await ui.confirm('Annuler l\'avoir ' + esc(a.number), 'Aucun paiement à rendre. Annuler cet avoir ?', 'Annuler l\'avoir', true))) return;
-  const o = await ui.run('Annulation...', () => java.post('/customer-orders/' + a.id + '/cancel', { reason: ff.why, refund }));
+  const o = await ui.run('Annulation...', () => api.post('/avoirs/' + encodeURIComponent(a.id) + '/cancel', { reason: ff.why, refund }).then((x) => x.avoir));
   if (o) { replace(o); ui.toast('Avoir ' + a.number + ' annulé.'); load(); }
 }
 function useAtTill(x) {
@@ -334,6 +342,10 @@ function printBon(a) {
 }
 
 let timer = null;
-onMounted(() => { load(); timer = setInterval(() => { if (!nv.value && document.visibilityState === 'visible') java.get('/customer-avoirs').then((l) => { rows.value = l; }).catch(() => {}); }, 120000); });
+onMounted(() => { load(); timer = setInterval(() => { if (!nv.value && document.visibilityState === 'visible') api.get('/avoirs').then((l) => { rows.value = l.rows; }).catch(() => {}); }, 120000); });
 onUnmounted(() => clearInterval(timer));
 </script>
+
+<style scoped>
+.offNote { background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 11px 13px; line-height: 1.5; font-size: 13.5px; margin-bottom: 12px; }
+</style>

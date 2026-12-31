@@ -71,6 +71,10 @@
 
   <!-- ================= importer ================= -->
   <template v-if="tab === 'import'">
+    <div v-if="!off.online" class="offNote mb14"><b>Hors ligne</b> : un fichier CSV ou Excel se lit sur ce poste et le BL entre en stock tout de suite (numéro définitif au retour du réseau).
+      Un PDF ou une photo se lit sur le serveur : le fichier est gardé ici et vous sera proposé au retour du réseau. La création de fiches et la mise à jour du stock par fichier attendent aussi le réseau.</div>
+    <div v-else-if="waiting.length" class="offNote info mb14"><b>{{ waiting.length }} BL chargé(s) pendant la coupure, à lire maintenant :</b>
+      <span v-for="w in waiting" :key="w.id" style="display:inline-flex;gap:6px;align-items:center;margin:4px 10px 0 0"><button class="btn primary sm" @click="readWaiting(w)"><AppIcon name="upload" :size="13" />{{ w.fileName }}</button><small>{{ w.at }}</small></span></div>
     <div class="card mb14"><div class="cardBody">
       <div class="drop" :class="{ over: dragOver }" @click="fileEl.click()" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
         <AppIcon name="upload" :size="28" />
@@ -291,6 +295,7 @@ import DataTable from '../components/DataTable.vue';
 import ProductModal from '../components/ProductModal.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
+import { useOffline } from '../stores/offline.js';
 import { api, download, fetchBlob } from '../api.js';
 import { money, num, fmtNum, fmtDate, todayStr, parseExpiry, expiryState } from '../utils/format.js';
 import { exportObjects, readFirstSheet } from '../utils/excel.js';
@@ -582,7 +587,7 @@ async function shrinkImage(file) {
 async function preview(keepHand) {
   const hand = keepHand === true && pv.value ? pv.value.lines.filter((l) => l.manual) : [];
   const body = imp.kind === 'image' ? { kind: 'image', base64: imp.base64, fileName: imp.fileName, supplierId: imp.supplierId || null }
-    : imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, useAi: imp.useAi, aiAllowed: aiCfg.value.documents, supplierId: imp.supplierId || null }
+    : imp.kind === 'pdf' ? { kind: 'pdf', base64: imp.base64, fileName: imp.fileName, useAi: imp.useAi, aiAllowed: aiCfg.value.documents, supplierId: imp.supplierId || null }
     : { kind: 'csv', rows: imp.rows, mapping: imp.mapping, supplierId: imp.supplierId || null, base64: imp.base64, fileName: imp.fileName };
   const byAi = imp.kind === 'image' || (imp.kind === 'pdf' && imp.useAi);
   const r = await ui.run(byAi ? 'Lecture par l\'assistant IA (quelques secondes)...' : imp.kind === 'pdf' ? 'Lecture du PDF...' : 'Lecture du fichier...', () => api.post('/supply/import/preview', body));
@@ -777,15 +782,29 @@ async function confirm() {
 
 /* ---- IA ---- */
 async function loadAi() { const r = await api.get('/supply/ai-config').catch(() => null); if (r) aiCfg.value = r; }
+/* ---- PDF et photos chargés pendant une coupure : lus par le serveur au retour du réseau ---- */
+const off = useOffline();
+const waiting = ref([]);
+async function loadWaiting() { waiting.value = off.online ? await off.pendingFiles() : []; }
+watch(() => off.online, () => { loadWaiting(); if (off.online) loadAi(); });
+async function readWaiting(w) {
+  const f = await off.takePendingFile(w.id);
+  if (!f) { loadWaiting(); return; }
+  Object.assign(imp, { fileName: f.fileName, kind: f.kind, base64: f.base64, rows: null, mapping: {}, supplierId: f.supplierId || imp.supplierId });
+  await loadWaiting();
+  preview();
+}
 async function loadSuppliers() { suppliers.value = ((await api.get('/modules/suppliers').catch(() => ({ rows: [] }))).rows || []).filter((s) => s.Status !== 'Inactive'); }
 const route = useRoute();
 // hub : onglet imposé par la page « Achat / Approvisionnement » (la barre d'onglets propre est alors masquée)
 const props = defineProps({ hub: { type: String, default: '' } });
 watch(() => props.hub, (k) => { if (TABS[k] && k !== tab.value) go(k); });
-onMounted(() => { loadSuppliers(); loadAi(); const k = props.hub || route.query.tab; if (TABS[k]) go(k); });
+onMounted(() => { loadSuppliers(); loadAi(); loadWaiting(); const k = props.hub || route.query.tab; if (TABS[k]) go(k); });
 </script>
 
 <style scoped>
+.offNote { background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 11px 13px; line-height: 1.5; font-size: 13.5px; }
+.offNote.info { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
 input.proposed { background: var(--warn-bg); border-style: dashed; }
 .propTxt { display: block; font-size: 11px; color: var(--warn-ink); }
 .propTxt .linkBtn { font-size: 11px; }

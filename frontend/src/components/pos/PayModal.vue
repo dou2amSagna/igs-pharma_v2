@@ -184,7 +184,8 @@ const rx = reactive({ verified: false, ref: '' });
 onMounted(async () => {
   if (listed.value.length && !pos.rxDate) pos.rxDate = new Date().toISOString().slice(0, 10);
   // patient enregistré : son avoir (acompte, avoir gardé) est proposé déjà rempli ; seul le reste se paie
-  if (!pos.customerId || !off.online) return;
+  // (pendant une coupure : solde de la copie du poste, revérifié par le serveur au retour du réseau)
+  if (!pos.customerId) return;
   try {
     acc.value = await api.get('/customers/' + encodeURIComponent(pos.customerId) + '/account');
     const av = Math.min(acc.value.balances.avoir, due.value);

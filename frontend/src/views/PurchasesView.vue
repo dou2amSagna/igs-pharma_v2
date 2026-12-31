@@ -411,6 +411,7 @@ import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { askApproval, approvalNeeded } from '../utils/approval.js';
 import { useRoute, useRouter } from 'vue-router';
 import { java } from '../api.js';
+import { useOffline } from '../stores/offline.js';
 
 const PAY_MODES = ['Virement', 'Chèque', 'Wave', 'Orange Money', 'Espèces (coffre)', 'Espèces (tiroir de caisse)'];
 const INV_FILTERS = [['due', 'À payer'], ['late', 'En retard'], ['paid', 'Payées'], ['all', 'Toutes']];
@@ -822,9 +823,11 @@ async function view(id) { const r = await ui.run('Chargement...', () => api.get(
 const supplierOrders = ref([]);
 const orderLines = computed(() => (form.value ? form.value.lines.filter((l) => l.fromOrder).length : 0));
 const orderPointed = computed(() => (form.value ? form.value.lines.filter((l) => l.fromOrder && l.checked).length : 0));
+const off = useOffline();
 async function loadSupplierOrders(sid) {
   supplierOrders.value = [];
-  if (!sid || (form.value && form.value.orderId)) return;
+  // commandes aux grossistes : sur le serveur seulement (pas pendant une coupure)
+  if (!sid || (form.value && form.value.orderId) || !off.online) return;
   try {
     const [a, b] = await Promise.all(['SENT', 'PARTIAL'].map((st) => java.get('/purchasing/orders?status=' + st + '&supplierId=' + encodeURIComponent(sid) + '&size=10')));
     if (form.value && form.value.supplierId === sid && !form.value.orderId) supplierOrders.value = [...(a.content || []), ...(b.content || [])];
@@ -948,7 +951,8 @@ async function save() {
   if (missing.length && !(await ui.confirm('Lignes non livrées', missing.length + ' ligne(s) facturée(s) mais non livrée(s) (' + missing.map((l) => l.name).join(', ') + ') : comptées dans la facture, elles n\'entrent pas en stock. Montant à réclamer en avoir au fournisseur : ' + m(totals.value.missing) + '.', 'Enregistrer'))) return;
   const r = await ui.run('Enregistrement de l\'achat...', () => api.post('/purchases', { supplierId: f.supplierId, date: f.date, invoiceNo: (f.invoiceNo || '').trim(), paidAmount: owner.value ? num(f.paidAmount) : 0, paymentMode: f.paymentMode, accountId: f.accountId, paymentRef: f.paymentRef, notes: f.notes, storeMode: f.storeMode || lastStoreMode(), orderId: f.orderId || null, items }));
   if (r) {
-    ui.toast(r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.');
+    ui.toast((r.pendingLines ? 'Achat ' + r.purchaseId + ' enregistré. ' + r.pendingLines + ' ligne(s) en attente de complétion (hors stock).' : 'Achat ' + r.purchaseId + ' enregistré. Stock mis à jour.')
+      + (r.offline ? ' Enregistré sur ce poste pendant la coupure : envoyé au serveur au retour du réseau.' : ''));
     clearTimeout(autoTimer);
     if (f.draftId) await api.del('/purchase-drafts/' + encodeURIComponent(f.draftId)).catch(() => {});
     lastSaved = '';

@@ -100,18 +100,22 @@ function entryLine(it) {
   };
 }
 
-route('POST', '/purchases', async ({ body }) => {
+/** Achat saisi à la main (écran Achats) au format du serveur ; aussi pour un BL saisi pendant une coupure. */
+export function entryRequest(body) {
   const items = body.items || [];
   if (!items.length) throw new Error('Ajoutez au moins une ligne.');
-  const lines = items.map(entryLine);
   const paid = Math.round(Number(body.paidAmount) || 0);
-  const d = await java.post('/purchasing/purchases', {
-    supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines,
+  return {
+    supplierId: body.supplierId, deliveredOn: body.date || today(), invoiceNumber: String(body.invoiceNo || '').trim() || null, notes: body.notes || null, lines: items.map(entryLine),
     payment: paid > 0 ? { paymentDate: body.date || today(), amount: paid, method: PAY[body.paymentMode] || 'TRANSFER', bankAccountId: body.accountId || null, reference: body.paymentRef || null } : null,
     storeMode: body.storeMode || null,
     // BL d'une commande fournisseur : la commande passe reçue (ou reçue en partie) à l'enregistrement
     orderId: body.orderId || null
-  });
+  };
+}
+
+route('POST', '/purchases', async ({ body }) => {
+  const d = await java.post('/purchasing/purchases', entryRequest(body));
   return { purchaseId: d.number, pendingLines: d.pendingLines || 0 };
 });
 
@@ -193,12 +197,15 @@ route('GET', '/purchase-drafts/:id', async ({ params }) => {
   const d = await java.get('/purchasing/purchase-drafts/' + params.id);
   return { draft: draftRow(d.summary), form: d.payload };
 });
+// brouillon gardé sur le poste pendant une coupure (HLD-…, déjà envoyé au retour du réseau) : enregistré comme un nouveau
+const serverDraft = (id) => (id && !String(id).startsWith('HLD-') ? id : null);
 route('POST', '/purchase-drafts', async ({ body }) => {
-  const b = { supplierId: body.supplierId || null, supplierName: body.supplierName || null, reference: body.reference || null, linesCount: body.lines || 0, totalTtc: Math.round(Number(body.total) || 0), payload: body.form, version: body.version ?? null };
-  const r = body.id ? await java.put('/purchasing/purchase-drafts/' + body.id, b) : await java.post('/purchasing/purchase-drafts', b);
+  const id = serverDraft(body.id);
+  const b = { supplierId: body.supplierId || null, supplierName: body.supplierName || null, reference: body.reference || null, linesCount: body.lines || 0, totalTtc: Math.round(Number(body.total) || 0), payload: body.form, version: id ? body.version ?? null : null };
+  const r = id ? await java.put('/purchasing/purchase-drafts/' + id, b) : await java.post('/purchasing/purchase-drafts', b);
   return { draft: draftRow(r) };
 });
-route('DELETE', '/purchase-drafts/:id', async ({ params }) => { await java.del('/purchasing/purchase-drafts/' + params.id); return {}; });
+route('DELETE', '/purchase-drafts/:id', async ({ params }) => { if (serverDraft(params.id)) await java.del('/purchasing/purchase-drafts/' + params.id); return {}; });
 
 /** Modifier un achat enregistré : n° de facture, notes, et complétion des lignes en attente (elles entrent alors en stock). */
 route('POST', '/purchases/:id/update', async ({ params, body }) => {
@@ -402,13 +409,13 @@ route('GET', '/suppliers/:id/ledger', async ({ params }) => {
 // Lecture et rapprochement par le serveur (sans profil préalable), contrôle à l'écran, puis BL validé (entrée de stock)
 // ou mise du stock à la quantité comptée (mode « count »).
 // produit non reconnu : fiche du catalogue de référence au même code (ref*), reprise si la fiche est créée
-const importLine = (l) => ({ code: l.code || '', barcode: l.barcode || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
+export const importLine = (l) => ({ code: l.code || '', barcode: l.barcode || '', name: l.name, qty: l.qty, price: l.price, lot: l.lot || '', expiry: day(l.expiry), raw: l.raw || '',
   productId: l.productId || '', productName: l.productName || '', score: l.score, factor: 1, lastCost: l.lastCost || 0,
   suggestions: (l.suggestions || []).map((s) => ({ productId: s.productId, name: s.name, score: s.score })),
   refId: l.refId || '', refName: l.refName || '', refPrice: l.refPrice || 0,
   // unités gratuites et TVA lues dans le fichier du grossiste
   free: l.free || 0, vat: l.vat === null || l.vat === undefined ? null : l.vat, filePublic: l.publicPrice || 0 });
-const previewOut = (r, aiUsed) => ({ head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
+export const previewOut = (r, aiUsed) => ({ head: { invoiceNo: r.head.invoiceNo || '', date: day(r.head.date), supplierGuess: r.head.supplierGuess || '', supplierId: r.head.supplierId || '' },
   columns: r.columns || [], mapping: r.mapping || {}, lines: r.lines.map(importLine), aiUsed, ai: aiUsed, text: r.text || '', stats: r.stats });
 // photo ou PDF (même scanné) lu par l'assistant IA réglé dans la console : mêmes rapprochements, même contrôle avant l'entrée en stock
 const aiPreview = async (body) => previewOut(await java.post('/purchasing/deliveries/import/ai',
@@ -443,11 +450,31 @@ route('POST', '/supply/import/products', async ({ body }) => {
       globalProductId: l.refId || null })) });
   return { products: list.map((p) => ({ productId: p.productId, name: p.name, purchasePrice: p.purchasePrice, salePrice: p.salePrice, created: p.created, fromReference: p.fromReference })) };
 });
-route('POST', '/supply/import/confirm', async ({ body }) => {
+/** Lignes à enregistrer d'un BL chargé (CSV, Excel, PDF) : chaque ligne gardée doit avoir sa fiche. */
+export function importedLines(body) {
   const lines = (body.lines || []).filter((l) => !l.skip && Number(l.qty) >= 0);
   if (!lines.length) throw new Error('Aucune ligne à enregistrer.');
   const missing = lines.filter((l) => !l.productId);
   if (missing.length) throw new Error(`Produit non reconnu : « ${missing[0].name} ». Créez sa fiche (« Produits non reconnus »), choisissez une fiche existante ou décochez la ligne.`);
+  return lines;
+}
+/** BL chargé au format du serveur (/purchasing/deliveries) ; aussi pour un BL chargé pendant une coupure. */
+export function deliveryRequest(body) {
+  const lines = importedLines(body);
+  if (!body.supplierId) throw new Error('Choisissez le fournisseur.');
+  return {
+    supplierId: body.supplierId, orderId: body.orderId || null, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(),
+    // lignes absentes du fichier, ajoutées à la main au chargement : signalées dans les notes du BL
+    notes: (('Import ' + (body.fileName || '')).trim() + (Number(body.handAdded) > 0 ? ' · ' + Number(body.handAdded) + ' ligne(s) ajoutée(s) à la main' : '')).slice(0, 1000),
+    lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: Math.max(0, Math.round(Number(l.free) || 0)),
+      lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0),
+      vatRate: l.vat !== null && l.vat !== undefined && l.vat !== '' ? Number(l.vat) : Number(l.taxRate) || 0,
+      salePrice: Number(l.salePrice) > 0 ? Math.round(Number(l.salePrice)) : null, notDelivered: l.delivered === false,
+      forRetail: l.forRetail || false, retailPrice: l.retailPrice || null, unitsPerBox: l.unitsPerBox || null, retailUnitLabel: l.retailUnitLabel || null }))
+  };
+}
+route('POST', '/supply/import/confirm', async ({ body }) => {
+  const lines = importedLines(body);
   if (body.mode === 'count') {
     let changed = 0;
     for (const l of lines) {
@@ -460,17 +487,7 @@ route('POST', '/supply/import/confirm', async ({ body }) => {
     }
     return { mode: 'count', changed, created: 0 };
   }
-  if (!body.supplierId) throw new Error('Choisissez le fournisseur.');
-  let d = await java.post('/purchasing/deliveries', {
-    supplierId: body.supplierId, orderId: body.orderId || null, supplierReference: body.invoiceNo || null, deliveredOn: body.date || today(),
-    // lignes absentes du fichier, ajoutées à la main au chargement : signalées dans les notes du BL
-    notes: (('Import ' + (body.fileName || '')).trim() + (Number(body.handAdded) > 0 ? ' · ' + Number(body.handAdded) + ' ligne(s) ajoutée(s) à la main' : '')).slice(0, 1000),
-    lines: lines.map((l) => ({ productId: l.productId, rawCode: l.code || null, rawLabel: l.name || null, quantity: Math.round(Number(l.qty)), freeQuantity: Math.max(0, Math.round(Number(l.free) || 0)),
-      lotNumber: l.lot || null, expiryDate: l.expiry || null, unitPrice: Math.round(Number(l.price) || 0),
-      vatRate: l.vat !== null && l.vat !== undefined && l.vat !== '' ? Number(l.vat) : Number(l.taxRate) || 0,
-      salePrice: Number(l.salePrice) > 0 ? Math.round(Number(l.salePrice)) : null, notDelivered: l.delivered === false,
-      forRetail: l.forRetail || false, retailPrice: l.retailPrice || null, unitsPerBox: l.unitsPerBox || null, retailUnitLabel: l.retailUnitLabel || null }))
-  });
+  let d = await java.post('/purchasing/deliveries', deliveryRequest(body));
   d = await validateOrDiscard(d, { allowMissingExpiry: true, storeMode: body.storeMode || null });
   return { mode: 'reception', purchaseId: d.number, created: 0 };
 });
