@@ -23,6 +23,7 @@ import './lots.js';
 import './offline.js';
 import './regulatory.js';
 import './customerorders.js';
+import './avoirs.js';
 import './counters.js';
 import './hr.js';
 import './hrpay.js';

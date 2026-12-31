@@ -9,6 +9,8 @@
       </div>
     </div>
   </nav>
+  <div v-if="!off.online && part !== 'supply' && tab !== 'import'" class="offNote mb14"><b>Hors ligne</b> : la saisie du BL et le chargement d'un fichier CSV ou Excel continuent sur ce poste ; le stock suit tout de suite et tout part au serveur au retour du réseau.
+    Factures fournisseurs, corbeille, retours, correction d'un BL déjà envoyé et création de fiches attendent le réseau.</div>
   <p v-if="tab === 'purchases'" class="fHint mb14">Erreur sur un BL enregistré (article, code, quantité, gratuites, prix, lot, péremption) : ouvrez l'achat (œil) puis « Corriger » sur la ligne ; le stock suit et le titulaire est prévenu. Produit livré mais oublié sur le BL : bouton Modifier (crayon) › « Produits oubliés ». BL saisi deux fois : bouton corbeille (restaurable depuis l'onglet Corbeille). Saisie interrompue : « Mettre en brouillon ».</p>
   <SupplyView v-if="SUPPLY_TABS[tab]" :hub="SUPPLY_TABS[tab]" />
   <PurchasesView v-else-if="tab === 'purchases' || tab === 'invoices' || tab === 'trash'" :hub="tab === 'invoices' ? 'inv' : tab === 'trash' ? 'trash' : 'in'" />
@@ -29,12 +31,14 @@ import PurchasesView from './PurchasesView.vue';
 import SupplierReturns from '../components/purchasing/SupplierReturns.vue';
 import { useSession } from '../stores/session.js';
 import { useUi } from '../stores/ui.js';
+import { useOffline } from '../stores/offline.js';
 
 const props = defineProps({ part: { type: String, default: 'purchases' } });
 const SUPPLY_TABS = { prep: 'prep', orders: 'orders', import: 'import', ai: 'ai' };
 const PART_OF = { prep: 'supply', orders: 'supply', ai: 'supply', purchases: 'purchases', import: 'purchases', invoices: 'purchases', returns: 'purchases', trash: 'purchases' };
 const session = useSession();
 const ui = useUi();
+const off = useOffline();
 const route = useRoute();
 const router = useRouter();
 const supply = computed(() => session.sees({ module: 'purchases', option: 'supply' }));
@@ -73,6 +77,8 @@ function cancelBl() {
 </script>
 
 <style scoped>
+.offNote { background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 11px 13px; line-height: 1.5; font-size: 13.5px; }
+.offNote.info { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
 .procTabs { display: flex; gap: 10px 18px; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
 .pGroup { display: flex; flex-direction: column; gap: 5px; }
 .pgLabel { font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }

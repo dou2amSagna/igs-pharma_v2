@@ -70,13 +70,13 @@
                 <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}<span class="accChev"><AppIcon name="chevd" :size="15" /></span>
               </button>
               <div v-show="accOpen(n)" class="accBody">
-                <router-link v-for="c in n.children" :key="c.path" :to="'/' + c.path" class="navItem sub" :class="{ offDim: !off.online && !OFFLINE_OK.includes(c.module) }" active-class="active" @click="sideOpen = false">
+                <router-link v-for="c in n.children" :key="c.path" :to="'/' + c.path" class="navItem sub" :class="{ offDim: !off.online && !offlineOk(c) }" active-class="active" @click="sideOpen = false">
                   <span class="nIc"><AppIcon :name="c.icon" :size="15" /></span>{{ c.label }}
                   <span v-if="c.path === 'orders' && pos.heldCount" class="badge">{{ pos.heldCount }}</span>
                 </router-link>
               </div>
             </div>
-            <router-link v-else :to="'/' + n.path" class="navItem" :class="{ offDim: !off.online && !OFFLINE_OK.includes(n.module) }" active-class="active" @click="sideOpen = false">
+            <router-link v-else :to="'/' + n.path" class="navItem" :class="{ offDim: !off.online && !offlineOk(n) }" active-class="active" @click="sideOpen = false">
               <span class="nIc"><AppIcon :name="n.icon" :size="17" /></span>{{ n.label }}
               <span v-if="n.path === 'orders' && pos.heldCount" class="badge">{{ pos.heldCount }}</span>
               <span v-if="n.path === 'messages' && chat.unread" class="badge">{{ chat.unread }}</span>
@@ -193,7 +193,9 @@ const off = useOffline();
 // connexion par l'onglet « Personnel » : Mon espace seul (ni caisse, ni officine, ni aide de l'officine)
 const meOnly = computed(() => session.space === 'me');
 const journal = ref(false);
-const OFFLINE_OK = ['pos', 'help'];
+// pages utilisables pendant une coupure (même règle que router.js) : caisse, Achat - BL, avoirs clients, aide
+const OFFLINE_OK = ['pos', 'help', 'purchases', 'avoirs'];
+const offlineOk = (n) => OFFLINE_OK.includes(n.module) && n.option !== 'supply';
 const tick = ref(Date.now());
 const tickTimer = setInterval(() => { tick.value = Date.now(); }, 30000);
 const sinceLabel = computed(() => (off.since ? new Date(off.since).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', ' h ') : ''));

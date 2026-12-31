@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router';
 import { useSession } from './stores/session.js';
 import { useUi } from './stores/ui.js';
 import { configureApi, configureOffline } from './api.js';
-import { useOffline } from './stores/offline.js';
+import { useOffline, offlineEligible } from './stores/offline.js';
 import AppLayout from './layouts/AppLayout.vue';
 import LoginView from './views/LoginView.vue';
 import { NAV, homeFor, ME_PATHS } from './nav.js';
@@ -43,11 +43,13 @@ router.beforeEach((to) => {
   if (!session.loggedIn) return { name: 'login' };
   // connecté par l'onglet « Personnel » : Mon espace seul (pointage, planning, congés, bulletins, messagerie)
   if (session.space === 'me' && !ME_PATHS.includes(to.path)) return '/me';
-  // pendant une coupure, seules la caisse et l'aide fonctionnent ; le reste attend le retour du réseau
+  // pendant une coupure : caisse, Achat - BL (saisie et chargement des BL), avoirs clients et aide ; le reste attend
+  // le retour du réseau (l'approvisionnement aussi : commandes aux grossistes)
   const off = useOffline();
-  if (!off.online && to.meta.module && !['pos', 'help'].includes(to.meta.module) && session.has('pos') && session.space !== 'me') {
+  const offlineOk = ['pos', 'help', 'purchases', 'avoirs'].includes(to.meta.module) && to.meta.option !== 'supply';
+  if (!off.online && to.meta.module && !offlineOk && offlineEligible(session) && session.space !== 'me') {
     useUi().toast('« ' + (to.meta.title || 'Cette page') + ' » attend le retour du réseau.', true);
-    return '/pos';
+    return session.has('pos') ? '/pos' : session.has('purchases') ? '/purchasing' : '/avoirs-clients';
   }
   if (to.meta.module && !session.sees({ module: to.meta.module, option: to.meta.option })) {
     useUi().toast('Vous n\'avez pas accès à ce module.', true);

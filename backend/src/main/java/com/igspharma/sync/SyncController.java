@@ -35,7 +35,7 @@ public class SyncController {
     @Operation(summary = "Envoyer la file d'opérations hors ligne (100 max., dans l'ordre)",
             description = "Idempotent par clientUuid : un renvoi renvoie le résultat déjà enregistré (DUPLICATE).")
     @PostMapping("/push")
-    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count')")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_purchase:manage')")
     public SyncService.PushResponse push(@Valid @RequestBody SyncService.PushRequest req,
                                          @RequestHeader(value = "X-Device-Id", required = false) UUID deviceId) {
         return sync.push(req, SellerContext.current(deviceId));
@@ -43,7 +43,7 @@ public class SyncController {
 
     @Operation(summary = "Opérations synchronisées (les miennes, ou toutes pour un responsable)")
     @GetMapping("/operations")
-    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_cash:validate')")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_cash:validate','PERM_purchase:manage')")
     public PageResponse<SyncService.OperationResponse> operations(
             @RequestParam(required = false) SyncOperation.Status status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
@@ -53,7 +53,7 @@ public class SyncController {
 
     @Operation(summary = "Reprendre une opération en conflit (corrigée ou non)")
     @PostMapping("/operations/{id}/retry")
-    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_cash:validate')")
+    @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_inventory:count','PERM_cash:validate','PERM_purchase:manage')")
     public SyncService.OperationResult retry(@PathVariable UUID id,
                                              @Valid @RequestBody(required = false) SyncService.RetryRequest req) {
         return sync.retry(id, req, SellerContext.current(null));
