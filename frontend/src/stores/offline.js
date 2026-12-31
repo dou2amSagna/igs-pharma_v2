@@ -36,6 +36,7 @@ export const offlineEligible = (session) => session.has('pos') || session.has('p
 let checkTimer = null;
 let snapTimer = null;
 let unlocking = null;
+let unlockRun = null;
 let watching = false;
 
 export const useOffline = defineStore('offline', {
@@ -68,7 +69,7 @@ export const useOffline = defineStore('offline', {
         this.pending = (await idbGet('journalCount')) || 0;
       } catch (e) { /* IndexedDB indisponible : pas de mode hors ligne sur ce navigateur */ }
       // session restaurée après un rechargement (en ligne ou hors ligne) : clés, copie et journal relus sans réseau
-      unlocking = this.unlock();
+      unlocking = this.unlockOnce();
       await unlocking;
       if (!watching && typeof window !== 'undefined') {
         watching = true;
@@ -82,6 +83,13 @@ export const useOffline = defineStore('offline', {
     },
     /** Attendu par les appels coupés en plein vol : la copie du poste est peut-être encore en cours de lecture. */
     async whenUnlocked() { try { await unlocking; } catch (e) { /* ignoré */ } },
+    /** Une seule lecture de la copie à la fois. Au rechargement pendant une coupure, plusieurs appels échouent ensemble
+     *  (caisse, notifications, gardes) : tous attendent la même lecture. Avant, ceux arrivés pendant la lecture voyaient
+     *  les clés déjà là, n'attendaient pas la copie et répondaient « serveur injoignable » (caisse restée vide). */
+    unlockOnce() {
+      if (!unlockRun) unlockRun = this.unlock().finally(() => { unlockRun = null; });
+      return unlockRun;
+    },
     async saveMeta() { try { await idbSet('meta', this.meta); } catch (e) { /* ignoré */ } },
 
     /** Teste le serveur et sa base : en cas d'échec, le poste passe hors ligne tout seul. */
