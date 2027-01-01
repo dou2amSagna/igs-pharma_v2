@@ -166,6 +166,29 @@ export const usePos = defineStore('pos', {
       c.priceNote = c.priceEdited ? String(note ?? c.priceNote ?? '').trim().slice(0, 200) : '';
       if (num(c.itemDiscount) > c.qty * c.price) c.itemDiscount = c.qty * c.price;
     },
+    /**
+     * Prix recalculés par le serveur (mêmes lignes, même ordre que le panier envoyé) : le panier les reprend.
+     * Renvoie les lignes dont le prix a changé : [{ name, from, to }].
+     */
+    applyServerPrices(lines) {
+      const changed = [];
+      if (!Array.isArray(lines) || lines.length !== this.cart.length) return changed;
+      this.cart.forEach((c, i) => {
+        const l = lines[i];
+        if (String(l.productId) !== String(c.productId)) return;
+        const price = num(l.unitPrice);
+        if (Math.abs(price - num(c.price)) < 0.001) return;
+        changed.push({ name: c.name, from: c.price, to: price });
+        c.price = price;
+        // listPrice du serveur : rempli seulement si le prix a été modifié à la caisse
+        c.priceEdited = l.listPrice !== null && l.listPrice !== undefined;
+        c.listPrice = c.priceEdited ? num(l.listPrice) : price;
+        if (!c.priceEdited) c.priceNote = '';
+        const base = num(l.promoBasePrice);
+        c.promo = l.promotionId && base > price ? { name: 'Promotion', ...(c.promo || {}), id: l.promotionId, base, pct: Math.round((1 - price / base) * 100) } : null;
+      });
+      return changed;
+    },
     /** Rétablit le prix catalogue d'une ligne. */
     resetPrice(key) {
       const c = this.cart.find((x) => x.key === key);
