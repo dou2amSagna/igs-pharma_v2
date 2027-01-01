@@ -3,10 +3,12 @@
 // PillTrack, pour la reprendre avec l'importeur existant (console › Migration, script pilltrack/migrate-pilltrack.mjs
 // avec --source=meditect).
 //
-//   node scripts/meditect/meditect-to-pilltrack.mjs <extraction.json[.gz]> <dossier-de-sortie> [--since=AAAA-MM-JJ] [--code=PH-XXX]
+//   node scripts/meditect/meditect-to-pilltrack.mjs <extraction.json[.gz]> <dossier-de-sortie> [--since=AAAA-MM-JJ] [--avoirs-since=AAAA-MM-JJ] [--code=PH-XXX]
 //
 // Stock, lots, catalogue et inventaires : repris en entier. Historique (ventes, caisses, BL, commandes, factures clients) :
-// depuis --since seulement (par défaut les 28 jours qui précèdent l'extraction).
+// depuis --since seulement (par défaut les 28 jours qui précèdent l'extraction). Avoirs clients (produits payés, pas encore
+// remis : « vouchers ») depuis --avoirs-since (par défaut les 60 jours qui précèdent l'extraction), en avoirs IGS.
+// Textes repris visibles dans IGS : « l'ancien logiciel », jamais le nom du logiciel d'origine.
 //
 // Écrit dans le dossier : csv-pilltrack/*.csv, LISEZ-MOI.txt, <nom>.zip (l'archive à reprendre) et conversion.json
 // (volumes, contrôles et points d'attention), et fiche-pharmacie.json pour scripts/onboarding/create-pharmacy.mjs
@@ -18,6 +20,7 @@ import zlib from 'node:zlib';
 const [input, outDir] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const codeArg = process.argv.slice(2).find((a) => a.startsWith('--code='))?.slice(7);
 const sinceArg = process.argv.slice(2).find((a) => a.startsWith('--since='))?.slice(8);
+const avoirsSinceArg = process.argv.slice(2).find((a) => a.startsWith('--avoirs-since='))?.slice(15);
 if (!input || !outDir) {
   console.error('Usage : node meditect-to-pilltrack.mjs <extraction.json[.gz]> <dossier-de-sortie>');
   process.exit(1);
@@ -29,6 +32,8 @@ const extractedAt = X.finishedAt ?? X.startedAt ?? new Date().toISOString();
 const since = sinceArg ? new Date(sinceArg + 'T00:00:00Z').toISOString()
   : new Date(Date.parse(extractedAt.slice(0, 10) + 'T00:00:00Z') - 28 * 86400000).toISOString();
 const recent = (iso) => !!iso && iso >= since;
+const avoirsSince = avoirsSinceArg ? new Date(avoirsSinceArg + 'T00:00:00Z').toISOString()
+  : new Date(Date.parse(extractedAt.slice(0, 10) + 'T00:00:00Z') - 60 * 86400000).toISOString();
 // historique limité à la fenêtre ; stock, catalogue et inventaires complets
 const all = { sales: D.sales ?? [], deliveries: D.deliveries ?? [], orders: D.orderDetails ?? [], registers: D.cashRegisters ?? [] };
 D.sales = all.sales.filter((s) => recent(s.soldAt ?? s.createdAt));
@@ -248,11 +253,11 @@ for (const d of [...(D.deliveries ?? [])].sort((a, b) => String(a.createdAt).loc
     }
   }
   const extra = [d.comment, d.supplierDiscount ? `remise fournisseur ${d.supplierDiscount}` : null, d.holdingTax ? `précompte ${d.holdingTax}` : null,
-    d.identifier ? `BL Meditect ${d.identifier}` : null].filter(Boolean).join(' · ');
+    d.identifier ? `BL d'origine ${d.identifier}` : null].filter(Boolean).join(' · ');
   commandeRows.push({
     'Numéro': num, 'Fournisseur': clean(d.wholesaler?.name), 'Statut': status, 'Créée le': dt(d.createdAt), 'Attendue le': '',
     'Reçue le': status === 'Reçue' ? dt(d.deliveredAt ?? d.createdAt) : '', 'Total': total, 'Notes': extra,
-    'Annulation': status === 'Annulée' ? 'Annulé dans Meditect' : '',
+    'Annulation': status === 'Annulée' ? 'Annulé dans l’ancien logiciel' : '',
   });
 }
 for (const o of D.orderDetails ?? []) {
@@ -268,7 +273,7 @@ for (const o of D.orderDetails ?? []) {
   }
   commandeRows.push({
     'Numéro': num, 'Fournisseur': clean(o.wholesaler?.name), 'Statut': st, 'Créée le': dt(o.createdAt), 'Attendue le': '', 'Reçue le': '',
-    'Total': total, 'Notes': `Commande Meditect (${o.status})`, 'Annulation': st === 'Annulée' ? 'Annulée dans Meditect' : '',
+    'Total': total, 'Notes': `Commande de l’ancien logiciel (${o.status})`, 'Annulation': st === 'Annulée' ? 'Annulée dans l’ancien logiciel' : '',
   });
 }
 if (unknownLines) note(`${unknownLines} ligne(s) de BL ou de commande sur un article inconnu de Meditect : non reprises`);
@@ -414,6 +419,7 @@ const saleRows = [];
 const saleLineRows = [];
 const salePayRows = [];
 const saleNumbers = new Set();
+const saleNumById = new Map();
 const payTypes = {};
 let creditTotal = 0;
 let noMovement = 0;
@@ -423,6 +429,7 @@ for (const s of [...(D.sales ?? [])].sort((a, b) => String(a.soldAt ?? a.created
   let num = clean(s.identifier) || s.id.slice(0, 13);
   for (let i = 2; saleNumbers.has(num); i++) num = `${clean(s.identifier)}-${i}`;
   saleNumbers.add(num);
+  saleNumById.set(s.id, num);
   const at = s.soldAt ?? s.createdAt;
   const movs = movBySale.get(s.id) ?? [];
   const discount = sum(movs.filter((m) => m.type === 'DISCOUNT'), (m) => m.amount);
@@ -473,11 +480,42 @@ for (const s of [...(D.sales ?? [])].sort((a, b) => String(a.soldAt ?? a.created
   saleRows.push({
     'Numéro': num, 'Date': dt(at), 'Client': creditClient.get(s.id) || patientName(s.patient), 'Préparée par': displayName(s.userSellerId ?? s.userId, s.seller), 'Encaissée par': displayName(s.userId, s.seller),
     'Paiement': paid.length > 1 ? 'Mixte' : main, 'Opérateur': '', 'Articles': (s.records ?? []).length, 'Total TTC': total, 'TVA': Math.round(vat),
-    'Coût d’achat': cost, 'Remise': Math.round(discount), 'Motif de la remise': discount ? 'Remise Meditect' : '', 'À crédit': credit,
+    'Coût d’achat': cost, 'Remise': Math.round(discount), 'Motif de la remise': discount ? 'Remise de l’ancien logiciel' : '', 'À crédit': credit,
     'Payé avec l’avoir': '', 'Organisme': '', 'Part de l’organisme': '', 'Avoirs': '',
-    'Annulée': voided ? `${dt(s.updatedAt ?? at).slice(0, 16)} — annulée dans Meditect` : '', 'Importée de l’ancien logiciel': '',
+    'Annulée': voided ? `${dt(s.updatedAt ?? at).slice(0, 16)} — annulée dans l’ancien logiciel` : '', 'Importée de l’ancien logiciel': '',
   });
 }
+
+// ------------------------------------------------------------------ avoirs clients (produits payés, remis plus tard)
+
+// Meditect : un « voucher » par produit manquant d'une vente payée ; quantity = encore dû, initialQuantity = payé.
+const saleById = new Map((D.sales ?? []).map((s) => [s.id, s]));
+const allVouchers = D.vouchers ?? [];
+const vouchers = allVouchers.filter((v) => v && v.createdAt >= avoirsSince);
+const avoirNumbers = new Set();
+let avoirsUnknown = 0;
+const avoirRows = vouchers.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).map((v) => {
+  const s = v.sale ? saleById.get(v.sale.id) : null;
+  const ticket = clean(v.sale?.identifier);
+  let num = 'AV-' + (ticket || v.id.slice(0, 8));
+  for (let i = 2; avoirNumbers.has(num); i++) num = `AV-${ticket || v.id.slice(0, 8)}-${i}`;
+  avoirNumbers.add(num);
+  const g = groupOfPP.get(v.pharmacyProduct?.id);
+  if (!g) avoirsUnknown++;
+  const paid = Math.max(0, v.initialQuantity ?? v.quantity ?? 0);
+  const left = Math.max(0, v.quantity ?? 0);
+  const client = (s && (creditClient.get(s.id) || patientName(s.patient))) || `Client du ticket ${ticket || num}`;
+  return {
+    'Numéro': num, 'Type': 'Avoir', 'Client': client, 'Téléphone': '', 'Date': dt(v.createdAt), 'Statut': left > 0 ? 'En attente' : 'Retiré',
+    'Article': g?.label ?? clean(v.pharmacyProduct?.name), 'Dosage': '', 'Quantité': paid, 'Déjà remis': paid - left,
+    'Prix unitaire': Math.round(v.price ?? 0), 'Estimation': Math.round((v.price ?? 0) * paid), 'Acompte': Math.round((v.price ?? 0) * paid),
+    'Produits': '', 'Dispensation': s ? saleNumById.get(s.id) ?? '' : '', 'Client prévenu le': '', 'Annulation': '',
+    'Note': s && saleNumById.has(s.id) ? '' : (ticket ? `ticket ${ticket} du ${day(v.createdAt)}` : ''),
+  };
+});
+const olderOpen = allVouchers.filter((v) => v && v.createdAt < avoirsSince && (v.quantity ?? 0) > 0);
+if (olderOpen.length) note(`${olderOpen.length} avoir(s) Meditect encore dus antérieurs au ${dt(avoirsSince).slice(0, 10)} : non repris (hors fenêtre)`);
+if (avoirsUnknown) note(`${avoirsUnknown} avoir(s) sur un article absent du catalogue converti : repris avec leur libellé, sans lien à la fiche`);
 
 // ------------------------------------------------------------------ caisses (sessions)
 
@@ -515,7 +553,7 @@ const patientRows = (D.persons ?? []).map((p) => {
   const c = leftToPay.get(p.id);
   return {
     'Nom': patientName(p) || clean(c?.name) || 'Client', 'Téléphone': clean(p.contact?.phone ?? p.contact?.phoneNumber), 'Adresse': clean(p.contact?.address),
-    'Note': [p.isArchived ? 'archivé dans Meditect' : null, p.sex ? `sexe ${p.sex}` : null].filter(Boolean).join(' · '),
+    'Note': [p.isArchived ? 'archivé dans l’ancien logiciel' : null, p.sex ? `sexe ${p.sex}` : null].filter(Boolean).join(' · '),
     'Organisme': clean(p.policies?.[0]?.organization?.name), 'N° d’adhérent': clean(p.policies?.[0]?.matricule ?? p.policies?.[0]?.number),
     'Plafond de crédit': '', 'Doit': c?.leftToPay ? Math.round(c.leftToPay) : '', 'Avoir (gardé pour lui)': '',
     'Membre du personnel': '', 'Créé le': dt(p.createdAt),
@@ -524,7 +562,7 @@ const patientRows = (D.persons ?? []).map((p) => {
 const known = new Set(patientRows.map((r) => key(r['Nom'])));
 for (const c of D.clients ?? []) {
   if (!known.has(key(c.name))) {
-    patientRows.push({ 'Nom': clean(c.name), 'Téléphone': '', 'Adresse': '', 'Note': 'compte client Meditect', 'Organisme': '', 'N° d’adhérent': '',
+    patientRows.push({ 'Nom': clean(c.name), 'Téléphone': '', 'Adresse': '', 'Note': 'compte client de l’ancien logiciel', 'Organisme': '', 'N° d’adhérent': '',
       'Plafond de crédit': '', 'Doit': c.leftToPay ? Math.round(c.leftToPay) : '', 'Avoir (gardé pour lui)': '', 'Membre du personnel': '', 'Créé le': '' });
   }
 }
@@ -578,6 +616,8 @@ const H = {
   ordonnancier: ['N° de registre', 'Date', 'Dispensation', 'Prescripteur', 'Date de l’ordonnance', 'Référence', 'Patient', 'Adresse'],
   prescripteurs: ['Nom', 'Détail', 'N° d’ordre', 'Téléphone'],
   'depenses-recettes': ['Date', 'Sens', 'Catégorie', 'Libellé', 'Montant', 'dont TVA', 'Référence', 'Mois (charge récurrente)', 'Compte', 'Annulée (motif)'],
+  'commandes-clients': ['Numéro', 'Type', 'Client', 'Téléphone', 'Date', 'Statut', 'Article', 'Dosage', 'Quantité', 'Déjà remis', 'Prix unitaire', 'Estimation',
+    'Acompte', 'Produits', 'Dispensation', 'Client prévenu le', 'Annulation', 'Note'],
 };
 const counts = {
   catalogue: csv('catalogue.csv', H.catalogue, catalogueRows),
@@ -601,6 +641,7 @@ const counts = {
   ordonnancier: csv('ordonnancier.csv', H.ordonnancier, rxRows),
   prescripteurs: csv('prescripteurs.csv', H.prescripteurs, [...prescribers.values()]),
   'depenses-recettes': csv('depenses-recettes.csv', H['depenses-recettes'], expenseRows),
+  'commandes-clients': csv('commandes-clients.csv', H['commandes-clients'], avoirRows),
 };
 const exportedAt = extractedAt;
 if (movDates.length && movDates[0] > since) note(`Mouvements de caisse récupérés seulement depuis le ${dt(movDates[0])} : les ventes plus anciennes de la fenêtre ont un paiement déduit du type`);
@@ -646,7 +687,7 @@ fs.writeFileSync(zipPath, zip(Object.entries(files)));
 
 const stockValue = sum(stockRows, (r) => r['Valeur (achat)']);
 const report = {
-  pharmacy, exportedAt, historySince: since, outOfWindow: { ventes: all.sales.length - D.sales.length, bl: all.deliveries.length - D.deliveries.length,
+  pharmacy, exportedAt, historySince: since, avoirsSince, outOfWindow: { ventes: all.sales.length - D.sales.length, bl: all.deliveries.length - D.deliveries.length,
     commandes: all.orders.length - D.orderDetails.length, caisses: all.registers.length - D.cashRegisters.length }, counts, zip: { path: zipPath, bytes: fs.statSync(zipPath).size,
     uncompressed: sum(Object.values(files), (c) => Buffer.byteLength(c, 'utf8')) },
   controls: {
@@ -661,6 +702,10 @@ const report = {
     'Reste à payer (crédit) des ventes': creditTotal,
     'Ventes sans mouvement de caisse (paiement déduit du type)': noMovement,
     'Dettes clients (Meditect)': sum(D.clients ?? [], (c) => c.leftToPay),
+    'Avoirs clients repris': avoirRows.length,
+    'Avoirs : boîtes encore dues': sum(avoirRows, (r) => r['Quantité'] - r['Déjà remis']),
+    'Avoirs : valeur payée encore due': sum(avoirRows, (r) => (r['Quantité'] - r['Déjà remis']) * r['Prix unitaire']),
+    'Avoirs encore dus hors fenêtre (non repris)': olderOpen.length,
     'Sessions de caisse': caisseRows.length, 'BL': (D.deliveries ?? []).length, 'Inventaires': invRows.length,
     'Moyens de paiement Meditect (ventes)': payTypes,
     'Origines des mouvements hors ventes': Object.fromEntries(Object.entries(otherMov.reduce((a, m) => { const k = `${m.origin}/${m.type}`; a[k] = (a[k] ?? 0) + 1; return a; }, {}))),
