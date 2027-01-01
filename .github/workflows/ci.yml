@@ -63,14 +63,14 @@ jobs:
                 100*lc/(lc+lm), 100*bc/(bc+bm) }' target/site/jacoco/jacoco.csv >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: rapport-couverture
           path: backend/target/site/jacoco/
           retention-days: 14
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: success()
         with:
           name: igs-pharma-api-jar
