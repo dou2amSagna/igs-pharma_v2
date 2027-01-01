@@ -178,9 +178,10 @@ class PilltrackMigrationIT extends IntegrationTest {
                 "ORD-2026-000002";"14/11/2026 14:55";"VT-2026-000001";"Dr Test";"";"";"Client Un";""
                 """);
         f.put("commandes-clients.csv", """
-                "Numéro";"Date";"Client";"Téléphone";"Produits";"Estimation";"Acompte";"Statut";"Client prévenu le";"Dispensation";"Annulation"
-                "CC-2026-000001";"21/11/2026 14:10";"Client Un";"770000000";"TESTOL 500MG CP B/20 4 × 2";"3000";"3000";"Annulée";"";"";"Rupture fournisseur"
-                "CC-2026-000002";"22/11/2026 09:00";"Client Un";"770000000";"ARTICLE INCONNU 5 × 1";"2000";"0";"En attente";"";"";""
+                "Numéro";"Date";"Client";"Téléphone";"Produits";"Estimation";"Acompte";"Statut";"Client prévenu le";"Dispensation";"Annulation";"Type";"Article";"Dosage";"Quantité";"Déjà remis";"Prix unitaire"
+                "CC-2026-000001";"21/11/2026 14:10";"Client Un";"770000000";"TESTOL 500MG CP B/20 4 × 2";"3000";"3000";"Annulée";"";"";"Rupture fournisseur";"";"";"";"";"";""
+                "CC-2026-000002";"22/11/2026 09:00";"Client Un";"770000000";"ARTICLE INCONNU 5 × 1";"2000";"0";"En attente";"";"";"";"";"";"";"";"";""
+                "AV-T1";"23/11/2026 10:00";"Client du ticket T1";"";"";"3000";"3000";"En attente";"";"";"";"Avoir";"TESTOL 500MG CP B/20";"4";"2";"1";"1500"
                 """);
         f.put("comptes-clients.csv", """
                 "Date";"Client";"Mouvement";"Montant";"Moyen";"Opérateur";"Dispensation, avoir ou commande";"Note";"Par"
@@ -282,6 +283,24 @@ class PilltrackMigrationIT extends IntegrationTest {
                 select sum(case when m.type in ('CHARGE', 'ADJUSTMENT') then m.amount else -m.amount end)
                 from account_movements m join customers c on c.id = m.account_id where c.name = 'Client Un'
                 """)).as("historique repris, solde de la fiche inchangé").isEqualTo(2500);
+        // avoir client (produit payé, remis plus tard) : avoir IGS, reste payé crédité au client pour la remise en caisse
+        assertThat(applied.result()).containsEntry("avoirsClientsRepris", 1L).containsEntry("avoirsClientsCredit", 1500L);
+        assertThat(count("""
+                select count(*) from customer_orders o join products p on p.id = (o.lines -> 0 ->> 'productId')::uuid
+                where o.number = 'PT-AV-T1' and o.kind = 'AVOIR' and o.status = 'PENDING' and o.total = 3000 and o.deposit = 3000
+                  and p.internal_code = 'TESTOL4' and (o.lines -> 0 ->> 'quantity')::int = 2 and (o.lines -> 0 ->> 'served')::int = 1
+                """)).isEqualTo(1);
+        assertThat(in(() -> customerOrders.list(com.igspharma.pos.domain.CustomerOrder.Kind.AVOIR, true))).singleElement()
+                .satisfies(o -> assertThat(o.number()).isEqualTo("PT-AV-T1"));
+        assertThat(count("""
+                select sum(case when m.type in ('CHARGE', 'ADJUSTMENT') then m.amount else -m.amount end)
+                from account_movements m join customers c on c.id = m.account_id where c.name = 'Client du ticket T1'
+                """)).as("avoir du client : la boîte payée non remise").isEqualTo(-1500);
+        assertThat(count("select count(*) from customer_orders where notes like '%PillTrack%' or notes like '%Meditect%'"))
+                .as("jamais le nom de l'ancien logiciel dans un texte visible").isZero();
+        assertThat(count("select count(*) from customers where notes like '%PillTrack%'")).isZero();
+        assertThat(count("select count(*) from account_movements where comment like '%PillTrack%' or reference like '%PILLTRACK%'")).isZero();
+        assertThat(count("select count(*) from sales where notes like '%PillTrack%'")).isZero();
         assertThat(count("select count(*) from supplier_payments where legacy_ref like 'pilltrack:%' and method = 'TRANSFER' and invoice_id is not null"))
                 .as("paiement rattaché à sa facture sans référence").isEqualTo(1);
         assertThat(count("select paid_amount from supplier_invoices where supplier_invoice_number = '40-000002-00'")).as("payé non recompté").isEqualTo(5000);
@@ -322,7 +341,7 @@ class PilltrackMigrationIT extends IntegrationTest {
                 .containsEntry("lotsAlignes", 1L).doesNotContainKey("articlesCrees")
                 .containsEntry("articlesModifiesDansIgsConserves", 1L).containsEntry("commandesDejaReprises", 2L)
                 .containsEntry("inventairesDejaRepris", 3L).containsEntry("ordonnancierDejaRepris", 1L)
-                .containsEntry("commandesClientsDejaReprises", 2L).containsEntry("mouvementsComptesClientsDejaRepris", 3L)
+                .containsEntry("commandesClientsDejaReprises", 3L).containsEntry("mouvementsComptesClientsDejaRepris", 3L)
                 .containsEntry("paiementsFournisseursDejaRepris", 1L).containsEntry("clientsExistants", 1L);
         assertThat(count("select count(*) from products where internal_code = 'SERINGT' and sale_price_box = 10000 and units_per_box = 100 and not unit_setup_required"))
                 .as("fiche revue dans IGS conservée au rejeu").isEqualTo(1);
