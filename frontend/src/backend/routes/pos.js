@@ -165,7 +165,16 @@ export async function buildSale(body, clientUuid) {
     const err = new Error('Part patient recalculée par le serveur : ' + fmt(due) + ' (part de l\'organisme ' + fmt(preview.payerAmount)
       + ', taux ' + Number(preview.coveragePct || 0).toLocaleString('fr-FR') + ' %). Le montant à encaisser a été corrigé : vérifiez puis validez.');
     err.code = 'PATIENT_SHARE_CHANGED';
-    err.details = { due, payerAmount: preview.payerAmount };
+    err.details = { due, payerAmount: preview.payerAmount, lines: preview.lines || [] };
+    throw err;
+  }
+  // vente sans tiers payant : un prix a changé depuis l'ajout au panier (réception, fiche article, promotion commencée ou
+  // terminée) : la caisse reprend les prix du serveur au lieu de bloquer le paiement. Pas à la synchro d'une coupure
+  // (clientUuid) : la vente est déjà faite, personne n'est là pour revalider.
+  if (!body.insurerId && !clientUuid && body.expectedDue !== undefined && body.expectedDue !== null && Math.round(Number(body.expectedDue)) !== due) {
+    const err = new Error('Le montant à payer a changé : ' + due.toLocaleString('fr-FR') + ' F. Vérifiez puis validez.');
+    err.code = 'SALE_DUE_CHANGED';
+    err.details = { due, lines: preview.lines || [] };
     throw err;
   }
   const pays = (body.payments || []).filter((x) => Number(x.amount) > 0).map((x) => ({ method: payMethod(x.mode), amount: Math.round(Number(x.amount)), reference: x.reference || null }));
@@ -217,8 +226,11 @@ route('POST', '/orders/hold', async ({ body }) => {
 route('GET', '/orders/:id', async ({ params }) => {
   const s = await java.get('/sales/' + params.id);
   const sale = saleFromJava(s, knownProducts());
+  // tiers payant : matricule de l'adhérent repris avec le panier
+  const members = s.payerId && s.memberId ? await java.all('/third-party-payers/' + s.payerId + '/members', {}, 200, 10).catch(() => []) : [];
+  const member = members.find((x) => x.id === s.memberId);
   return {
-    order: { ...heldToOrder(s), DiscountType: Number(s.discountTotal) > 0 ? 'Amount' : 'Percent', DiscountValue: 0 },
+    order: { ...heldToOrder(s), MemberNo: member ? member.memberNumber : '', DiscountType: Number(s.discountTotal) > 0 ? 'Amount' : 'Percent', DiscountValue: 0 },
     items: sale.items.map((it) => ({ ...it, SaleUnit: it.SaleUnit === 'unit' ? 'L1' : 'box' }))
   };
 });

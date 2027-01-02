@@ -13,8 +13,8 @@
       <div class="tbSpacer"></div>
       <div class="tbIcons">
         <!-- ordre : session de caisse, notifications de l'application, messages / appels, tiroir-caisse -->
-        <button v-if="!meOnly && session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" title="Session de caisse" @click="session.has('shifts') && $router.push('/shifts')">
-          <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Session ' + pos.openShift.ShiftID : 'Pas de session' }}</span>
+        <button v-if="!meOnly && session.permissions.canCash !== false" class="shiftPill" :class="{ off: !pos.openShift }" :title="pos.openShift ? 'Caisse en cours ' + pos.openShift.ShiftID + ', ouverte par ' + (pos.shiftMine ? 'vous' : pos.openShift.Username) : 'Aucune caisse ouverte'" @click="session.has('shifts') ? $router.push('/shifts') : $router.push('/pos')">
+          <span class="dot"></span><span class="spTxt">{{ pos.openShift ? 'Caisse ' + pos.openShift.ShiftID + (pos.shiftMine ? '' : ' · ' + pos.openShift.Username) : pos.loaded ? 'Caisse fermée' : 'Caisse' }}</span>
         </button>
         <button v-if="!off.online && !meOnly" class="shiftPill offPill" title="Hors ligne : journal du poste" @click="journal = true"><span class="dot"></span><span class="spTxt">Hors ligne · {{ off.pending }}</span></button>
         <button v-if="reviewBell" class="tbBtn bell" title="Ventes hors ligne à vérifier" @click="$router.push('/offline')"><AppIcon name="alert" /><span class="bellN">{{ off.reviewCount }}</span></button>
@@ -105,6 +105,12 @@
           <span><b>{{ dutyAlert.daysLeft === 0 ? 'Garde aujourd\'hui' : dutyAlert.daysLeft === 1 ? 'Garde demain' : 'Garde dans ' + dutyAlert.daysLeft + ' jours' }}</b> · {{ dutyAlert.Kind }} à partir du {{ dutyAlert.DateFrom.split('-').reverse().join('/') }}<template v-if="!dutyAlert.SharedAt"> · pensez à publier l'affiche sur WhatsApp</template></span>
           <button class="btn primary sm" @click="router.push({ path: '/duties', query: { duty: dutyAlert.DutyID } })">Préparer l'affiche</button>
           <button class="x" title="Masquer pour aujourd'hui" @click="hideDuty"><AppIcon name="x" :size="14" /></button></div>
+        <!-- à la connexion : caisse déjà ouverte par un collègue, on y vend directement ou depuis un comptoir -->
+        <div v-if="shiftNotice" class="annBanner shiftNotice"><AppIcon name="clock" :size="16" />
+          <span><b>Caisse en cours : {{ pos.openShift.ShiftID }}</b> · ouverte par {{ pos.shiftMine ? 'vous' : pos.openShift.Username }} le {{ fmtDate(pos.openShift.OpeningTime) }}. Vendez directement : vos ventes s'y ajoutent à votre nom. Plusieurs clients à la fois ? Utilisez les comptoirs.</span>
+          <button class="btn primary sm" @click="$router.push('/pos')">Vendre</button>
+          <button v-if="session.has('tables')" class="btn secondary sm" @click="$router.push('/counters')">Comptoirs</button>
+          <button class="x" title="Masquer" aria-label="Masquer" @click="shiftSeen = pos.openShift.ShiftID"><AppIcon name="x" :size="14" /></button></div>
         <router-view :key="routeKey" />
         <HrNotified />
         <ForcePassword />
@@ -179,7 +185,7 @@ const setAi = (v) => { assistantOpen.value = v; };
 import { api } from '../api.js';
 import HrNotified from '../components/hr/HrNotified.vue';
 import ForcePassword from '../components/ForcePassword.vue';
-import { assetUrl, roleLabel } from '../utils/format.js';
+import { assetUrl, roleLabel, fmtDate } from '../utils/format.js';
 import { startWorkstation } from '../utils/workstation.js';
 
 const session = useSession();
@@ -212,6 +218,12 @@ const settings = computed(() => session.settings || {});
 // version de l'application chargée dans cet onglet (date de mise en ligne), visible au survol du nom
 const BUILD = typeof __APP_BUILD__ === 'string' ? new Date(__APP_BUILD__).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'développement';
 const initial = computed(() => String(session.user.name || session.user.username || 'U').trim().charAt(0).toUpperCase());
+
+/* caisse en cours annoncée à la connexion, tant qu'on n'est pas allé vendre */
+const shiftSeen = ref('');
+const shiftNotice = computed(() => !meOnly.value && !!pos.openShift && session.canWrite('pos') && shiftSeen.value !== pos.openShift.ShiftID
+  && !['/pos', '/shifts', '/counters'].includes(route.path));
+watch(() => route.path, (p) => { if (p === '/pos' && pos.openShift) shiftSeen.value = pos.openShift.ShiftID; });
 
 /* administration : pages regroupées derrière un seul lien du menu */
 const adminItems = computed(() => NAV.filter((n) => n.group === 'admin' && session.sees(n)));

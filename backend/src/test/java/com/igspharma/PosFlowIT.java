@@ -34,9 +34,11 @@ import com.igspharma.security.JwtService;
 import com.igspharma.stock.StockDtos;
 import com.igspharma.stock.StockService;
 import com.igspharma.support.IntegrationTest;
+import com.igspharma.support.Tills;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -73,6 +75,7 @@ class PosFlowIT extends IntegrationTest {
     @Autowired ReadingService readings;
     @Autowired PosDocumentService documents;
     @Autowired PlatformTransactionManager txManager;
+    @Autowired JdbcTemplate jdbc;
 
     private Tenant demo;
 
@@ -151,7 +154,8 @@ class PosFlowIT extends IntegrationTest {
         UUID pid = product("POS-1", false);
         UUID rxId = product("POS-RX", true);
 
-        // Pas de vente sans session
+        // Pas de vente tant qu'aucune caisse n'est ouverte dans la pharmacie
+        as(null, () -> Tills.closeAll(jdbc));
         assertThatThrownBy(() -> as(cashier, () -> sales.complete(sale(List.of(line(pid, SaleMode.BOX, 1)),
                 List.of(pay(PaymentMethod.CASH, 4500)), null), cashier)))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo(ErrorCode.CASH_SESSION_REQUIRED);

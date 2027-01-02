@@ -18,7 +18,6 @@ import com.igspharma.pos.domain.PosEnums.AccountType;
 import com.igspharma.pos.domain.PosEnums.CustomerKind;
 import com.igspharma.pos.domain.PosEnums.PayerKind;
 import com.igspharma.pos.domain.PosEnums.PaymentMethod;
-import com.igspharma.pos.domain.PosEnums.SessionStatus;
 import com.igspharma.pos.domain.ThirdPartyPayer;
 import com.igspharma.pos.domain.ThirdPartyPayerRepository;
 import jakarta.validation.constraints.DecimalMax;
@@ -182,7 +181,7 @@ public class AccountService {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Mode de règlement invalide");
         }
         String name = type == AccountType.CUSTOMER ? loadCustomer(accountId).getName() : loadPayer(accountId).getName();
-        UUID sessionId = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).map(CashSession::getId).orElse(null);
+        UUID sessionId = sessions.findCurrent(seller.userId()).map(CashSession::getId).orElse(null);
         if (req.method() == PaymentMethod.CASH && sessionId == null) {
             throw new ApiException(ErrorCode.CASH_SESSION_REQUIRED);
         }

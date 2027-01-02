@@ -10,6 +10,7 @@
     <div class="posLeft">
       <!-- vente en cours et caisse (ouverture / clôture), puis la recherche en grand -->
       <PosDayBar ref="dayBar" @open-shift="shiftOpen = { resumePay: false }" @close-shift="shiftClose = pos.openShift" />
+      <CounterBar v-if="off.online && session.canWrite('pos')" />
       <div class="posSearch bigSearch">
         <span class="lead"><AppIcon name="search" :size="18" /></span>
         <input ref="searchEl" v-model="pos.search" type="text" placeholder="Nom, DCI, code ou code-barres (+ ou F2)" title="Touche +, F2 ou / : aller à la recherche · flèches : parcourir les produits · Entrée : ajouter au panier" aria-label="Rechercher un produit" @keydown="onSearchKey">
@@ -95,24 +96,25 @@
     <!-- ===== panier ===== -->
     <div class="cartPanel" :class="{ mOpen: pos.mobileCartOpen }">
       <div class="cartHead">
-        <h3>Encaissement</h3>
+        <h3>{{ pos.needsCounter && pos.tableNumber ? 'Comptoir ' + pos.tableNumber : 'Encaissement' }}</h3>
         <div style="display:flex;gap:6px">
           <button class="btn ghost sm" title="Client" @click="customerModal = true"><AppIcon name="user" :size="14" />{{ pos.customerName === 'Client de passage' ? 'Client de passage' : pos.customerName }}</button>
           <button class="btn ghost sm iconOnly mobileOnly" title="Retour aux produits" @click="pos.mobileCartOpen = false"><AppIcon name="x" :size="15" /></button>
         </div>
       </div>
       <div class="cartCtx">
-        <select v-model="pos.orderType">
+        <div v-if="off.online && pos.needsCounter" class="cntHint">{{ pos.tableNumber ? 'Panier du comptoir ' + pos.tableNumber + ' : il y reste si vous passez à un autre client.' : 'Choisissez un comptoir au-dessus des produits, ou « Vente directe ».' }}</div>
+        <select v-else v-model="pos.orderType" aria-label="Type de vente">
           <option v-for="o in orderTypes" :key="o" :value="o">{{ o }}</option>
         </select>
-        <select v-if="pos.needsCounter" v-model="pos.tableNumber">
+        <select v-if="!off.online && pos.needsCounter" v-model="pos.tableNumber">
           <option value="">Choisir un comptoir...</option>
           <option v-for="t in pos.tables" :key="t.TableID" :value="t.TableNumber" :disabled="t.Status === 'Occupied' && t.CurrentOrderID !== pos.sourceOrderId">
             {{ t.TableNumber }} - {{ t.Area }}{{ t.Status === 'Occupied' && t.CurrentOrderID !== pos.sourceOrderId ? ' (occupé)' : t.Status === 'On Hold' ? ' (réservé)' : '' }}
           </option>
         </select>
       </div>
-      <div v-if="pos.sourceOrderId" class="hint" style="padding:6px 16px 0">Commande reprise : <b>{{ pos.sourceOrderId }}</b></div>
+      <div v-if="pos.sourceOrderId && !pos.tableNumber" class="hint" style="padding:6px 16px 0">Commande reprise : <b>{{ (pos.heldOrders.find((o) => o.OrderID === pos.sourceOrderId) || {}).OrderNo || 'en attente' }}</b></div>
       <div v-if="pos.quoteId" class="hint" style="padding:6px 16px 0">Proforma : <b>{{ pos.quoteId }}</b> (transformée en vente à l'encaissement)</div>
       <div v-if="pos.custOrderId" class="hint" style="padding:6px 16px 0">{{ /^BAV/.test(pos.custOrderId) ? 'Avoir client' : 'Commande client' }} : <b>{{ pos.custOrderId }}</b> (ce qui est déjà payé se déduit avec « Avoir client »)</div>
       <div v-if="pos.shopOrderNo" class="hint" style="padding:6px 16px 0">Boutique en ligne : <b>{{ pos.shopOrderNo }}</b> (prix de la boutique, livraison comprise)</div>
@@ -201,11 +203,11 @@
           <button v-if="!pos.cart.length && pos.heldCount" class="btn secondary" title="Reprendre une vente en attente" @click="heldModal = true"><AppIcon name="hold" :size="15" />En attente<span class="pill" style="margin-left:4px">{{ pos.heldCount }}</span></button>
           <button v-else class="btn secondary" title="Mettre en attente (touche Alt Gr seule)" @click="holdOrder"><AppIcon name="pause" :size="15" />{{ session.permissions.canCash === false ? 'Envoyer à la caisse' : 'En attente' }}</button>
           <template v-if="session.permissions.canCash !== false">
-            <button v-if="needShift" class="payBtn openShiftBtn" title="Aucune caisse ouverte : ouvrez votre caisse pour encaisser" @click="shiftOpen = { resumePay: pos.cart.length > 0 }"><AppIcon name="play" :size="17" /><span class="pbTxt"><b>Ouvrir</b><small>une caisse</small></span></button>
+            <button v-if="needShift" class="payBtn openShiftBtn" title="Aucune caisse ouverte dans la pharmacie : ouvrez-la pour encaisser" @click="shiftOpen = { resumePay: pos.cart.length > 0 }"><AppIcon name="play" :size="17" /><span class="pbTxt"><b>Ouvrir</b><small>une caisse</small></span></button>
             <button v-else class="payBtn" title="Valider et encaisser (touche Ctrl seule, Ctrl à nouveau pour valider ; F4)" @click="openPay"><AppIcon name="check" :size="17" /><span class="pbTxt"><b>Valider</b><small>{{ m(t.patientShare) }}</small></span></button>
           </template>
         </div>
-        <div v-if="session.permissions.canCash === false" class="fHint" style="text-align:center;margin:4px 0 0">Vous préparez le panier, la caisse encaisse. « Peut aussi encaisser » se coche dans Administration → Équipe.</div>
+        <div v-if="session.permissions.canCash === false" class="fHint" style="text-align:center;margin:4px 0 0">Vous préparez le panier, un vendeur l'encaisse.</div>
       </div>
     </div>
   </div>
@@ -240,6 +242,7 @@ import BillSuccessModal from '../components/pos/BillSuccessModal.vue';
 import QuotePreviewModal from '../components/QuotePreviewModal.vue';
 import PhoneScannerModal from '../components/pos/PhoneScannerModal.vue';
 import PosDayBar from '../components/pos/PosDayBar.vue';
+import CounterBar from '../components/pos/CounterBar.vue';
 import ShiftOpenModal from '../components/shifts/ShiftOpenModal.vue';
 import ShiftCloseModal from '../components/shifts/ShiftCloseModal.vue';
 import ShiftSummaryModal from '../components/shifts/ShiftSummaryModal.vue';
@@ -259,7 +262,7 @@ import { api, java } from '../api.js';
 import { useOffline } from '../stores/offline.js';
 import { fold, searchWords, matchesAll } from '../utils/search.js';
 import { packLevels, unitInfo, describeStock, stockLabel } from '../utils/packaging.js';
-import { money, num, yes, fmtNum, fmtDate, daysUntil, r2 } from '../utils/format.js';
+import { money, num, yes, fmtNum, fmtDate, daysUntil, r2, COUNTER_ORDER_TYPE } from '../utils/format.js';
 
 const pos = usePos();
 const session = useSession();
@@ -393,7 +396,8 @@ watch(() => pos.search, (v) => {
 });
 onBeforeUnmount(() => clearTimeout(queryTimer));
 
-const orderTypes = computed(() => session.listOpts('Order Type', ['Vente directe', 'Comptoir', 'Livraison', 'Retrait']));
+// les comptoirs se choisissent dans leur barre (CounterBar) ; hors ligne, dans la liste comme avant
+const orderTypes = computed(() => session.listOpts('Order Type', ['Vente directe', 'Comptoir', 'Livraison', 'Retrait']).filter((o) => !off.online || o !== COUNTER_ORDER_TYPE));
 const catButtons = computed(() => [{ CategoryName: 'Tous', Icon: 'layers' }, ...pos.categories]);
 const visible = computed(() => {
   // recherche mot par mot, dans n'importe quel ordre et sans accents (« aclav 1g » trouve « ACLAV SACHET 1G/125MG »)
@@ -619,8 +623,9 @@ async function editLine(c) {
 }
 
 async function cancelOrder() {
-  if (!pos.cart.length && !pos.sourceOrderId) { pos.resetCart(); return; }
-  const msg = pos.sourceOrderId ? `Annuler la commande reprise <b>${pos.sourceOrderId}</b> et vider le panier ?` : 'Retirer tous les articles du panier ?';
+  const leave = () => { pos.resetCart(); if (pos.needsCounter) pos.orderType = pos.defaultType(); };
+  if (!pos.cart.length && !pos.sourceOrderId) { leave(); return; }
+  const msg = pos.sourceOrderId ? `Annuler la commande reprise ${pos.tableNumber ? 'du comptoir <b>' + pos.tableNumber + '</b>' : ''} et vider le panier ?` : 'Retirer tous les articles du panier ?';
   if (!(await ui.confirm('Annuler la commande', msg, 'Oui, annuler', true))) return;
   if (pos.sourceOrderId) {
     const reasons = session.listOpts('Void Reason', ['Client a renoncé']);
@@ -635,7 +640,7 @@ async function cancelOrder() {
     pos.invalidate();
     ui.toast('Commande annulée.');
   }
-  pos.resetCart();
+  leave();
   if (!pos.loaded) await pos.load();
 }
 
@@ -655,6 +660,7 @@ async function holdOrder() {
     pos.heldOrders = r.heldOrders;
     ui.toast(`Commande ${r.orderId} enregistrée${r.kotNumbers.length ? ' | Ticket : ' + r.kotNumbers.join(', ') : ''}.`);
     pos.resetCart();
+    if (pos.needsCounter) pos.orderType = pos.defaultType();
     await pos.load(true);
   });
 }
@@ -672,6 +678,8 @@ function onPaid(r) {
   if (pos.sourceOrderId) pos.heldOrders = pos.heldOrders.filter((o) => o.OrderID !== pos.sourceOrderId);
   const wasCounter = !!pos.sourceOrderId;
   pos.resetCart();
+  // client du comptoir servi : on revient à la vente directe, les autres comptoirs gardent leur panier
+  if (pos.needsCounter) pos.orderType = pos.defaultType();
   if (wasCounter) pos.load(true).catch(() => {});
   lastSale.value = r;
   dayRefresh();
@@ -770,6 +778,7 @@ const onBlur = () => { mod = null; };
 </script>
 
 <style scoped>
+.cntHint { font-size: 12px; color: var(--muted); padding: 4px 0; }
 /* prix d'une ligne : bouton visible (crayon), prix catalogue barré, badge et retour au prix catalogue */
 .pRow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
 .pBtn { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 1px 7px; border: 1px dashed var(--line2); border-radius: 7px; background: var(--card); color: var(--ink); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }

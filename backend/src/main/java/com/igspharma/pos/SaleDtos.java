@@ -110,7 +110,11 @@ public final class SaleDtos {
                                @Schema(description = "Prix catalogue quand le prix a été modifié à la caisse") Long listPrice,
                                String priceNote,
                                @Schema(description = "Promotion appliquée à la ligne") UUID promotionId,
-                               @Schema(description = "Prix normal quand la ligne est vendue au prix promo") Long promoBasePrice) {
+                               @Schema(description = "Prix normal quand la ligne est vendue au prix promo") Long promoBasePrice,
+                               @Schema(description = "Stock du logiciel juste avant la sortie, en unités au détail (boîtes sans détail) ; null = non suivi")
+                               Integer stockBefore,
+                               @Schema(description = "Stock du logiciel juste après la sortie, même unité") Integer stockAfter,
+                               @Schema(description = "Unités par boîte au moment de la vente") Integer stockUnitsPerBox) {
     }
 
     public record PaymentResponse(PaymentMethod method, long amount, String reference,
@@ -118,7 +122,7 @@ public final class SaleDtos {
     }
 
     public record SaleResponse(UUID id, String number, SaleKind kind, SaleStatus status, String orderType,
-                               UUID sessionId, String team, String cashierName, UUID customerId, String customerName,
+                               UUID sessionId, String team, UUID cashierId, String cashierName, UUID customerId, String customerName,
                                String customerPhone, UUID payerId, UUID memberId, BigDecimal coveragePct,
                                long subtotal, long discountTotal, long total, long payerAmount, long patientAmount,
                                long paidAmount, Long cashTendered, long changeAmount, boolean rxRequired,

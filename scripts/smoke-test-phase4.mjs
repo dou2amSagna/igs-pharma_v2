@@ -77,8 +77,11 @@ check('Arrivée pointée sur mobile, dans la zone', arrival.status === 201 && ar
   `${arrival.json?.distanceM} m`);
 const forged = await pointer('OUT', REF, 'IGS-ATT|PH-DEMO|1|0000000000000000');
 check('QR falsifié ou expiré refusé', forged.json?.code === 'ATTENDANCE_QR_INVALID');
-const departure = await pointer('OUT', { latitude: REF.latitude + 0.02, longitude: REF.longitude });
-check('Départ hors zone enregistré et signalé', departure.json?.locationStatus === 'OUT_OF_ZONE', `${departure.json?.distanceM} m`);
+// trop loin de la pharmacie (V68) : pointage refusé et signalé au titulaire, puis accepté sur place
+const far = await pointer('OUT', { latitude: REF.latitude + 0.02, longitude: REF.longitude });
+check('Départ hors zone refusé', far.status === 403 && far.json?.code === 'ATTENDANCE_OUT_OF_ZONE', far.json?.detail);
+const departure = await pointer('OUT', REF);
+check('Départ pointé dans la zone', departure.status === 201 && departure.json?.locationStatus === 'IN_ZONE', `${departure.json?.distanceM} m`);
 const presence = (await call('GET', '/api/v1/attendance/presence', { token: t })).json ?? [];
 check('Présences du jour (titulaire)', presence.some((p) => p.userName?.includes('Sarr')), `${presence.length} employé(s)`);
 const alerts = (await call('GET', '/api/v1/notifications', { token: t })).json?.content ?? [];

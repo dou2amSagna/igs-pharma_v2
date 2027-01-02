@@ -170,8 +170,8 @@ public class TreasuryService {
         expenses.save(e);
         switch (req.paidFrom()) {
             case CASH_REGISTER, CASH_FLOAT -> {
-                // Petite dépense : sortie d'espèces de la session de caisse ouverte de l'utilisateur
-                CashSession s = sessions.findByCashierIdAndStatus(user.userId(), SessionStatus.OPEN)
+                // Petite dépense : sortie d'espèces de la caisse en cours
+                CashSession s = sessions.findCurrent(user.userId())
                         .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
                 cashSessions.addMovement(s.getId(), new CashSessionService.MovementRequest(CashMovementType.CASH_OUT,
                         e.getAmount(), "Dépense " + e.getNumber() + (req.paidFrom() == PaidFrom.CASH_FLOAT ? " (fond de caisse)" : "")
@@ -210,9 +210,8 @@ public class TreasuryService {
         }
         if (e.getPaidFrom().drawer()) {
             CashSession s = sessions.findById(e.getSessionId()).orElseThrow();
-            if (s.getStatus() != SessionStatus.OPEN || !s.getCashierId().equals(user.userId())) {
-                throw new ApiException(ErrorCode.CASH_SESSION_STATE, "La session de caisse de cette dépense est clôturée "
-                        + "ou appartient à un autre caissier");
+            if (s.getStatus() != SessionStatus.OPEN) {
+                throw new ApiException(ErrorCode.CASH_SESSION_STATE, "La session de caisse de cette dépense est clôturée");
             }
             cashSessions.addMovement(s.getId(), new CashSessionService.MovementRequest(CashMovementType.CASH_IN,
                     e.getAmount(), "Annulation dépense " + e.getNumber()), user);

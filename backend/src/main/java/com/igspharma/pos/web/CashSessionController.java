@@ -38,7 +38,7 @@ public class CashSessionController {
     private final CashSessionService service;
     private final PosDocumentService documents;
 
-    @Operation(summary = "Ouvrir sa session de caisse (fond de caisse compté par coupure)")
+    @Operation(summary = "Ouvrir la caisse de la pharmacie, une seule à la fois (fond de caisse compté par coupure)")
     @PreAuthorize("hasAuthority('PERM_cash:session')")
     @PostMapping("/open")
     @ResponseStatus(HttpStatus.CREATED)
@@ -47,7 +47,7 @@ public class CashSessionController {
         return service.open(req, SellerContext.current(deviceId));
     }
 
-    @Operation(summary = "Ma session ouverte")
+    @Operation(summary = "Caisse en cours de la pharmacie, où tout vendeur encaisse")
     @PreAuthorize("hasAnyAuthority('PERM_cash:session','PERM_pos:sell')")
     @GetMapping("/current")
     public CashSessionService.SessionResponse current() {

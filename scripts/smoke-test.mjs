@@ -80,13 +80,13 @@ check('Keepalive', ping.status === 200);
 const users = await call('GET', '/api/v1/users', { token: t2 });
 check('Liste des utilisateurs', users.status === 200 && users.json?.totalElements === 1);
 const roles = await call('GET', '/api/v1/roles', { token: t2 });
-check('Profils copiés des modèles', roles.status === 200 && roles.json?.length === 7, `${roles.json?.length} profils`);
+check('Profils copiés des modèles', roles.status === 200 && roles.json?.length === 8, `${roles.json?.length} profils`);
 const caissierRole = roles.json?.find((r) => r.code === 'CAISSIER');
-// les comptes sont créés par l'équipe IGS (console) ; le titulaire les affecte aux profils et ajuste leurs droits
-const refused = await call('POST', '/api/v1/users', {
+// le titulaire crée les comptes de son équipe (droit users:manage, depuis V42) ; l'équipe IGS le peut aussi depuis la console
+const byOwner = await call('POST', '/api/v1/users', {
   token: t2, body: { username: 'caissier0', firstName: 'Moussa', lastName: 'Fall', roleIds: [caissierRole?.id] },
 });
-check('Le titulaire ne crée pas de compte', refused.status === 403 || refused.status === 405, `HTTP ${refused.status}`);
+check('Compte de son équipe créé par le titulaire', byOwner.status === 201 && !!byOwner.json?.temporaryPassword, `HTTP ${byOwner.status}`);
 const newUser = await call('POST', `/api/console/v1/tenants/${created.json?.tenant?.id}/users`, {
   token: ct, body: { username: 'caissier1', firstName: 'Moussa', lastName: 'Fall', roleIds: [caissierRole?.id] },
 });

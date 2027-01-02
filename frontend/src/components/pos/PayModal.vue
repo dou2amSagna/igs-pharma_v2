@@ -86,7 +86,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue';
 import AppModal from '../AppModal.vue';
 import AppIcon from '../AppIcon.vue';
 import PayModeIcon from '../PayModeIcon.vue';
@@ -213,8 +213,9 @@ async function confirm() {
   if (creditAmount.value > 0 && !pos.customerId) { ui.toast('Vente à crédit : choisissez d\'abord le client enregistré dans le panier.', true); return; }
   // vente sans caisse ouverte (en ligne comme pendant une coupure) : la vente serait refusée, on propose d'ouvrir la caisse
   if (!pos.openShift) {
-    const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
-      buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir ma caisse', value: 'open', cls: 'primary' }] });
+    if (!session.canWrite('shifts')) { ui.toast('Aucune caisse ouverte dans la pharmacie : demandez à un caissier ou au titulaire de l\'ouvrir. Le panier est conservé.', true); return; }
+    const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez la caisse de la pharmacie (fond de caisse compté) pour enregistrer des ventes : toute l\'équipe y vendra. Le panier est conservé.',
+      buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir la caisse', value: 'open', cls: 'primary' }] });
     // ouverture sur place : la page de vente rouvre l'encaissement une fois la caisse ouverte
     if (go === 'open') emit('open-shift');
     return;
@@ -223,8 +224,8 @@ async function confirm() {
   const body = () => pos.payload({
     payments: lines.value.filter((l) => Number(l.amount) > 0), sourceOrderId: pos.sourceOrderId,
     rxVerified: needRx.value ? rx.verified : listed.value.length > 0, prescriptionRef: rx.ref,
-    // part patient montrée au caissier : le serveur refuse d'encaisser un autre montant sans le dire
-    expectedDue: pos.insurerId ? due.value : null
+    // montant montré au caissier : un autre montant calculé par le serveur n'est jamais encaissé sans le dire
+    expectedDue: due.value
   });
   let r;
   // remise au-delà du plafond (ou action réservée) : le serveur demande la validation d'un responsable (PIN), puis la vente repart
@@ -241,6 +242,23 @@ async function confirm() {
         if (lines.value.length === 1) lines.value[0].amount = e.details.due;
         else balance(0);
         ui.toast(e.message, true);
+        break;
+      }
+      // prix changé depuis l'ajout au panier : prix et montant du serveur repris, le caissier prévient le client et revalide
+      if (e.code === 'SALE_DUE_CHANGED' && e.details) {
+        const before = due.value;
+        const changed = pos.applyServerPrices(e.details.lines);
+        await nextTick(); // le panier corrigé remet serverDue à null : le montant du serveur est posé après
+        serverDue.value = e.details.due;
+        if (split.value) balance(0);
+        // espèces : le montant remis par le client est gardé s'il suffit encore
+        else if (!changeOk.value || num(lines.value[0].amount) < due.value) lines.value[0].amount = due.value;
+        pos.load(true).catch(() => {}); // catalogue de la caisse périmé : relu pour les ventes suivantes
+        await ui.ask({ title: 'Montant à payer mis à jour', icon: 'alert',
+          message: `Montant à payer : <b>${m(due.value)}</b> au lieu de ${m(before)}.`
+            + (changed.length ? '<br><br>Prix changé depuis l\'ajout au panier :<br>' + changed.map((x) => `${esc(x.name)} : ${m(x.from)} → <b>${m(x.to)}</b>`).join('<br>') : '')
+            + '<br><br>Vérifiez le paiement puis validez à nouveau.',
+          buttons: [{ label: 'Compris', value: 'ok', cls: 'primary' }] });
         break;
       }
       const short = ['STOCK_INSUFFICIENT', 'BATCH_EXPIRED'].includes(e.code) && e.details && e.details.productId;

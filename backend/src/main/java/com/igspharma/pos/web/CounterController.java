@@ -37,9 +37,10 @@ public class CounterController {
         return service.board();
     }
 
+    @Operation(summary = "Nouveau comptoir : tout vendeur en ajoute un pour servir plusieurs clients en parallèle")
     @PostMapping("/counters")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('PERM_settings:write')")
+    @PreAuthorize("hasAnyAuthority('PERM_settings:write','PERM_pos:sell')")
     public CounterService.CounterResponse create(@Valid @RequestBody CounterService.CounterRequest req) {
         return service.save(null, req);
     }
