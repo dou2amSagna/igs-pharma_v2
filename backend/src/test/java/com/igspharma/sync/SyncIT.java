@@ -26,6 +26,7 @@ import com.igspharma.purchasing.PurchasingDtos;
 import com.igspharma.stock.StockDtos;
 import com.igspharma.stock.StockService;
 import com.igspharma.support.IntegrationTest;
+import com.igspharma.support.Tills;
 import com.igspharma.sync.SyncService.Outcome;
 import com.igspharma.sync.SyncService.OperationRequest;
 import com.igspharma.sync.SyncOperation.Type;
@@ -200,6 +201,8 @@ class SyncIT extends IntegrationTest {
         UUID openUuid = UUID.randomUUID();
         UUID saleUuid = UUID.randomUUID();
         UUID closeUuid = UUID.randomUUID();
+        // coupure commencée caisse fermée : c'est le poste hors ligne qui ouvre la caisse
+        as(null, () -> Tills.closeAll(jdbc));
         Instant openedAt = Instant.now().minus(Duration.ofHours(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         Instant closedAt = Instant.now().minus(Duration.ofHours(1)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         var open = new OperationRequest(openUuid, Type.CASH_SESSION_OPEN, "HL-TEST-0001", openedAt, null, null,
@@ -247,6 +250,7 @@ class SyncIT extends IntegrationTest {
                 .containsExactly(Outcome.DUPLICATE, Outcome.DUPLICATE, Outcome.DUPLICATE);
 
         // Ouverture refusée si une caisse est déjà ouverte sur le serveur ; la clôture qui en dépend attend le responsable
+        as(owner, () -> sessions.open(new CashSessionService.OpenRequest("MATIN", null, List.of()), owner));
         UUID open2 = UUID.randomUUID();
         var again = push(cashier,
                 new OperationRequest(open2, Type.CASH_SESSION_OPEN, "HL-TEST-0004", Instant.now(), null, null,
@@ -345,8 +349,11 @@ class SyncIT extends IntegrationTest {
 
         var ref = as(cashier, () -> data.reference(cashier));
         assertThat(ref.openSession()).isNotNull();
-        SellerContext noSession = seller(account("sync.sans.session", "CAISSIER"));
-        assertThat(as(noSession, () -> data.reference(noSession)).openSession()).as("sans session ouverte").isNull();
+        // caisse commune : un collègue reçoit la même caisse en cours ; rien quand la pharmacie n'en a pas d'ouverte
+        SellerContext colleague = seller(account("sync.sans.session", "CAISSIER"));
+        assertThat(as(colleague, () -> data.reference(colleague)).openSession()).as("caisse en cours partagée").isNotNull();
+        as(null, () -> Tills.closeAll(jdbc));
+        assertThat(as(colleague, () -> data.reference(colleague)).openSession()).as("aucune caisse ouverte").isNull();
         assertThat(ref.denominations()).isNotEmpty();
         assertThat(ref.limits().offlineMaxHours()).isEqualTo(72);
     }

@@ -223,7 +223,13 @@ class ReportsExportsIT extends IntegrationTest {
     @Test
     void recurringChargesAreBookedOncePerMonth() throws Exception {
         JsonNode cats = json("GET", "/api/v1/finance/expense-categories", owner, null, 200);
-        String cat = cats.get(0).get("id").asText();
+        // première catégorie active : un autre test a pu en désactiver une
+        String cat = null;
+        for (JsonNode x : cats) {
+            if (cat == null && x.get("active").asBoolean()) {
+                cat = x.get("id").asText();
+            }
+        }
         String start = today.minusMonths(2).toString().substring(0, 7);
         JsonNode c = json("POST", "/api/v1/finance/recurring-charges", owner, Map.of("label", "Loyer test " + UUID.randomUUID(),
                 "categoryId", cat, "amount", 150000, "vatAmount", 0, "dayOfMonth", 1, "startMonth", start, "active", true), 201);

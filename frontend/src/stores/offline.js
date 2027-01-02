@@ -28,7 +28,7 @@ const DEV_KEY = 'pharmpos_device_id';
 /** Empreintes de connexion hors ligne : une par pharmacie et identifiant. */
 const loginKey = (tenant, username) => String(tenant || '').trim().toUpperCase() + '|' + String(username || '').trim().toLowerCase();
 const uuid = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : null);
-/** Caisse de la personne connectée (copie du poste ou caisse ouverte pendant la coupure). */
+/** Caisse ouverte par la personne connectée (copie du poste ou caisse ouverte pendant la coupure). */
 const mine = (sh, user) => !!sh && !!user && (sh.CashierID ? sh.CashierID === user.id : sh.Username === user.username || sh.Username === user.name);
 /** Travail hors ligne possible pour la personne : caisse, achats (BL) ou avoirs clients. */
 export const offlineEligible = (session) => session.has('pos') || session.has('purchases') || session.has('avoirs');
@@ -180,7 +180,7 @@ export const useOffline = defineStore('offline', {
         const openedHere = new Set(pend.filter((e) => e.type === 'shiftOpen').map((e) => e.id));
         const closedHere = new Set(pend.filter((e) => e.type === 'shiftClose').map((e) => bodyOf(e).payload.shiftUuid).filter(Boolean));
         const local = ((this._snap && this._snap.openShifts) || []).filter((x) => x.Offline && openedHere.has(x.OpenRef));
-        snap.openShifts = [...(snap.openShifts || []).filter((x) => !closedHere.has(x.ShiftUUID) && !local.some((l) => l.CashierID === x.CashierID)), ...local];
+        snap.openShifts = [...(snap.openShifts || []).filter((x) => !closedHere.has(x.ShiftUUID)), ...local];
         snap.closedShifts = pend.length ? ((this._snap && this._snap.closedShifts) || []) : [];
         // avoirs créés pendant la coupure et pas encore envoyés : gardés en tête de liste
         const avoirsHere = new Set(pend.filter((e) => e.type === 'avoir').map((e) => e.id));
@@ -210,9 +210,8 @@ export const useOffline = defineStore('offline', {
     /** Caisse ouverte ou clôturée en ligne : la copie du poste suit tout de suite (coupure dans les 5 minutes). */
     async noteShift(shift, closedId) {
       if (!this._snap || !this._keys) return;
-      const me = useSession().user;
-      const keep = (x) => (closedId ? x.ShiftUUID !== closedId : !mine(x, me));
-      this._snap.openShifts = [...(this._snap.openShifts || []).filter(keep), ...(shift ? [shift] : [])];
+      // une seule caisse ouverte par pharmacie : celle qui vient d'être ouverte remplace la copie
+      this._snap.openShifts = shift ? [shift] : (this._snap.openShifts || []).filter((x) => closedId && x.ShiftUUID !== closedId);
       try { await this.storeSnapshot(this._snap); } catch (e) { /* copie mise à jour au prochain passage */ }
     },
     async loadJournal() {
@@ -354,8 +353,10 @@ export const useOffline = defineStore('offline', {
       if (!this._snap) throw new Error('Copie des données indisponible sur ce poste.');
       if (this.meta.lastServerContact && Date.now() - this.meta.lastServerContact > H72) throw new Error('Plus de 72 h sans le serveur : le travail hors ligne est suspendu jusqu\'au retour du réseau.');
     },
+    /** Caisse en cours de la pharmacie : la sienne, sinon celle ouverte par un collègue (toute l'équipe y vend). */
     myShift() {
-      return ((this._snap && this._snap.openShifts) || []).find((x) => mine(x, useSession().user)) || null;
+      const open = (this._snap && this._snap.openShifts) || [];
+      return open.find((x) => mine(x, useSession().user)) || open[open.length - 1] || null;
     },
     async handle(method, url, body) {
       this.snapCheck();
@@ -399,7 +400,8 @@ export const useOffline = defineStore('offline', {
     /** Ouverture de caisse pendant la coupure : numéro provisoire HL-…, numéro SH définitif au retour du réseau. */
     async openShift(p) {
       const session = useSession();
-      if (this.myShift()) throw new Error('Votre caisse est déjà ouverte sur ce poste.');
+      const cur = this.myShift();
+      if (cur) throw new Error('La caisse ' + cur.ShiftID + ' est déjà ouverte (' + cur.Username + ') : clôturez-la avant d\'en ouvrir une nouvelle.');
       const opening = denomTotal(p.denominations);
       const entry = await this.append('shiftOpen', { team: p.team || null, denominations: p.denominations || {}, notes: p.notes || '' },
         { label: 'Ouverture de caisse (fond ' + opening.toLocaleString('fr-FR') + ')', total: 0 });
@@ -446,6 +448,9 @@ export const useOffline = defineStore('offline', {
       const session = useSession();
       const sh = this.shiftById(id);
       if (!sh || sh.ClosingTime) throw new Error('Caisse introuvable ou déjà clôturée sur ce poste.');
+      if (!mine(sh, session.user) && !session.isAdmin && !((session.permissions || {}).javaPermissions || []).includes('cash:validate')) {
+        throw new Error('Seule la personne qui a ouvert cette caisse (' + sh.Username + ') ou le titulaire peut la clôturer.');
+      }
       const missing = (this._snap.readingTypes || []).filter((t) => t.requiredAtClose && !(p.readings || []).some((x) => x.typeCode === t.code));
       if (missing.length) throw new Error('Relevé obligatoire à saisir : ' + missing.map((t) => t.label).join(', ') + '.');
       const aside = p.floatIncluded === false ? Math.max(0, num(p.floatSetAside)) : 0;
@@ -457,7 +462,7 @@ export const useOffline = defineStore('offline', {
       }, { label: 'Clôture de la caisse ' + sh.ShiftID + ' (' + counted.toLocaleString('fr-FR') + ' comptés)', total: 0 });
       const closed = { ...sh, Status: 'Closed', JavaStatus: 'CLOSED', ClosingTime: stamp(), ClosingCash: counted,
         FloatIncluded: p.floatIncluded !== false, FloatSetAside: aside, DrawerCount: denomTotal(p.denominations) };
-      this._snap.openShifts = (this._snap.openShifts || []).filter((x) => x !== sh && !(x.ShiftID === sh.ShiftID && mine(x, session.user)));
+      this._snap.openShifts = (this._snap.openShifts || []).filter((x) => x !== sh && x.ShiftID !== sh.ShiftID);
       this._snap.closedShifts = [...(this._snap.closedShifts || []).filter((x) => x.ShiftID !== sh.ShiftID), closed].slice(-10);
       await this.storeSnapshot(this._snap);
       return { ok: true, blind: true, counted, difference: null, shift: closed };

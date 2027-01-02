@@ -579,7 +579,7 @@ public class DashboardService {
     /**
      * @param scope    DAY (journée, minuit à minuit), TEAM (ventes de la journée faites par cette équipe : Matin + Soir +
      *                 Garde + sans équipe = journée) ou SESSION (une caisse, toutes ses ventes)
-     * @param fullView le titulaire voit toutes les caisses ; un vendeur ne voit que la sienne
+     * @param fullView le titulaire voit toutes les caisses ; un vendeur ne voit que la caisse en cours et les siennes
      * @param teams    chiffre net de chaque équipe dans la journée (ventes moins avoirs du jour), pour les onglets
      */
     @Schema(description = "Activité de la page de vente : journée, équipe (matin, soir, garde) ou caisse")
@@ -590,7 +590,7 @@ public class DashboardService {
 
     /**
      * Chiffres de la page de vente. Le titulaire (droit cash:validate, ou un profil sans caisse comme le comptable) voit la
-     * journée, chaque équipe et chaque caisse ; un vendeur voit seulement sa caisse (en cours, sinon sa dernière du jour).
+     * journée, chaque équipe et chaque caisse ; un vendeur voit la caisse en cours de la pharmacie, sinon la dernière qu'il a ouverte dans la journée.
      */
     @Transactional(readOnly = true)
     public Activity activity(LocalDate day, String team, UUID sessionId, UUID userId, boolean fullView) {
@@ -616,13 +616,14 @@ public class DashboardService {
                     rs.getString(6), rs.getTimestamp(7).toInstant(), closed == null ? null : closed.toInstant(), rs.getLong(9),
                     rs.getLong(10), userId.equals(cashier));
         }, a, b, today, a, b);
-        List<ActivitySession> visible = fullView ? all : all.stream().filter(ActivitySession::mine).toList();
+        List<ActivitySession> visible = fullView ? all : all.stream().filter(s -> s.mine() || "OPEN".equals(s.status())).toList();
         String t = team == null || team.isBlank() ? null : team.trim().toUpperCase();
         ActivitySession chosen = sessionId == null ? null : visible.stream().filter(s -> s.id().equals(sessionId)).findFirst()
                 .orElseGet(() -> sessionOf(sessionId, userId, fullView));
         if (!fullView && chosen == null) {
-            // vendeur : sa caisse en cours, sinon sa dernière caisse du jour
-            chosen = visible.stream().filter(s -> "OPEN".equals(s.status())).findFirst()
+            // vendeur : la caisse en cours (la sienne d'abord, sinon celle de la pharmacie), sinon sa dernière caisse du jour
+            chosen = visible.stream().filter(s -> "OPEN".equals(s.status()))
+                    .reduce((x, z) -> x.mine() ? x : z)
                     .orElse(visible.isEmpty() ? null : visible.get(visible.size() - 1));
         }
         Map<String, Long> teams = new LinkedHashMap<>();
@@ -695,8 +696,8 @@ public class DashboardService {
         if (one.isEmpty()) {
             throw ApiException.notFound("Session de caisse");
         }
-        if (!fullView && !one.get(0).mine()) {
-            throw new ApiException(ErrorCode.FORBIDDEN, "Chiffres réservés à votre caisse");
+        if (!fullView && !one.get(0).mine() && !"OPEN".equals(one.get(0).status())) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "Chiffres réservés à la caisse en cours et à vos caisses");
         }
         return one.get(0);
     }

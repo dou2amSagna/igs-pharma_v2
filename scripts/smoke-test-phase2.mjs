@@ -69,7 +69,7 @@ check('Session de caisse du caissier ouverte', !!sc.session?.id,
   sc.reused ? `session existante ${sc.session?.number}` : `${sc.session?.number}, fond ${sc.session?.openingFloat} F`);
 if (!sc.reused) check('Fond de caisse = 15 000 F (2 x 5 000 + 5 x 1 000)', sc.session.openingFloat === 15000);
 const again = await call('POST', '/api/v1/cash-sessions/open', { token: c, body: { team: 'MATIN', counts: [] } });
-check('Une seule session ouverte par caissier', again.json?.code === 'CASH_SESSION_ALREADY_OPEN');
+check('Une seule caisse ouverte à la fois pour la pharmacie', again.json?.code === 'CASH_SESSION_ALREADY_OPEN');
 
 // --------------------------------------------------------------- articles
 const doli = (await call('GET', '/api/v1/catalog/products?q=' + encodeURIComponent('doliprane 1000 mg'), { token: c })).json?.content?.[0];
@@ -181,6 +181,7 @@ const visaBody = {
 const v1 = await call('POST', '/api/v1/sales', { token: c, body: visaBody });
 check('Vente hors visa interdite au caissier', v1.status === 403);
 const st = await ensureSession(t, 'MATIN');
+check('Le titulaire vend dans la caisse en cours, ouverte par le caissier', st.reused && st.session?.id === sc.session?.id, st.session?.number);
 const v2 = await call('POST', '/api/v1/sales', { token: t, body: visaBody });
 check('Vente hors visa par le titulaire, facturée', v2.status === 201 && v2.json.number?.startsWith('HV-'), v2.json?.number ?? v2.json?.code);
 
@@ -276,8 +277,8 @@ const voidClosed = await call('POST', `/api/v1/sales/${s1.json.id}/void`, { toke
 check('Annulation impossible après clôture (avoir obligatoire)', voidClosed.json?.code === 'SALE_STATE');
 const val = await call('POST', `/api/v1/cash-sessions/${sc.session.id}/validate`, { token: t });
 check('Validation de la caisse par le titulaire', val.json?.status === 'VALIDATED', val.json?.validatedBy);
-const tClosed = await close(t, st.session, 'Clôture titulaire');
-check('Clôture de la session du titulaire', tClosed.json?.status === 'CLOSED');
+const none = await call('GET', '/api/v1/cash-sessions/current', { token: t });
+check('Caisse clôturée : plus aucune caisse en cours pour l\'équipe', none.status !== 200, none.json?.code);
 
 // ------------------------------------------------------- 12. CRJ / registre
 const daily = await call('GET', '/api/v1/sales/summary/daily', { token: t });

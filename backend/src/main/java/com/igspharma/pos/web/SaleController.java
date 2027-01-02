@@ -111,7 +111,7 @@ public class SaleController {
     }
 
     @Operation(summary = "File de dispensation : ventes et avoirs des caisses en cours (toutes pour un responsable, "
-            + "sinon la sienne)")
+            + "sinon celle où il vend)")
     @PreAuthorize("hasAnyAuthority('PERM_pos:sell','PERM_cash:validate','PERM_finance:read')")
     @GetMapping("/open-sessions")
     public SaleService.OpenSessionsBoard openSessions() {

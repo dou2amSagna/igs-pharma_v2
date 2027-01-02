@@ -105,8 +105,7 @@ public class SyncDataService {
     public ReferenceData reference(SellerContext seller) {
         Tenant t = tenants.findById(TenantContext.requireTenantId()).orElseThrow(() -> new ApiException(ErrorCode.TENANT_NOT_FOUND));
         // Sans session ouverte, la caisse hors ligne n'est pas disponible (pas d'exception : transaction en cours)
-        CashSessionService.SessionResponse open = cashSessions.findByCashierIdAndStatus(seller.userId(),
-                com.igspharma.pos.domain.PosEnums.SessionStatus.OPEN).isPresent() ? sessions.current(seller) : null;
+        CashSessionService.SessionResponse open = cashSessions.findCurrent(seller.userId()).isPresent() ? sessions.current(seller) : null;
         List<AccountService.PayerResponse> payers = accounts.listPayers();
         Map<UUID, List<AccountService.MemberResponse>> members = new java.util.LinkedHashMap<>();
         for (AccountService.PayerResponse payer : payers) {

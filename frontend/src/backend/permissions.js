@@ -110,7 +110,8 @@ export function permissionsFromMe(me, disabled = []) {
     modules,
     writes,
     profile: r.profile,
-    canCash: perms.has('cash:session'),
+    // encaisser dans la caisse en cours : tout vendeur ; l'ouvrir ou la clôturer demande cash:session (WRITE.shifts)
+    canCash: perms.has('pos:sell') || perms.has('cash:session'),
     seesRevenue: perms.has('finance:read'),
     canVoidRefund: perms.has('pos:void'),
     finance: perms.has('finance:write'),

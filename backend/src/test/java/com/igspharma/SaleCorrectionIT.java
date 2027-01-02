@@ -26,9 +26,11 @@ import com.igspharma.pos.domain.PosEnums.SessionStatus;
 import com.igspharma.stock.StockDtos;
 import com.igspharma.stock.StockService;
 import com.igspharma.support.IntegrationTest;
+import com.igspharma.support.Tills;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -61,6 +63,7 @@ class SaleCorrectionIT extends IntegrationTest {
     @Autowired CashSessionService sessions;
     @Autowired DashboardService dashboard;
     @Autowired PlatformTransactionManager txManager;
+    @Autowired JdbcTemplate jdbc;
 
     private Tenant demo;
 
@@ -129,6 +132,7 @@ class SaleCorrectionIT extends IntegrationTest {
         String tag = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         UUID p = product("CORR-C-" + tag);
         UUID q = product("CORR-D-" + tag);
+        as(null, () -> Tills.closeAll(jdbc));
         var mine = till(cashier, "SOIR");
         var sale = as(cashier, () -> sales.complete(boxes(p, 2), cashier));
         var line = sale.lines().getFirst();
@@ -149,12 +153,21 @@ class SaleCorrectionIT extends IntegrationTest {
         assertThat(r2.totalAfter()).isEqualTo(9000);
         assertThat(units(q)).isEqualTo(30 - 3);
 
-        // vente d'une autre caisse : non
-        till(owner, "MATIN");
-        var other = as(owner, () -> sales.complete(boxes(q, 1), owner));
-        assertThatThrownBy(() -> as(cashier, () -> corrections.correct(other.id(), new SaleCorrectionService.CorrectionRequest(
-                List.of(new SaleCorrectionService.LineChange(other.lines().getFirst().id(), 2)), List.of(), "Pas ma caisse", null), cashier)))
+        // caisse commune : un collègue y corrige sa propre vente, pas celle d'un autre ; qui a ouvert la caisse corrige tout
+        SellerContext colleague = seller("caissier");
+        assertThat(till(colleague, "MATIN").id()).isEqualTo(mine.id());
+        var other = as(colleague, () -> sales.complete(boxes(q, 1), colleague));
+        assertThatThrownBy(() -> as(colleague, () -> corrections.correct(sale.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(line.id(), 2)), List.of(), "Pas ma vente", null), colleague)))
                 .isInstanceOf(ApiException.class);
+        var otherLine = other.lines().getFirst();
+        var r4 = as(colleague, () -> corrections.correct(other.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(otherLine.id(), 2)), List.of(), "Ma vente", null), colleague));
+        // le stock d'avant la vente reste, celui d'après suit la nouvelle quantité
+        assertThat(r4.sale().lines().getFirst().stockBefore()).isEqualTo(otherLine.stockBefore());
+        assertThat(r4.sale().lines().getFirst().stockAfter()).isEqualTo(otherLine.stockBefore() - 6);
+        as(cashier, () -> corrections.correct(other.id(), new SaleCorrectionService.CorrectionRequest(
+                List.of(new SaleCorrectionService.LineChange(otherLine.id(), 1)), List.of(), "Ma caisse", null), cashier));
 
         // sa caisse clôturée : la correction revient au titulaire
         var readings = List.of(new ReadingService.ReadingRequest("TEMP_SALLE", new BigDecimal("24"), null),
@@ -178,14 +191,9 @@ class SaleCorrectionIT extends IntegrationTest {
         UUID p = product("CORR-P-" + tag);
         UUID q = product("CORR-Q-" + tag);
 
-        // caisse du soir du titulaire (une éventuelle caisse restée ouverte par un autre test est reprise)
-        var session = as(owner, () -> {
-            try {
-                return sessions.current(owner);
-            } catch (ApiException e) {
-                return sessions.open(new CashSessionService.OpenRequest("SOIR", null, counts(Map.of(5000L, 1))), owner);
-            }
-        });
+        // caisse du soir ouverte par le titulaire (celle restée ouverte par un autre test est refermée)
+        as(null, () -> Tills.closeAll(jdbc));
+        var session = till(owner, "SOIR");
         var sale = as(owner, () -> sales.complete(new SaleDtos.SaleRequest(UUID.randomUUID(), SaleKind.SALE, null,
                 List.of(new SaleDtos.LineRequest(p, null, SaleMode.BOX, 2, null, null, null)), null, null, null, null, null,
                 null, null, null, List.of(new SaleDtos.PaymentRequest(PaymentMethod.CASH, 9000, null)), null, null, null,
@@ -258,7 +266,7 @@ class SaleCorrectionIT extends IntegrationTest {
         assertThat(day.sessions()).extracting(DashboardService.ActivitySession::id).contains(session.id());
         // les onglets Matin, Soir, Garde (et sans équipe) recomposent la journée
         assertThat(day.teams().values().stream().mapToLong(Long::longValue).sum()).isEqualTo(day.kpis().revenue());
-        // un vendeur ne voit que sa caisse
+        // un vendeur ne voit que la caisse en cours et les siennes, pas la caisse clôturée d'un autre
         SellerContext cashier = seller("caissier");
         var mine = as(cashier, () -> dashboard.activity(today, null, null, cashier.userId(), false));
         assertThat(mine.fullView()).isFalse();

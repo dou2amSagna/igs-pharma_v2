@@ -36,7 +36,7 @@
 
 <table class="kpi" style="margin-top: 10px;">
     <tr>
-        <td><div class="muted">Caissier</div><strong th:text="${r.session().cashierName()}"/></td>
+        <td><div class="muted">Ouverte par</div><strong th:text="${r.session().cashierName()}"/></td>
         <td><div class="muted">Équipe</div><strong th:text="${f.text(r.session().team())}"/></td>
         <td><div class="muted">Ouverture</div><strong th:text="${f.dateTime(r.session().openedAt())}"/></td>
         <td><div class="muted">Clôture</div><strong th:text="${f.dateTime(r.session().closedAt())}"/></td>
@@ -75,6 +75,11 @@
             <table>
                 <tr th:each="e : ${methodsTotals}"><td th:text="${methods.get(e.key) != null ? methods.get(e.key) : e.key}"/>
                     <td class="right" th:text="${f.money(e.value)}"/></tr>
+            </table>
+            <h2 th:if="${sum.get('bySeller') != null and !sum.get('bySeller').isEmpty()}">Ventes par vendeur</h2>
+            <table th:if="${sum.get('bySeller') != null and !sum.get('bySeller').isEmpty()}">
+                <tr th:each="v : ${sum.get('bySeller')}"><td th:text="${v.get('name') + ' (' + v.get('sales') + ')'}"/>
+                    <td class="right" th:text="${f.money(v.get('revenue'))}"/></tr>
             </table>
             <h2>Autres mouvements</h2>
             <table>
@@ -122,7 +127,7 @@
 <h2>Signatures</h2>
 <table class="sign">
     <tr>
-        <td><div class="muted">Caissier</div><span th:text="${r.session().cashierName()}"/></td>
+        <td><div class="muted">Ouverte par</div><span th:text="${r.session().cashierName()}"/></td>
         <td><div class="muted">Titulaire / gérant</div>
             <span th:if="${r.session().validatedBy() != null}" th:text="${'Validé par ' + r.session().validatedBy() + ' le ' + f.dateTime(r.session().validatedAt())}"/></td>
     </tr>
