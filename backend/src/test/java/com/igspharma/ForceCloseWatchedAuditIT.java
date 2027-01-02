@@ -27,6 +27,7 @@ import com.igspharma.pos.domain.PosEnums.SessionStatus;
 import com.igspharma.stock.StockDtos;
 import com.igspharma.stock.StockService;
 import com.igspharma.support.IntegrationTest;
+import com.igspharma.support.Tills;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -135,7 +136,7 @@ class ForceCloseWatchedAuditIT extends IntegrationTest {
         assertThat(as(null, () -> catalog.get(cheap)).watched()).isFalse();
 
         // 2) vente d'un produit suivi par un caissier : le titulaire est prévenu ; produit non suivi : rien
-        boolean ownerHadSession = hasSession(owner);
+        as(null, () -> Tills.closeAll(jdbc));
         var session = openSession(cashier);
         long before = unread(owner);
         sell(cashier, new SaleDtos.LineRequest(cheap, null, SaleMode.BOX, 1, null, null, null), 4_500);
@@ -174,18 +175,5 @@ class ForceCloseWatchedAuditIT extends IntegrationTest {
         var reopened = openSession(cashier);
         assertThat(reopened.id()).isNotEqualTo(session.id());
         as(owner, () -> sessions.forceClose(reopened.id(), new CashSessionService.ForceCloseRequest(null, "Fin du test"), owner));
-        if (!ownerHadSession) {
-            var mine = as(owner, () -> sessions.current(owner));
-            as(owner, () -> sessions.forceClose(mine.id(), new CashSessionService.ForceCloseRequest(null, "Fin du test"), owner));
-        }
-    }
-
-    private boolean hasSession(SellerContext s) {
-        try {
-            as(s, () -> sessions.current(s));
-            return true;
-        } catch (ApiException e) {
-            return false;
-        }
     }
 }

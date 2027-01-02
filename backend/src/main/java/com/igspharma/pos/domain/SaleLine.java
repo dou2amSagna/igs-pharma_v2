@@ -68,4 +68,26 @@ public class SaleLine extends TenantScoped {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(nullable = false, columnDefinition = "jsonb")
     private List<Allocation> allocations = new ArrayList<>();
+    /**
+     * Stock du logiciel juste avant et juste après la sortie de cette ligne, en unités au détail (en boîtes sans vente au
+     * détail) ; null : vente antérieure au suivi, hors visa ou article sans suivi de stock.
+     */
+    private Integer stockBefore;
+    private Integer stockAfter;
+    /** Unités par boîte au moment de la vente, pour lire {@link #stockBefore} et {@link #stockAfter}. */
+    private Integer stockUpb;
+
+    /** Stock avant la sortie (lu sous verrou) ; le stock après se déduit de la quantité de la ligne. */
+    public void stockSeen(int before, int unitsPerBox) {
+        stockBefore = before;
+        stockUpb = unitsPerBox;
+        refreshStockAfter();
+    }
+
+    /** Quantité corrigée : le stock avant la vente ne change pas, le stock après suit la nouvelle quantité. */
+    public void refreshStockAfter() {
+        if (stockBefore != null && stockUpb != null) {
+            stockAfter = stockBefore - quantity * ("UNIT".equals(mode) ? 1 : stockUpb);
+        }
+    }
 }

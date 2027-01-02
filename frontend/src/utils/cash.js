@@ -64,6 +64,8 @@ export function shiftSummaryRows(r, settings = {}) {
   const out = [['Ouverture', fmtDate(s.OpeningTime) + ' par ' + s.Username], ['Clôture', fmtDate(s.ClosingTime) || '-'], ['Fond de caisse de départ', m(s.OpeningCash)], ['Factures', x.billCount]];
   if (!x.blind) {
     out.push(...(x.byMode || []).map((b) => ['Ventes ' + b.mode, b.refunded ? m(b.total) + ' − ' + m(b.refunded) + ' remboursé = ' + m(b.net) : m(b.total)]), ['Total ventes', m(x.totalSales)],
+      // caisse commune : ventes de chaque vendeur
+      ...((x.bySeller || []).length > 1 ? x.bySeller.map((v) => ['Vendu par ' + v.name, v.sales + ' vente(s) · ' + m(v.revenue)]) : []),
       ['Remboursements', m(x.refunds) + ((x.refundsByMode || []).length > 1 ? ' (' + x.refundsByMode.map((y) => y.mode + ' ' + m(y.total)).join(' + ') + ')' : (x.refundsByMode || []).length ? ' (' + x.refundsByMode[0].mode + ')' : '')], ['Acomptes / crédits (espèces)', m(x.cashOther)],
       ['Apports', m(x.cashIn)], ['Retraits vers le coffre', m(x.cashOut)], ['Dépenses espèces', m(x.cashExpenses)], ...(x.supplierCash ? [['Fournisseurs payés du tiroir', m(x.supplierCash)]] : []), ['Espèces attendues', m(x.expectedCash)]);
   }

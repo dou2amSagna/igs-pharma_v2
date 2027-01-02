@@ -3,6 +3,7 @@ import { route } from '../registry.js';
 import { java } from '../http.js';
 import { shiftFromJava, shiftUuid, PAY_FROM_JAVA, dt } from '../mappers.js';
 import { currentShift } from './pos.js';
+import { lineStock } from '../../utils/saleLines.js';
 import { useOffline } from '../../stores/offline.js';
 
 let denoms = null;
@@ -29,7 +30,7 @@ const GAP = (s) => (s.JavaStatus === 'VALIDATED' ? 'Vérifiée' : s.JavaStatus =
 const netTakings = (s) => { const sm = s.summary || {}; return s.countedCash === null || s.countedCash === undefined ? null : Number(s.countedCash) - Number(s.openingFloat || 0) - (Number(sm.cashIn) || 0) + (Number(sm.cashOut) || 0); };
 const row = (s) => { const x = shiftFromJava(s); return { ...x, ActualCash: x.ClosingCash === '' ? null : x.ClosingCash, ExpectedCash: x.ExpectedCash === '' ? null : x.ExpectedCash, TotalSales: Number((s.summary || {}).revenue ?? x.TotalSales) || null, NetTakings: netTakings(s), FloatMode: s.countedCash === null || s.countedCash === undefined ? '' : (s.summary || {}).floatIncluded === false ? 'Fond mis de côté' : 'Fond compris', GapState: GAP(x) }; };
 
-// historique des sessions : titulaire (cash:validate) ; un caissier ne voit que sa session en cours (clôture à l'aveugle)
+// historique des sessions : titulaire (cash:validate) ; un vendeur ne voit que la caisse en cours (clôture à l'aveugle)
 async function sessions() {
   try { return (await java.all('/cash-sessions', {}, 100, 3)).map(row); } catch (e) {
     if (e.status !== 403) throw e;
@@ -42,12 +43,12 @@ route('GET', '/shifts/list', async () => ({ rows: await sessions() }));
 // ventes d'une session (titulaire) : correction possible même après la clôture (ligne ajoutée, retirée, quantité)
 const MODE_LABEL = { BOX: 'boîte', UNIT: 'détail' };
 export const saleRow = (s) => ({
-  id: s.id, number: s.number, kind: s.kind, status: s.status, team: s.team || '', cashier: s.cashierName || '',
+  id: s.id, number: s.number, kind: s.kind, status: s.status, team: s.team || '', cashier: s.cashierName || '', cashierId: s.cashierId || '',
   customerId: s.customerId || '', customerName: s.customerName || '', payerId: s.payerId || '', coveragePct: s.coveragePct ?? null,
   at: dt(s.completedAt || s.createdAt), total: s.total, patientAmount: s.patientAmount, payerAmount: s.payerAmount,
   payments: (s.payments || []).map((p) => ({ method: p.method, label: PAY_FROM_JAVA[p.method] || p.method, amount: p.amount })),
   lines: (s.lines || []).map((l) => ({ id: l.id, productId: l.productId, label: l.label, mode: l.mode, modeLabel: MODE_LABEL[l.mode] || l.mode,
-    quantity: l.quantity, returnedQty: l.returnedQty || 0, unitPrice: l.unitPrice, discountAmount: l.discountAmount || 0, lineTotal: l.lineTotal })),
+    quantity: l.quantity, returnedQty: l.returnedQty || 0, unitPrice: l.unitPrice, discountAmount: l.discountAmount || 0, lineTotal: l.lineTotal, ...lineStock(l) })),
   corrections: s.corrections || []
 });
 route('GET', '/shifts/:id/sales', async ({ params }) => {
@@ -102,7 +103,7 @@ async function summaryOf(id) {
   return {
     shift,
     summary: {
-      blind, billCount: live.salesCount || 0, totalSales: live.revenue || 0, expectedCash: s.expectedCash ?? live.expectedCash,
+      blind, bySeller: live.bySeller || [], billCount: live.salesCount || 0, totalSales: live.revenue || 0, expectedCash: s.expectedCash ?? live.expectedCash,
       byMode: modes.map((k) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(byMethod[k]) || 0, refunded: Number(refundBy[k]) || 0, net: (Number(byMethod[k]) || 0) - (Number(refundBy[k]) || 0) })),
       refunds: refundTotal,
       refundsByMode: Object.entries(refundBy).filter(([, v]) => Number(v) > 0).map(([k, v]) => ({ mode: PAY_FROM_JAVA[k] || k, total: Number(v) || 0 })), cashOther: live.creditCollected || 0, cashIn: live.cashIn || 0, cashOut: live.cashOut || 0, cashExpenses: 0,

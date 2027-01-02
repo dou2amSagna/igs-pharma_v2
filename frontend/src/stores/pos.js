@@ -4,6 +4,7 @@ import { defineStore } from 'pinia';
 import { api } from '../api.js';
 import { useSession } from './session.js';
 import { useUi } from './ui.js';
+import { useOffline } from './offline.js';
 import { computeTotals } from '../utils/calc.js';
 import { num, yes, fmtNum, daysUntil, COUNTER_ORDER_TYPE } from '../utils/format.js';
 
@@ -49,6 +50,13 @@ export const usePos = defineStore('pos', {
     /** Index des articles par identifiant, refait quand la liste change (chargement, ajout). */
     productMap: (st) => new Map(st.products.map((p) => [String(p.ProductID), p])),
     heldCount: (st) => st.heldOrders.filter((o) => ['Held', 'Open'].includes(o.Status)).length,
+    /** Caisse en cours ouverte par la personne connectée (sinon par un collègue : elle y vend aussi, à son nom). */
+    shiftMine: (st) => !!st.openShift && st.openShift.CashierID === (useSession().user || {}).id,
+    /** Clôture : la personne qui a ouvert la caisse, ou le titulaire (droit « Valider les caisses »). */
+    canCloseShift() {
+      const se = useSession();
+      return !!this.openShift && se.canWrite('shifts') && (this.shiftMine || se.isAdmin || ((se.permissions || {}).javaPermissions || []).includes('cash:validate'));
+    },
     needsCounter: (st) => st.orderType === COUNTER_ORDER_TYPE,
     /** Boîtes du panier par produit (une vente au détail compte une fraction de boîte). */
     qtyInCart: (st) => { const m = {}; st.cart.forEach((c) => { m[c.productId] = (m[c.productId] || 0) + c.stockQty; }); return m; },
@@ -68,6 +76,57 @@ export const usePos = defineStore('pos', {
       this.loaded = true;
     },
     invalidate() { this.loaded = false; },
+    /** Ce que les autres postes changent : comptoirs, paniers en attente, caisse en cours (sans relire le catalogue). */
+    async refreshLive() {
+      if (!this.loaded || !useOffline().online) return;
+      const [t, h, s] = await Promise.all([api.get('/tables/board'), api.get('/modules/orders'), api.get('/shifts/current')]);
+      // le n° de comptoir d'un panier en attente vient du tableau des comptoirs
+      const at = Object.fromEntries(t.rows.filter((x) => x.OpenOrder).map((x) => [x.OpenOrder.OrderID, x.TableNumber]));
+      Object.assign(this, { tables: t.rows, heldOrders: h.rows.map((o) => ({ ...o, TableNumber: at[o.OrderID] || '' })), openShift: s.shift });
+    },
+    /* ---------- comptoirs : un client par comptoir, plusieurs servis en parallèle ---------- */
+    /** Panier affiché enregistré sur son comptoir (ou « En attente » sans comptoir), puis vidé de l'écran. */
+    async parkCart() {
+      if (this.cart.length) {
+        // le lien avec la commande d'origine ne survit pas à une mise en attente
+        if (this.custOrderId || this.shopOrder) throw new Error('Terminez d\'abord l\'encaissement de la commande ' + (this.custOrderId || this.shopOrderNo) + ', ou annulez-la, avant de changer de client.');
+        if (this.insurerId && !String(this.memberNo || '').trim()) throw new Error('Tiers payant : saisissez le matricule du patient (ou retirez l\'organisme) avant de changer de client.');
+        if (this.needsCounter && this.tableNumber) {
+          await this.refreshLive();
+          const c = this.tables.find((x) => x.TableNumber === this.tableNumber);
+          if (c && c.OpenOrder && c.OpenOrder.OrderID !== this.sourceOrderId) {
+            throw new Error('Le comptoir ' + this.tableNumber + ' vient d\'être pris' + (c.OpenOrder.CreatedBy ? ' par ' + c.OpenOrder.CreatedBy : '') + ' : placez ce panier sur un autre comptoir libre.');
+          }
+        }
+        const r = await api.post('/orders/hold', this.payload({ sendKot: false, orderId: this.sourceOrderId }));
+        this.heldOrders = r.heldOrders;
+      }
+      this.resetCart();
+    },
+    defaultType() {
+      const t = useSession().settings.DefaultOrderType;
+      return t && t !== COUNTER_ORDER_TYPE ? t : 'Vente directe';
+    },
+    /** Retour à la vente directe : le panier du comptoir y reste. */
+    async goDirect() {
+      await this.parkCart();
+      this.orderType = this.defaultType();
+      await this.refreshLive();
+    },
+    /**
+     * Passe à un comptoir. Libre : un panier sans comptoir y est placé, sinon nouveau client. Occupé : son panier est
+     * repris. Le panier du comptoir quitté y est enregistré.
+     */
+    async goCounter(number) {
+      await this.refreshLive();
+      const open = (this.tables.find((x) => x.TableNumber === number) || {}).OpenOrder;
+      const moving = this.cart.length && !this.tableNumber && !open;
+      if (!moving) await this.parkCart();
+      if (open) await this.resume(open.OrderID);
+      this.orderType = COUNTER_ORDER_TYPE;
+      this.tableNumber = number;
+      await this.refreshLive();
+    },
     /** Catalogue pour les pages stock/achats, y compris pour les rôles sans accès caisse. */
     async ensureCatalog(force = false) {
       if (useSession().has('pos')) return this.load(force);
@@ -297,7 +356,7 @@ export const usePos = defineStore('pos', {
       this.resetCart();
       this.cart = this.linesFrom(r.items);
       Object.assign(this, {
-        orderType: o.OrderType || this.orderType, tableNumber: o.TableNumber || '', customerId: o.CustomerID || '', customerName: o.CustomerName || 'Client de passage',
+        orderType: o.OrderType || this.orderType, tableNumber: o.TableNumber || (this.heldOrders.find((x) => x.OrderID === orderId) || {}).TableNumber || '', customerId: o.CustomerID || '', customerName: o.CustomerName || 'Client de passage',
         customerMobile: o.Mobile || '', discountType: o.DiscountType || 'Percent', discountValue: num(o.DiscountValue), serviceCharge: num(o.ServiceCharge), tip: num(o.Tip),
         notes: o.Notes || '', sourceOrderId: o.OrderID, discountReason: o.DiscountReason || '',
         insurerId: o.InsurerID || '', coverageRate: num(o.CoverageRate), memberNo: o.MemberNo || '', coverageRef: o.CoverageRef || ''

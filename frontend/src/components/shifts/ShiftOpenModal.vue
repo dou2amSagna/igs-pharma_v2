@@ -1,5 +1,5 @@
 <template>
-  <AppModal title="Ouvrir ma caisse" icon="clock" @close="$emit('close')">
+  <AppModal title="Ouvrir la caisse" icon="clock" @close="$emit('close')">
     <div class="field"><label>Équipe</label>
       <div class="teams">
         <button v-for="t in TEAMS" :key="t.code" type="button" class="teamBtn" :class="{ on: team === t.code }" @click="team = t.code">
@@ -7,7 +7,7 @@
         </button>
       </div>
     </div>
-    <p class="fHint" style="margin-top:0">Comptez le fond de caisse billet par billet, pièce par pièce.<template v-if="drawer"> Il est resté <b>{{ m(drawer.amount) }}</b> dans votre tiroir à la dernière clôture : le fond compté y sera comparé.</template></p>
+    <p class="fHint" style="margin-top:0">Une seule caisse est ouverte à la fois pour la pharmacie : toute l'équipe y vend, chaque vente au nom de son vendeur. Comptez le fond de caisse billet par billet, pièce par pièce.<template v-if="drawer"> Il est resté <b>{{ m(drawer.amount) }}</b> dans votre tiroir à la dernière clôture : le fond compté y sera comparé.</template></p>
     <DenomGrid v-model="d" :m="m" />
     <div class="tRow grand" style="margin-top:10px"><span class="tl">Fond compté</span><span>{{ m(total) }}</span></div>
     <p class="fHint words">{{ cashWords(total) }}</p>
@@ -61,7 +61,12 @@ async function doOpen() {
   busy.value = true;
   const r = await ui.run('Ouverture...', () => api.post('/shifts/open', { team: team.value, denominations: d.value, notes: notes.value }));
   busy.value = false;
-  if (!r) return;
+  if (!r) {
+    // un collègue vient peut-être d'ouvrir la caisse : on l'affiche, et on y vend
+    const cur = await api.get('/shifts/current').catch(() => null);
+    if (cur && cur.shift) { pos.openShift = cur.shift; emit('close'); }
+    return;
+  }
   pos.openShift = r.shift;
   ui.toast('Caisse ' + r.shift.ShiftID + ' ouverte.' + (r.openingGap ? ` Écart avec la dernière clôture : ${m(r.openingGap)}.` : ''));
   emit('opened', r.shift);

@@ -57,13 +57,20 @@ const sections = computed(() => {
       <li>Les produits proches de la péremption sont signalés (badge « Exp. X j », tableau de bord, rapport Péremptions). <b>Un produit périmé ne peut pas être vendu.</b></li>
       <li>Le lot et la date sont copiés sur chaque ligne de facture pour la traçabilité.</li></ul>` },
     { title: 'Comptoirs et file de dispensation', body: `<ul>
-      <li>Type de vente <code>Comptoir</code> : choisissez un comptoir, ou touchez « Vente » sur un comptoir libre. Mettre en attente occupe le comptoir.</li>
+      <li>Un comptoir = un client en cours de service. Sur la page de vente, la barre « Comptoirs » montre chaque comptoir : libre, ou occupé avec son panier, son montant et le vendeur.</li>
+      <li>Touchez un comptoir libre pour servir un nouveau client, un comptoir occupé pour reprendre son panier. Le panier que vous quittez reste sur son comptoir. « + Comptoir » en ajoute un.</li>
+      <li>« Vente directe » : un seul client, sans comptoir. N'importe quel vendeur peut encaisser un panier préparé par un autre.</li>
+      <li><b>Liste par produit</b> (File de dispensation, et ventes d'une caisse) : une ligne par produit et par vente, avec le PPU, l'heure, la quantité et le stock du logiciel avant et après.</li>
       <li>Un ticket de dispensation est créé à chaque vente (option) ou lors d'une mise en attente « + ticket ».</li>
       <li>Le pharmacien fait avancer les tickets : À préparer → En préparation → Prêt → Délivré. La page s'actualise toutes les 30 s.</li></ul>` },
     { title: 'Stock et achats', body: `<ul>
       <li>Le stock baisse à chaque vente et remonte lors d'une annulation ou d'un remboursement avec remise en stock.</li>
       <li>Enregistrez les livraisons dans <code>Achats</code> : quantité en unité d'achat × facteur de conversion = unités ajoutées au stock.</li>
       <li><code>Inventaire → Ajuster le stock</code> pour la casse, les périmés retirés ou les corrections d'inventaire (motif obligatoire, tracé).</li></ul>` },
+    { title: 'Caisse commune', body: `<ul>
+      <li>Une seule caisse est ouverte à la fois pour la pharmacie. Il faut la clôturer avant d'en ouvrir une nouvelle.</li>
+      <li>Tant qu'elle est ouverte, tout vendeur y encaisse : la vente s'ajoute à la caisse en cours et porte le nom de celui qui l'a faite.</li>
+      <li>La clôture revient à la personne qui a ouvert la caisse ou au titulaire. Chacun corrige ses propres ventes tant qu'elle est ouverte.</li></ul>` },
     { title: 'Clôture de caisse', body: `<ol>
       <li><code>Caisse &amp; sessions</code> → Clôturer : l'application totalise les ventes par mode, les entrées/sorties et dépenses en espèces.</li>
       <li>Fond de caisse : cochez « Mon comptage inclut le fond de caisse » si vous comptez tout l'argent du tiroir ; décochez-la si vous avez mis le fond de départ de côté et ne comptez que la recette (le fond mis de côté, prérempli, est ajouté au comptage). Le choix est gardé sur le poste.</li>

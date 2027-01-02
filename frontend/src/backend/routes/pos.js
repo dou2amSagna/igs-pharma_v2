@@ -226,8 +226,11 @@ route('POST', '/orders/hold', async ({ body }) => {
 route('GET', '/orders/:id', async ({ params }) => {
   const s = await java.get('/sales/' + params.id);
   const sale = saleFromJava(s, knownProducts());
+  // tiers payant : matricule de l'adhérent repris avec le panier
+  const members = s.payerId && s.memberId ? await java.all('/third-party-payers/' + s.payerId + '/members', {}, 200, 10).catch(() => []) : [];
+  const member = members.find((x) => x.id === s.memberId);
   return {
-    order: { ...heldToOrder(s), DiscountType: Number(s.discountTotal) > 0 ? 'Amount' : 'Percent', DiscountValue: 0 },
+    order: { ...heldToOrder(s), MemberNo: member ? member.memberNumber : '', DiscountType: Number(s.discountTotal) > 0 ? 'Amount' : 'Percent', DiscountValue: 0 },
     items: sale.items.map((it) => ({ ...it, SaleUnit: it.SaleUnit === 'unit' ? 'L1' : 'box' }))
   };
 });

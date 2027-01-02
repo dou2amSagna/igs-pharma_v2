@@ -130,6 +130,7 @@ public class CashSessionService {
     private final DocumentNumberService numbers;
     private final NotificationService notifications;
     private final AuditService audit;
+    private final com.igspharma.common.persistence.IdempotencyLocks locks;
     private final com.igspharma.notification.OwnerAlertService ownerAlerts;
     /** Contrôles de stock vérifiés par la caisse : écarts restants transmis au titulaire à sa fermeture. */
     private final org.springframework.beans.factory.ObjectProvider<com.igspharma.stock.StockControlService> stockControls;
@@ -149,8 +150,16 @@ public class CashSessionService {
     }
 
     private SessionResponse doOpen(OpenRequest req, SellerContext seller, Instant openedAt, String offlineNumber) {
-        if (sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).isPresent()) {
-            throw new ApiException(ErrorCode.CASH_SESSION_ALREADY_OPEN);
+        // une seule caisse ouverte par pharmacie ; deux ouvertures simultanées passent l'une après l'autre
+        locks.lock("cash-session-open", TenantContext.requireTenantId());
+        List<CashSession> open = sessions.findByStatusOrderByOpenedAt(SessionStatus.OPEN);
+        if (!open.isEmpty()) {
+            CashSession o = open.get(open.size() - 1);
+            throw new ApiException(ErrorCode.CASH_SESSION_ALREADY_OPEN, "La caisse " + o.getNumber() + " est déjà ouverte par "
+                    + o.getCashierName() + " depuis le " + ownerAlerts.dateTime(o.getOpenedAt())
+                    + ". Clôturez-la avant d'en ouvrir une nouvelle ; en attendant, vendez directement dans cette caisse.",
+                    GlobalExceptionHandler.details("sessionId", o.getId(), "number", o.getNumber(), "cashierName",
+                            String.valueOf(o.getCashierName())));
         }
         boolean offline = openedAt != null;
         Instant at = offline ? openedAt : Instant.now();
@@ -193,16 +202,18 @@ public class CashSessionService {
         return toResponse(s);
     }
 
+    /** Caisse en cours de la pharmacie, ouverte par l'utilisateur ou par un collègue. */
     @Transactional(readOnly = true)
     public SessionResponse current(SellerContext seller) {
-        return sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).map(this::toResponse)
+        return sessions.findCurrent(seller.userId()).map(this::toResponse)
                 .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
     }
 
     @Transactional
     public MovementResponse addMovement(UUID sessionId, MovementRequest req, SellerContext seller) {
         CashSession s = load(sessionId);
-        requireOwnOpen(s, seller);
+        // caisse commune : tout vendeur y note une entrée ou une sortie, à son nom
+        requireOpen(s);
         if (req.type() == CashMovementType.CASH_OUT && req.amount() > expectedCash(s)) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Sortie supérieure aux espèces théoriques en caisse");
         }
@@ -240,12 +251,13 @@ public class CashSessionService {
 
     private SessionResponse doClose(UUID sessionId, CloseRequest req, SellerContext seller, Instant closedAt) {
         boolean offline = closedAt != null;
-        CashSession s = load(sessionId);
+        CashSession s = lock(sessionId);
         if (s.getStatus() != SessionStatus.OPEN) {
             throw new ApiException(ErrorCode.CASH_SESSION_STATE);
         }
         if (!s.getCashierId().equals(seller.userId()) && !seller.has("cash:validate")) {
-            throw new ApiException(ErrorCode.FORBIDDEN, "Seul le caissier ou le titulaire peut clôturer cette caisse");
+            throw new ApiException(ErrorCode.FORBIDDEN, "Seule la personne qui a ouvert cette caisse (" + s.getCashierName()
+                    + ") ou le titulaire peut la clôturer");
         }
         List<ReadingService.ReadingRequest> given = req.readings() == null ? List.of() : req.readings();
         // hors ligne : le poste a demandé les relevés de sa copie ; un relevé manquant ne bloque plus une caisse fermée
@@ -326,7 +338,7 @@ public class CashSessionService {
      */
     @Transactional
     public SessionResponse forceClose(UUID sessionId, ForceCloseRequest req, SellerContext seller) {
-        CashSession s = load(sessionId);
+        CashSession s = lock(sessionId);
         if (s.getStatus() != SessionStatus.OPEN) {
             throw new ApiException(ErrorCode.CASH_SESSION_STATE, "Cette caisse est déjà fermée");
         }
@@ -715,7 +727,21 @@ public class CashSessionService {
         m.put("creditCollected", collected);
         m.put("cashIn", in);
         m.put("cashOut", out);
+        m.put("bySeller", bySeller(completed));
         return m;
+    }
+
+    /** Ventes encaissées par chaque vendeur de la caisse (commune à la pharmacie), la plus grosse recette d'abord. */
+    private static List<Map<String, Object>> bySeller(List<Sale> completed) {
+        Map<String, List<Sale>> by = completed.stream().collect(Collectors.groupingBy(
+                x -> x.getCashierName() == null ? "Non précisé" : x.getCashierName(), LinkedHashMap::new, Collectors.toList()));
+        return by.entrySet().stream().map(e -> {
+            Map<String, Object> x = new LinkedHashMap<>();
+            x.put("name", e.getKey());
+            x.put("sales", e.getValue().size());
+            x.put("revenue", e.getValue().stream().mapToLong(Sale::getTotal).sum());
+            return x;
+        }).sorted(java.util.Comparator.comparingLong((Map<String, Object> x) -> (long) x.get("revenue")).reversed()).toList();
     }
 
     private CashCount buildCount(List<CountLineRequest> requests, CountKind kind) {
@@ -744,13 +770,15 @@ public class CashSessionService {
         return c;
     }
 
-    private void requireOwnOpen(CashSession s, SellerContext seller) {
+    private static void requireOpen(CashSession s) {
         if (s.getStatus() != SessionStatus.OPEN) {
             throw new ApiException(ErrorCode.CASH_SESSION_STATE);
         }
-        if (!s.getCashierId().equals(seller.userId())) {
-            throw new ApiException(ErrorCode.FORBIDDEN, "Session d'un autre caissier");
-        }
+    }
+
+    /** Clôture : attend les ventes en cours d'enregistrement dans cette caisse (voir {@code holdOpen}). */
+    private CashSession lock(UUID id) {
+        return sessions.lockById(id).orElseThrow(() -> ApiException.notFound("Session de caisse"));
     }
 
     private CashSession load(UUID id) {

@@ -97,11 +97,16 @@ public class CounterService {
     @Transactional
     public CounterResponse save(UUID id, CounterRequest req) {
         String number = req.number().trim();
-        counters.findByNumberIgnoreCase(number).filter(c -> !c.getId().equals(id)).ifPresent(c -> {
+        Counter same = counters.findByNumberIgnoreCase(number).filter(c -> !c.getId().equals(id)).orElse(null);
+        // comptoir supprimé (désactivé) puis recréé sous le même nom : il est remis en service
+        boolean revived = id == null && same != null && !same.isActive();
+        if (same != null && !revived) {
             throw new ApiException(ErrorCode.CONFLICT, "Le comptoir « " + number + " » existe déjà.");
-        });
-        Counter c = id == null ? new Counter() : load(id);
-        if (id == null) {
+        }
+        Counter c = revived ? same : id == null ? new Counter() : load(id);
+        if (revived) {
+            c.setActive(true);
+        } else if (id == null) {
             c.setId(UUID.randomUUID());
         }
         c.setNumber(number);

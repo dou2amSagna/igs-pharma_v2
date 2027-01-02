@@ -5,22 +5,27 @@
 
   <div class="card mb14">
     <template v-if="shift">
-      <div class="cardHead"><h3><AppIcon name="clock" :size="16" /> Session ouverte : {{ shift.ShiftID }}</h3><span class="pill ok">Depuis {{ fmtDate(shift.OpeningTime) }}</span></div>
+      <div class="cardHead"><h3><AppIcon name="clock" :size="16" /> Caisse en cours : {{ shift.ShiftID }}</h3><span class="pill ok">Ouverte par {{ pos.shiftMine ? 'vous' : shift.Username || '—' }} · depuis {{ fmtDate(shift.OpeningTime) }}</span></div>
       <div class="cardBody" style="display:flex;gap:9px;flex-wrap:wrap">
         <span class="sumChip">Fond de caisse de départ<b>{{ m(shift.OpeningCash) }}</b></span>
         <template v-if="session.canWrite('shifts')">
           <button class="btn secondary" @click="cashMove('Retrait coffre')"><AppIcon name="minus" :size="14" />Retrait vers le coffre</button>
           <button class="btn secondary" @click="cashMove('Dépense')"><AppIcon name="wallet" :size="14" />Dépense</button>
           <button class="btn secondary" @click="cashMove('Apport')"><AppIcon name="plus" :size="14" />Apport</button>
-          <button class="btn primary" @click="openClose"><AppIcon name="check" :size="14" />Clôturer la caisse</button>
+          <button v-if="pos.canCloseShift" class="btn primary" @click="openClose"><AppIcon name="check" :size="14" />Clôturer la caisse</button>
         </template>
+        <button v-if="session.canWrite('pos')" class="btn secondary" @click="$router.push('/pos')"><AppIcon name="cart" :size="14" />Vendre dans cette caisse</button>
+        <button v-if="session.canWrite('pos')" class="btn secondary" @click="salesOf = shift"><AppIcon name="list" :size="14" />Ventes de la caisse</button>
         <button v-if="owner" class="btn ghost" @click="showSummary(shift.ShiftID)"><AppIcon name="eye" :size="14" />Résumé en direct</button>
+        <p class="fHint" style="margin:0;flex:1 1 100%">Caisse commune à toute la pharmacie : chaque vendeur y encaisse, la vente porte son nom. Il faut la clôturer avant d'en ouvrir une nouvelle<template v-if="!pos.canCloseShift"> : la clôture revient à {{ shift.Username || 'la personne qui l\'a ouverte' }} ou au titulaire</template>.</p>
       </div>
     </template>
+    <!-- rien n'est annoncé avant la réponse du serveur : une caisse est peut-être ouverte -->
+    <div v-else-if="!rows && !pos.loaded" class="skel" style="height:72px"></div>
     <div v-else class="cardBody" style="display:flex;align-items:center;gap:13px;flex-wrap:wrap">
       <AppIcon name="clock" :size="22" />
-      <div style="flex:1"><b>Aucune caisse ouverte pour {{ session.user.username }}.</b><br><span style="color:var(--muted);font-size:12.5px">Comptez le fond coupure par coupure pour ouvrir votre caisse et encaisser.</span></div>
-      <button v-if="session.canWrite('shifts')" class="btn primary" @click="openShift"><AppIcon name="play" :size="15" />Ouvrir ma caisse</button>
+      <div style="flex:1"><b>Aucune caisse ouverte dans la pharmacie.</b><br><span style="color:var(--muted);font-size:12.5px">Comptez le fond coupure par coupure pour ouvrir la caisse : toute l'équipe pourra y vendre.</span></div>
+      <button v-if="session.canWrite('shifts')" class="btn primary" @click="openShift"><AppIcon name="play" :size="15" />Ouvrir la caisse</button>
     </div>
   </div>
 
@@ -50,7 +55,7 @@
       <button v-if="owner && row.Status === 'Closed'" class="rowBtn" title="Corriger le comptage" @click="correctCount(row)"><AppIcon name="edit" :size="14" /></button>
       <button v-if="owner" class="rowBtn" title="Corriger le fond d'ouverture" @click="correctOpening(row)"><AppIcon name="wallet" :size="14" /></button>
       <button v-if="canCorrectSales && row.JavaStatus === 'OPEN' && row.CashierID !== (session.user && session.user.id)" class="rowBtn del" title="Fermer la caisse (restée ouverte par erreur ou oubliée)" :aria-label="'Fermer la caisse ' + row.ShiftID" @click="forceClose(row)"><AppIcon name="lock" :size="14" /></button>
-      <button v-if="canCorrectSales" class="rowBtn" title="Ventes de la session : corriger une vente (ligne ajoutée, retirée, quantité)" :aria-label="'Ventes de la session ' + row.ShiftID" @click="salesOf = row"><AppIcon name="list" :size="14" /></button>
+      <button v-if="canCorrectSales || (row.JavaStatus === 'OPEN' && session.canWrite('pos'))" class="rowBtn" title="Ventes de la session, par vente ou par produit : stock avant et après, correction" :aria-label="'Ventes de la session ' + row.ShiftID" @click="salesOf = row"><AppIcon name="list" :size="14" /></button>
     </template>
   </DataTable>
 
@@ -94,7 +99,7 @@ const corrText = (row) => String(row.Corrections || '').split(' ; ').join('\n');
 const shift = computed(() => pos.openShift);
 const TEAM_LABEL = { MATIN: 'Matin', SOIR: 'Soir', GARDE: 'Garde' };
 const cols = computed(() => [
-  { key: 'ShiftID', label: 'Session' }, { key: 'Username', label: 'Utilisateur' }, { key: 'Team', label: 'Équipe', format: (v) => TEAM_LABEL[v] || v || '-' }, { key: 'OpeningTime', label: 'Ouverture', format: fmtDate },
+  { key: 'ShiftID', label: 'Session' }, { key: 'Username', label: 'Ouverte par' }, { key: 'Team', label: 'Équipe', format: (v) => TEAM_LABEL[v] || v || '-' }, { key: 'OpeningTime', label: 'Ouverture', format: fmtDate },
   { key: 'ClosingTime', label: 'Clôture', format: fmtDate }, { key: 'OpeningCash', label: 'Fond de départ', num: true, format: (v) => m(v) },
   ...(owner.value ? [{ key: 'TotalSales', label: 'Ventes', num: true, format: (v) => (v === null ? '-' : m(v)) }, { key: 'ExpectedCash', label: 'Attendu', num: true, format: (v) => (v === null ? '-' : m(v)) }] : []),
   { key: 'ActualCash', label: 'Fond de clôture', num: true, format: (v) => (v === null || v === undefined ? '-' : m(v)) },
@@ -111,7 +116,7 @@ async function load() {
   if (r) {
     rows.value = r.rows;
     if (owner.value) drawers.value = await api.get('/shifts/drawers').catch(() => null);
-    if (!session.has('pos')) pos.openShift = r.rows.find((s) => s.Status === 'Open' && s.Username === session.user.username) || null;
+    if (!session.has('pos')) pos.openShift = r.rows.find((s) => s.Status === 'Open') || null;
   }
 }
 function openShift() { opening.value = true; }
@@ -183,7 +188,7 @@ async function cancelTake(t) {
 function showSummary(id) { summaryId.value = id; }
 onMounted(async () => {
   await load();
-  // arrivée depuis la caisse (« Ouvrir ma caisse ») : formulaire d'ouverture direct
+  // arrivée depuis la caisse (« Ouvrir la caisse ») : formulaire d'ouverture direct
   if (new URLSearchParams(location.search).get('open') === '1' && !pos.openShift && session.canWrite('shifts')) openShift();
 });
 </script>

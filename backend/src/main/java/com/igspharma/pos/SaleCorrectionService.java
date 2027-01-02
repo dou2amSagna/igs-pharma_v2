@@ -113,12 +113,12 @@ public class SaleCorrectionService {
             throw new ApiException(ErrorCode.SALE_STATE, "Seule une vente encaissée se corrige (annulée ou proforma : non)");
         }
         CashSession session = s.getSessionId() == null ? null : sessions.findById(s.getSessionId()).orElse(null);
-        // le caissier corrige ses ventes tant que sa caisse est ouverte ; au-delà, le titulaire
+        // le vendeur corrige ses ventes (et celui qui a ouvert la caisse, toutes) tant qu'elle est ouverte ; au-delà, le titulaire
         boolean owner = seller.has(PERM_OWNER);
-        if (!owner && !ownOpenSession(session, seller)) {
+        if (!owner && !ownOpenSale(s, session, seller)) {
             throw new ApiException(ErrorCode.FORBIDDEN, session != null && session.getStatus() != SessionStatus.OPEN
                     ? "Caisse " + session.getNumber() + " clôturée : la correction de cette vente revient au titulaire (droit « Valider les caisses »)"
-                    : "Vous corrigez les ventes de votre caisse tant qu'elle est ouverte ; celle-ci revient au titulaire (droit « Valider les caisses »)");
+                    : "Vous corrigez vos ventes tant que la caisse est ouverte ; celle-ci, faite par un autre vendeur, revient à la personne qui a ouvert la caisse ou au titulaire (droit « Valider les caisses »)");
         }
         List<LineChange> changes = req.lines() == null ? List.of() : req.lines();
         List<LineAdd> added = req.added() == null ? List.of() : req.added();
@@ -162,6 +162,7 @@ public class SaleCorrectionService {
             long discount = from == 0 ? 0 : Math.round((double) l.getDiscountAmount() * to / from);
             l.setDiscountAmount(discount);
             l.setQuantity(to);
+            l.refreshStockAfter();
             l.setLineTotal(l.getUnitPrice() * to - discount);
             if (!(tracked && p != null && p.isTrackStock()) && p != null) {
                 l.setUnitCost(SaleMode.valueOf(l.getMode()) == SaleMode.UNIT ? p.unitCost() : p.getPurchasePriceBox());
@@ -219,10 +220,11 @@ public class SaleCorrectionService {
             l.setDiscountAmount(0);
             l.setLineTotal(price * a.quantity());
             if (tracked && p.isTrackStock()) {
-                batches.lockByProductFefo(p.getId());
+                int before = batches.lockByProductFefo(p.getId()).stream().mapToInt(b -> b.totalUnits(p.effectiveUnitsPerBox())).sum();
                 l.setQuantity(0);
                 take(p, l, a.quantity(), ref);
                 l.setQuantity(a.quantity());
+                l.stockSeen(before, p.effectiveUnitsPerBox());
             } else {
                 l.setUnitCost(a.mode() == SaleMode.UNIT ? p.unitCost() : p.getPurchasePriceBox());
             }
@@ -340,10 +342,10 @@ public class SaleCorrectionService {
     /** Droit du titulaire : corriger toute vente, y compris après la clôture de sa caisse. */
     static final String PERM_OWNER = "cash:validate";
 
-    /** Vente de la caisse du caissier, encore ouverte. */
-    private static boolean ownOpenSession(CashSession session, SellerContext seller) {
-        return session != null && session.getStatus() == SessionStatus.OPEN && session.getCashierId() != null
-                && session.getCashierId().equals(seller.userId());
+    /** Caisse encore ouverte, et vente faite par l'utilisateur ou dans la caisse qu'il a ouverte. */
+    private static boolean ownOpenSale(Sale s, CashSession session, SellerContext seller) {
+        return session != null && session.getStatus() == SessionStatus.OPEN
+                && (seller.userId().equals(s.getCashierId()) || seller.userId().equals(session.getCashierId()));
     }
 
     /** Mode de la différence : un moyen d'encaissement (ou crédit client), jamais la part du tiers payant. */

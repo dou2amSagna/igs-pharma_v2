@@ -1,37 +1,38 @@
 <template>
-  <PageHead title="File de dispensation" :sub="tab === 'sold' ? 'Produits vendus dans les caisses en cours : détail des ventes, recherche par produit, annulation d\'une ligne ou de la vente. Les factures des caisses clôturées sont dans Factures.' : 'Tickets de préparation : À préparer → En préparation → Prêt → Délivré.'">
+  <PageHead title="File de dispensation" :sub="tab === 'lines' ? 'Chaque produit vendu dans la caisse en cours, une ligne par vente, avec le stock du logiciel avant et après.' : tab === 'sold' ? 'Produits vendus dans la caisse en cours : détail des ventes, recherche par produit, annulation d\'une ligne ou de la vente. Les factures des caisses clôturées sont dans Factures.' : 'Tickets de préparation : À préparer → En préparation → Prêt → Délivré.'">
     <label class="switch" title="Actualisation automatique toutes les 30 s"><input v-model="auto" type="checkbox"><span class="tr"></span>Auto</label>
-    <button v-if="tab === 'sold'" class="btn secondary" :disabled="!board" @click="printSold"><AppIcon name="print" :size="15" />Imprimer la liste</button>
+    <button v-if="tab !== 'tickets'" class="btn secondary" :disabled="!board" @click="printSold"><AppIcon name="print" :size="15" />Imprimer la liste</button>
     <button class="btn secondary" @click="reload()"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
 
   <div class="rowFlex" style="gap:6px;margin-bottom:12px">
-    <button class="btn sm" :class="tab === 'sold' ? 'primary' : 'secondary'" @click="tab = 'sold'"><AppIcon name="list" :size="13" />Produits vendus · caisses en cours</button>
+    <button class="btn sm" :class="tab === 'sold' ? 'primary' : 'secondary'" @click="tab = 'sold'"><AppIcon name="list" :size="13" />Ventes de la caisse en cours</button>
+    <button class="btn sm" :class="tab === 'lines' ? 'primary' : 'secondary'" title="Une ligne par produit et par vente, avec le stock avant et après" @click="tab = 'lines'"><AppIcon name="pill" :size="13" />Liste par produit</button>
     <button class="btn sm" :class="tab === 'tickets' ? 'primary' : 'secondary'" @click="tab = 'tickets'; loadTickets()"><AppIcon name="kot" :size="13" />Tickets de préparation</button>
   </div>
 
-  <!-- ===================== produits vendus dans les caisses en cours ===================== -->
-  <template v-if="tab === 'sold'">
+  <!-- ===================== ventes et produits vendus de la caisse en cours ===================== -->
+  <template v-if="tab !== 'tickets'">
     <div v-if="!board" class="skel" style="height:300px"></div>
     <template v-else>
-      <div v-if="!board.sessions.length" class="empty"><div class="eIc"><AppIcon name="pos" :size="34" /></div>Aucune caisse ouverte en ce moment. Les ventes apparaissent ici dès l'ouverture d'une caisse.</div>
+      <div v-if="!board.sessions.length" class="empty"><div class="eIc"><AppIcon name="pos" :size="34" /></div>Aucune caisse ouverte en ce moment. Les ventes apparaissent ici dès l'ouverture de la caisse ; celles des caisses clôturées sont dans Caisse & sessions.</div>
       <template v-else>
         <div class="sessBar">
-          <button class="sessChip" :class="{ on: !sess }" @click="sess = ''"><b>Toutes les caisses en cours</b><small>{{ board.sessions.length }} ouverte(s)</small></button>
-          <button v-for="x in board.sessions" :key="x.id" class="sessChip" :class="{ on: sess === x.id }" @click="sess = sess === x.id ? '' : x.id">
-            <b>{{ x.cashier }}<span v-if="x.mine"> (moi)</span></b><small>{{ x.number }}{{ x.team ? ' · ' + x.team : '' }} · depuis {{ hm(x.openedAt) }}</small></button>
+          <button v-if="board.sessions.length > 1" class="sessChip" :class="{ on: !sess }" @click="sess = ''"><b>Toutes les caisses en cours</b><small>{{ board.sessions.length }} ouverte(s)</small></button>
+          <button v-for="x in board.sessions" :key="x.id" class="sessChip" :class="{ on: sess === x.id || board.sessions.length === 1 }" @click="sess = sess === x.id ? '' : x.id">
+            <b>Caisse {{ x.number }}</b><small>ouverte par {{ x.mine ? 'vous' : x.cashier }}{{ x.team ? ' · ' + x.team : '' }} · depuis {{ hm(x.openedAt) }}</small></button>
         </div>
 
         <div class="card" style="margin:10px 0"><div class="cardBody slBar">
           <input v-model="q" type="search" placeholder="N° de vente, client, ou produit (nom, lot)" class="slQ">
-          <select v-model="cashier"><option value="">Tous les caissiers</option><option v-for="c in cashiers" :key="c">{{ c }}</option></select>
+          <select v-model="cashier"><option value="">Tous les vendeurs</option><option v-for="c in cashiers" :key="c">{{ c }}</option></select>
           <select v-model="mode"><option value="">Tous les modes</option><option v-for="mo in modes" :key="mo">{{ mo }}</option></select>
           <div class="rowFlex" style="gap:4px;flex-wrap:wrap">
             <button v-for="(l, k) in ST" :key="k" class="btn sm" :class="st === k ? 'primary' : 'secondary'" @click="st = k">{{ l }}</button>
           </div>
-          <div class="rowFlex" style="gap:4px;margin-left:auto">
+          <div v-if="tab === 'sold'" class="rowFlex" style="gap:4px;margin-left:auto">
             <button class="btn sm" :class="view === 'sales' ? 'primary' : 'secondary'" @click="view = 'sales'">Par vente</button>
-            <button class="btn sm" :class="view === 'products' ? 'primary' : 'secondary'" @click="view = 'products'">Par produit</button>
+            <button class="btn sm" :class="view === 'products' ? 'primary' : 'secondary'" @click="view = 'products'">Cumul par produit</button>
           </div>
         </div></div>
 
@@ -46,9 +47,12 @@
           <div v-if="prod" class="sumChip slPh">« {{ prod.names.slice(0, 3).join(', ') }}{{ prod.names.length > 3 ? '…' : '' }} »<b>{{ fmtNum(prod.qty) }} vendu(s) · {{ m(prod.amt) }}</b><small>dans {{ prod.n }} vente(s)</small></div>
         </div>
 
+        <!-- liste par produit : une ligne par produit et par vente -->
+        <ProductLinesTable v-if="tab === 'lines'" :rows="productLines" title="Produits vendus · caisse en cours" empty-text="Aucun produit vendu pour ces critères." />
+
         <!-- par vente -->
-        <div v-if="view === 'sales'" class="tScroll"><table class="dt slT">
-          <thead><tr><th></th><th>N° vente</th><th>Heure</th><th>Client</th><th>Caissier</th><th class="num">Lignes</th><th class="num">Total</th><th>Mode</th><th>Statut</th><th>Actions</th></tr></thead>
+        <div v-else-if="view === 'sales'" class="tScroll"><table class="dt slT">
+          <thead><tr><th></th><th>N° vente</th><th>Heure</th><th>Client</th><th>Vendu par</th><th class="num">Lignes</th><th class="num">Total</th><th>Mode</th><th>Statut</th><th>Actions</th></tr></thead>
           <tbody>
             <tr v-if="!rows.length"><td colspan="10"><div class="empty">Aucune vente pour ces critères.</div></td></tr>
             <template v-for="b in rows" :key="b.id">
@@ -89,9 +93,9 @@
           </tbody>
         </table></div>
 
-        <!-- par produit -->
+        <!-- cumul par produit -->
         <div v-else class="tScroll"><table class="dt">
-          <thead><tr><th>Produit</th><th class="num">Quantité vendue</th><th class="num">Retournée</th><th class="num">Montant</th><th class="num">Ventes</th><th>Lots</th><th>Caissier(s)</th></tr></thead>
+          <thead><tr><th>Produit</th><th class="num">Quantité vendue</th><th class="num">Retournée</th><th class="num">Montant</th><th class="num">Ventes</th><th>Lots</th><th>Vendeur(s)</th></tr></thead>
           <tbody>
             <tr v-if="!products.length"><td colspan="7"><div class="empty">Aucun produit pour ces critères.</div></td></tr>
             <tr v-for="p in products" :key="p.key" :class="{ hit: q && p.hit }">
@@ -101,7 +105,7 @@
             </tr>
           </tbody>
         </table></div>
-        <p class="fHint">Corriger la vente (crayon) : vente mal saisie (mauvaise quantité, article en trop, article oublié). Le stock et le paiement suivent, le titulaire est prévenu. Chaque caissier corrige les ventes de sa caisse tant qu'elle est ouverte ; après la clôture, c'est le titulaire (droit « Valider les caisses »).
+        <p v-if="tab === 'sold'" class="fHint">Corriger la vente (crayon) : vente mal saisie (mauvaise quantité, article en trop, article oublié). Le stock et le paiement suivent, le titulaire est prévenu. Chaque vendeur corrige ses propres ventes tant que la caisse est ouverte, et la personne qui a ouvert la caisse les corrige toutes ; après la clôture, c'est le titulaire (droit « Valider les caisses »).
           Annuler une ligne : l'article est retourné (avoir), remboursé comme le client a payé et remis en stock. Annuler une vente ou une ligne demande le droit « annuler des ventes », sinon la validation d'un responsable (PIN). Mis à jour à {{ hm(board.at) }}.</p>
       </template>
     </template>
@@ -141,6 +145,8 @@ import AppIcon from '../components/AppIcon.vue';
 import StatusPill from '../components/StatusPill.vue';
 import BillViewModal from '../components/BillViewModal.vue';
 import SaleFixModal from '../components/shifts/SaleFixModal.vue';
+import ProductLinesTable from '../components/shifts/ProductLinesTable.vue';
+import { productLine } from '../utils/saleLines.js';
 import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
@@ -232,6 +238,12 @@ const products = computed(() => {
   return list.sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
 });
 
+// une ligne par produit et par vente ; une recherche de produit ne garde que ses lignes
+const productLines = computed(() => rows.value.flatMap((b) => {
+  const found = b.lines.filter(hit);
+  return (found.length ? found : b.lines).map((l) => productLine(b, { ...l, id: l.lineId, retail: !!l.unit }, (pos.product(l.productId) || {}).UnitName));
+}));
+
 /** Appel avec validation d'un responsable si le serveur la demande (droit « annuler des ventes »). */
 async function withApproval(label, call) {
   let token = null;
@@ -277,10 +289,10 @@ async function returnLine(b, l) {
     { lineId: l.lineId, qty, reason: f.reason, restock: f.restock === 'Oui', approvalToken: token }));
   if (r) { ui.toast('Ligne annulée : avoir ' + r.creditNote.number + ' (' + m(r.creditNote.total) + ').'); pos.invalidate(); loadBoard(); }
 }
-/* correction d'une vente : le caissier, les ventes de sa caisse (ouverte) ; le titulaire, toutes */
+/* correction d'une vente : le vendeur, les siennes ; celui qui a ouvert la caisse, toutes ; le titulaire, même après la clôture */
 const fix = ref(null);
 const mineSession = (id) => !!(board.value && board.value.sessions.some((x) => x.id === id && x.mine));
-const canFix = (b) => b.status !== 'void' && b.kind !== 'QUOTE' && (hasPerm('cash:validate') || (hasPerm('pos:sell') && mineSession(b.sessionId)));
+const canFix = (b) => b.status !== 'void' && b.kind !== 'QUOTE' && (hasPerm('cash:validate') || (hasPerm('pos:sell') && (mineSession(b.sessionId) || (!!b.cashierId && b.cashierId === (session.user && session.user.id)))));
 async function fixSale(b) {
   const r = await ui.run('Chargement de la vente...', () => api.get('/sales/' + encodeURIComponent(b.id) + '/fix'));
   if (!r) return;
@@ -289,10 +301,14 @@ async function fixSale(b) {
 }
 function fixed() { fix.value = null; pos.invalidate(); loadBoard(); }
 function printSold() {
-  const sub = (sess.value ? board.value.sessions.filter((x) => x.id === sess.value).map((x) => x.cashier + ' · ' + x.number).join('') : 'Toutes les caisses en cours')
+  const sub = (sess.value ? board.value.sessions.filter((x) => x.id === sess.value).map((x) => x.number + ' · ouverte par ' + x.cashier).join('') : board.value.sessions.map((x) => x.number).join(', '))
     + (q.value ? ' · recherche « ' + q.value + ' »' : '') + (cashier.value ? ' · ' + cashier.value : '') + (mode.value ? ' · ' + mode.value : '');
-  if (view.value === 'products') {
-    printList('Produits vendus · caisses en cours', sub, ['Produit', 'Quantité', 'Retournée', 'Montant', 'Ventes', 'Lots'],
+  if (tab.value === 'lines') {
+    const list = productLines.value.slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    printList('Produits vendus, une ligne par vente', sub, ['N° de vente', 'Produit', 'PPU', 'Heure', 'Quantité vendue', 'Stock avant', 'Stock après', 'Vendu par'],
+      list.map((l) => [l.saleNo, l.name + (l.state === 'Vendu' ? '' : ' — ' + l.state), fmtNum(l.ppu), hm(l.at), l.qtyText, l.beforeText, l.afterText, l.seller]), session.settings, { num: [2, 4, 5, 6], landscape: true });
+  } else if (view.value === 'products') {
+    printList('Produits vendus · caisse en cours', sub, ['Produit', 'Quantité', 'Retournée', 'Montant', 'Ventes', 'Lots'],
       products.value.map((p) => [p.name + (p.unit ? ' (' + p.unit + ')' : ''), fmtNum(p.qty), p.returned || '', fmtNum(p.amount), p.sales, [...p.lots].join(', ')]), session.settings, { num: [1, 2, 3, 4] });
   } else {
     const out = [];
@@ -300,7 +316,7 @@ function printSold() {
       out.push([b.no + ' · ' + hm(b.at), b.customer, b.cashier, b.mode, STL[b.status], fmtNum(b.total)]);
       b.lines.forEach((l) => out.push(['   ' + l.qty + ' × ' + l.name + (l.unit ? ' (' + l.unit + ')' : '') + (l.returned ? ' — ' + l.returned + ' retourné(s)' : ''), l.lots.join(', '), '', '', '', fmtNum(l.amount)]));
     });
-    printList('Produits vendus · caisses en cours', sub, ['Vente / produit', 'Client / lot', 'Caissier', 'Mode', 'Statut', 'Montant'], out, session.settings, { num: [5], landscape: true });
+    printList('Produits vendus · caisse en cours', sub, ['Vente / produit', 'Client / lot', 'Vendu par', 'Mode', 'Statut', 'Montant'], out, session.settings, { num: [5], landscape: true });
   }
 }
 
@@ -318,7 +334,7 @@ async function setStatus(k, status) {
   if (ok) loadTickets();
 }
 
-const reload = (silent) => (tab.value === 'sold' ? loadBoard(silent) : loadTickets(silent));
+const reload = (silent) => (tab.value === 'tickets' ? loadTickets(silent) : loadBoard(silent));
 const startTimer = () => { clearInterval(timer); if (auto.value) timer = setInterval(() => reload(true), 30000); };
 watch(auto, startTimer);
 onMounted(() => { loadBoard(); startTimer(); });

@@ -43,7 +43,7 @@
             <button v-if="canFixSale(s)" class="btn secondary sm" type="button" @click="fixSale(s)"><AppIcon name="edit" :size="13" />Corriger la vente</button>
             <small v-else class="sub">{{ s.sessionStatus === 'OPEN' ? 'autre caisse' : 'caisse clôturée' }} : correction par le titulaire</small>
           </div>
-          <p v-if="salesOf(l).some((s) => !canFixSale(s))" class="fHint" style="margin:4px 0 0">Vous corrigez les ventes de votre caisse tant qu'elle est ouverte ; une vente d'une caisse clôturée (ou d'une autre caisse) mal saisie est corrigée par le titulaire (droit « Valider les caisses »), puis revérifiez.</p>
+          <p v-if="salesOf(l).some((s) => !canFixSale(s))" class="fHint" style="margin:4px 0 0">Vous corrigez vos ventes tant que la caisse est ouverte ; une vente d'une caisse clôturée (ou d'une autre caisse) mal saisie est corrigée par le titulaire (droit « Valider les caisses »), puis revérifiez.</p>
         </td></tr>
       </template>
     </tbody>

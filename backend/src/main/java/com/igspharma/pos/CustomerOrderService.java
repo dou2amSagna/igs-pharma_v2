@@ -18,7 +18,6 @@ import com.igspharma.pos.domain.PosEnums.AccountMovementType;
 import com.igspharma.pos.domain.PosEnums.AccountType;
 import com.igspharma.pos.domain.PosEnums.CashMovementType;
 import com.igspharma.pos.domain.PosEnums.PaymentMethod;
-import com.igspharma.pos.domain.PosEnums.SessionStatus;
 import com.igspharma.pos.domain.SaleLine;
 import com.igspharma.pos.domain.SaleLineRepository;
 import com.igspharma.pos.domain.SaleRepository;
@@ -219,9 +218,9 @@ public class CustomerOrderService {
             total += price * e.getValue();
         }
         long paid = req.paid() == null ? 0 : Math.min(total, req.paid());
-        if (paid > 0 && sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).isEmpty()) {
+        if (paid > 0 && sessions.findCurrent(seller.userId()).isEmpty()) {
             throw new ApiException(ErrorCode.CASH_SESSION_REQUIRED,
-                    "Ouvrez votre caisse pour encaisser le paiement de l'avoir (ou mettez « Payé maintenant » à 0).");
+                    "Ouvrez la caisse pour encaisser le paiement de l'avoir (ou mettez « Payé maintenant » à 0).");
         }
         o.setTotal(total);
         o.setNotes(blank(req.notes()));
@@ -468,7 +467,7 @@ public class CustomerOrderService {
         if (req.amount() > avoir) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Avoir disponible : " + avoir + " seulement.");
         }
-        CashSession s = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN)
+        CashSession s = sessions.findCurrent(seller.userId())
                 .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
         String reason = "Avoir rendu à " + c.getName() + (req.comment() == null ? "" : " — " + req.comment());
         cashSessions.addMovement(s.getId(), new CashSessionService.MovementRequest(CashMovementType.CASH_OUT, req.amount(),

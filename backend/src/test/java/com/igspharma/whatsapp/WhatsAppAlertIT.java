@@ -14,6 +14,7 @@ import com.igspharma.pos.CashSessionService;
 import com.igspharma.pos.ReadingService;
 import com.igspharma.pos.SellerContext;
 import com.igspharma.support.IntegrationTest;
+import com.igspharma.support.Tills;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -238,14 +239,9 @@ class WhatsAppAlertIT extends IntegrationTest {
         }));
     }
 
-    /** Ouvre une caisse sans fond pour ce vendeur (en refermant d'abord celle qu'il aurait laissée ouverte). */
+    /** Ouvre une caisse sans fond (en refermant d'abord celle restée ouverte : une seule à la fois par pharmacie). */
     private CashSessionService.SessionResponse openFresh(SellerContext s) {
-        try {
-            var current = as(s, () -> sessions.current(s));
-            close(s, current.id());
-        } catch (ApiException e) {
-            // aucune caisse ouverte
-        }
+        as(null, () -> Tills.closeAll(jdbc));
         return as(s, () -> sessions.open(new CashSessionService.OpenRequest("MATIN", null, List.of()), s));
     }
 

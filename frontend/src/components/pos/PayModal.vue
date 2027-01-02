@@ -213,8 +213,9 @@ async function confirm() {
   if (creditAmount.value > 0 && !pos.customerId) { ui.toast('Vente à crédit : choisissez d\'abord le client enregistré dans le panier.', true); return; }
   // vente sans caisse ouverte (en ligne comme pendant une coupure) : la vente serait refusée, on propose d'ouvrir la caisse
   if (!pos.openShift) {
-    const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez votre session de caisse (fond de caisse compté) pour enregistrer des ventes. Le panier est conservé.',
-      buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir ma caisse', value: 'open', cls: 'primary' }] });
+    if (!session.canWrite('shifts')) { ui.toast('Aucune caisse ouverte dans la pharmacie : demandez à un caissier ou au titulaire de l\'ouvrir. Le panier est conservé.', true); return; }
+    const go = await ui.ask({ title: 'Aucune caisse ouverte', icon: 'alert', message: 'Ouvrez la caisse de la pharmacie (fond de caisse compté) pour enregistrer des ventes : toute l\'équipe y vendra. Le panier est conservé.',
+      buttons: [{ label: 'Plus tard', value: null, cls: 'secondary' }, { label: 'Ouvrir la caisse', value: 'open', cls: 'primary' }] });
     // ouverture sur place : la page de vente rouvre l'encaissement une fois la caisse ouverte
     if (go === 'open') emit('open-shift');
     return;

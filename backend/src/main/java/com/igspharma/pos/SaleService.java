@@ -329,7 +329,7 @@ public class SaleService {
         if (kind == SaleKind.VISA && !seller.has(PERM_VISA)) {
             throw new ApiException(ErrorCode.FORBIDDEN, "Vente hors visa réservée au titulaire");
         }
-        CashSession session = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN)
+        CashSession session = sessions.findCurrent(seller.userId()).flatMap(c -> sessions.holdOpen(c.getId()))
                 .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
         Draft d = compute(req, kind);
         Map<String, String> tokens = req.approvals() == null ? Map.of() : req.approvals();
@@ -445,6 +445,7 @@ public class SaleService {
             Product p = l.getProductId() == null ? null : d.products().get(l.getProductId());
             if (kind == SaleKind.SALE && p != null && p.isTrackStock()) {
                 List<Batch> locked = batches.lockByProductFefo(p.getId());
+                l.stockSeen(locked.stream().mapToInt(b -> b.totalUnits(p.effectiveUnitsPerBox())).sum(), p.effectiveUnitsPerBox());
                 boolean unit = SaleMode.valueOf(l.getMode()) == SaleMode.UNIT;
                 // « Vendre quand même » à la caisse : au-delà du stock, le manque passe en stock négatif (à régulariser)
                 boolean beyondStock = Boolean.TRUE.equals(req.lines().get(l.getLineNo() - 1).outOfStock());
@@ -699,7 +700,7 @@ public class SaleService {
         Sale s = header(req, kind, d, SaleStatus.HELD);
         s.setCashierId(seller.userId());
         s.setCashierName(seller.name());
-        sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).ifPresent(cs -> {
+        sessions.findCurrent(seller.userId()).ifPresent(cs -> {
             s.setSessionId(cs.getId());
             s.setTeam(cs.getTeam());
         });
@@ -753,6 +754,11 @@ public class SaleService {
 
     private void closeSource(SaleRequest req) {
         if (req.heldSaleId() != null) {
+            // comptoirs servis en parallèle : deux vendeurs ont pu reprendre le même panier, un seul l'encaisse
+            if (!sales.existsById(req.heldSaleId())) {
+                throw new ApiException(ErrorCode.NOT_FOUND, "Ce panier en attente a déjà été encaissé, modifié ou annulé sur "
+                        + "un autre poste : actualisez la caisse avant de continuer");
+            }
             deleteHeld(req.heldSaleId());
         }
         if (req.quoteId() != null) {
@@ -950,7 +956,7 @@ public class SaleService {
             sales.save(s);
         }
         // espèces rendues : sortie du tiroir de la session ouverte (obligatoire) ; autres modes rattachés si une session est ouverte
-        Optional<CashSession> open = sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN);
+        Optional<CashSession> open = sessions.findCurrent(seller.userId());
         if (cashOut > 0 && open.isEmpty()) {
             throw new ApiException(ErrorCode.CASH_SESSION_REQUIRED);
         }
@@ -1088,13 +1094,14 @@ public class SaleService {
     }
 
     /**
-     * Ventes des sessions de caisse ouvertes : toutes les caisses en cours pour un responsable (contrôle des caisses
-     * ou finances), sinon la sienne seulement.
+     * Ventes de la caisse en cours, commune à toute la pharmacie, avec le vendeur de chacune. Plusieurs caisses encore
+     * ouvertes (ouvertes avant la règle « une caisse à la fois ») : toutes pour un responsable (contrôle des caisses ou
+     * finances), sinon celle où l'utilisateur vend.
      */
     @Transactional(readOnly = true)
     public OpenSessionsBoard openSessionsBoard(SellerContext seller, boolean allSessions) {
         List<CashSession> open = allSessions ? sessions.findByStatusOrderByOpenedAt(SessionStatus.OPEN)
-                : sessions.findByCashierIdAndStatus(seller.userId(), SessionStatus.OPEN).map(List::of).orElse(List.of());
+                : sessions.findCurrent(seller.userId()).map(List::of).orElse(List.of());
         List<OpenSession> out = open.stream().map(cs -> new OpenSession(cs.getId(), cs.getNumber(), cs.getTeam(), cs.getCashierId(),
                 cs.getCashierName(), cs.getOpenedAt(), cs.getCashierId() != null && cs.getCashierId().equals(seller.userId()))).toList();
         if (open.isEmpty()) {
@@ -1224,7 +1231,7 @@ public class SaleService {
 
     SaleResponse toResponse(Sale s, List<SaleLine> ls, List<SalePayment> ps) {
         return new SaleResponse(s.getId(), s.getNumber(), s.getKind(), s.getStatus(), s.getOrderType(), s.getSessionId(),
-                s.getTeam(), s.getCashierName(), s.getCustomerId(), s.getCustomerName(), s.getCustomerPhone(),
+                s.getTeam(), s.getCashierId(), s.getCashierName(), s.getCustomerId(), s.getCustomerName(), s.getCustomerPhone(),
                 s.getPayerId(), s.getMemberId(), s.getCoveragePct(), s.getSubtotal(), s.getDiscountTotal(), s.getTotal(),
                 s.getPayerAmount(), s.getPatientAmount(), s.getPaidAmount(), s.getCashTendered(), s.getChangeAmount(),
                 s.isRxRequired(), s.getPrescriptionNumber(), s.getPrescriber(), s.getPrescriptionCheckedBy(),
@@ -1233,7 +1240,8 @@ public class SaleService {
                 ls.stream().map(l -> new SaleDtos.LineResponse(l.getId(), l.getLineNo(), l.getProductId(), l.getLabel(),
                         SaleMode.valueOf(l.getMode()), l.getQuantity(), l.getUnitPrice(), l.getDiscountAmount(),
                         l.getLineTotal(), l.getVatRate(), l.isRxRequired(), l.getReturnedQty(), l.getAllocations(),
-                        l.getListPrice(), l.getPriceNote(), l.getPromotionId(), l.getPromoBasePrice())).toList(),
+                        l.getListPrice(), l.getPriceNote(), l.getPromotionId(), l.getPromoBasePrice(),
+                        l.getStockBefore(), l.getStockAfter(), l.getStockUpb())).toList(),
                 ps.stream().map(p -> new SaleDtos.PaymentResponse(p.getMethod(), p.getAmount(), p.getReference(), p.getFeeAmount())).toList(),
                 s.getId() != null && s.getStatus() == SaleStatus.COMPLETED ? signer.verificationUrl(s.getId()) : null,
                 s.getCorrections() == null ? List.of() : s.getCorrections());

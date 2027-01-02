@@ -4,6 +4,7 @@
 import { route } from '../registry.js';
 import { java } from '../http.js';
 import { dt, PAY_FROM_JAVA } from '../mappers.js';
+import { lineStock } from '../../utils/saleLines.js';
 
 const payLabel = (m) => PAY_FROM_JAVA[m] || m || '';
 
@@ -16,17 +17,17 @@ function saleRow(s, notes) {
   const lines = (s.lines || []).map((l) => ({
     lineId: l.id, productId: l.productId || '', name: l.label, unit: l.mode === 'UNIT' ? 'unité' : '', qty: l.quantity, price: l.unitPrice,
     disc: l.discountAmount || 0, amount: l.lineTotal, returned: l.returnedQty || 0, rx: !!l.rxRequired,
-    lots: (l.allocations || []).map((a) => a.lotNumber).filter(Boolean), listPrice: l.listPrice ?? null
+    lots: (l.allocations || []).map((a) => a.lotNumber).filter(Boolean), listPrice: l.listPrice ?? null, ...lineStock(l)
   }));
   const pays = (s.payments || []).map((p) => ({ mode: payLabel(p.method), amount: p.amount }));
   const returnedAll = lines.length > 0 && lines.every((l) => l.returned >= l.qty);
   const status = s.status === 'VOIDED' ? 'void' : returnedAll ? 'void' : lines.some((l) => l.returned > 0) ? 'part' : 'ok';
   return {
     id: s.id, no: s.number, at: dt(s.completedAt || s.createdAt), sessionId: s.sessionId, kind: s.kind,
-    customer: s.customerName || 'Client de passage', phone: s.customerPhone || '', cashier: s.cashierName || '',
+    customer: s.customerName || 'Client de passage', phone: s.customerPhone || '', cashier: s.cashierName || '', cashierId: s.cashierId || '',
     subtotal: s.subtotal, discount: s.discountTotal, total: s.total, patient: s.patientAmount, insurer: s.payerAmount,
     mode: pays.length > 1 ? 'Fractionné' : pays.length ? pays[0].mode : '', pays, status,
-    voidReason: s.voidReason || '', voidedBy: s.voidedBy || '', voidedAt: s.voidedAt ? dt(s.voidedAt) : '',
+    voided: s.status === 'VOIDED', voidReason: s.voidReason || '', voidedBy: s.voidedBy || '', voidedAt: s.voidedAt ? dt(s.voidedAt) : '',
     lines, refunds, refunded: refunds.reduce((a, r) => a + (Number(r.amount) || 0), 0),
     corrections: (s.corrections || []).map((c) => ({ at: dt(c.at), by: c.by || '', reason: c.reason || '', before: c.totalBefore, after: c.totalAfter }))
   };

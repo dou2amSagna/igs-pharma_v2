@@ -1,15 +1,15 @@
 <template>
   <div ref="root" class="dayBar">
-    <!-- session de caisse : ouverture et clôture sans quitter la page de vente -->
+    <!-- caisse en cours de la pharmacie (ouverte par soi ou par un collègue) : ouverture et clôture sans quitter la page de vente -->
     <div v-if="session.permissions.canCash !== false" class="shiftBox" :class="{ on: !!pos.openShift }">
       <span class="dot" aria-hidden="true"></span>
-      <span class="sTxt" :title="pos.openShift ? 'Session ' + pos.openShift.ShiftID : ''">
-        <template v-if="pos.openShift">Caisse ouverte <small>{{ since }}</small></template>
+      <span class="sTxt" :title="pos.openShift ? 'Vos ventes s\'ajoutent à cette caisse, à votre nom' : ''">
+        <template v-if="pos.openShift">Caisse en cours {{ pos.openShift.ShiftID }} <small>ouverte par {{ pos.shiftMine ? 'vous' : pos.openShift.Username || 'un collègue' }} {{ since }}</small></template>
         <template v-else>Caisse fermée</template>
       </span>
       <template v-if="session.canWrite('shifts')">
-        <button v-if="pos.openShift" class="btn secondary sm" @click="$emit('close-shift')"><AppIcon name="check" :size="13" />Clôturer</button>
-        <button v-else class="btn primary sm" @click="$emit('open-shift')"><AppIcon name="play" :size="13" />Ouvrir ma caisse</button>
+        <button v-if="pos.canCloseShift" class="btn secondary sm" @click="$emit('close-shift')"><AppIcon name="check" :size="13" />Clôturer</button>
+        <button v-else-if="!pos.openShift" class="btn primary sm" @click="$emit('open-shift')"><AppIcon name="play" :size="13" />Ouvrir la caisse</button>
       </template>
     </div>
 
@@ -42,14 +42,14 @@
         </button>
       </div>
       <div v-if="base && shownSessions.length && (base.fullView || shownSessions.length > 1)" class="sess" aria-label="Sessions de caisse">
-        <span class="sessL">{{ base.fullView ? 'Caisses' : 'Mes caisses' }}</span>
+        <span class="sessL">{{ base.fullView ? 'Caisses' : 'Caisses du jour' }}</span>
         <button v-for="s in shownSessions" :key="s.id" type="button" class="sChip" :class="{ on: activeSession === s.id, live: s.open }"
           :aria-pressed="activeSession === s.id ? 'true' : 'false'" :title="'Session ' + s.number + ' · ' + s.teamLabel + ' · ' + s.cashier + ' · ouverte ' + hhmm(s.openedAt) + (s.closedAt ? ', clôturée ' + hhmm(s.closedAt) : ', en cours')"
           @click="select(base.fullView ? sel.team : '', activeSession === s.id && base.fullView ? '' : s.id)">
           <span class="dot" aria-hidden="true"></span><b>{{ s.number }}</b> {{ s.cashier }}<small>{{ s.teamLabel }} · {{ hhmm(s.openedAt) }}{{ s.closedAt ? '–' + hhmm(s.closedAt) : '' }} · {{ m(s.revenue) }}</small>
         </button>
       </div>
-      <p v-if="base && !base.fullView && !base.sessionId" class="fHint">Aucune caisse ouverte à votre nom aujourd'hui : les chiffres s'affichent dès l'ouverture de votre caisse.</p>
+      <p v-if="base && !base.fullView && !base.sessionId" class="fHint">Aucune caisse en cours : les chiffres s'affichent dès l'ouverture de la caisse.</p>
       <p v-if="error" class="fHint" style="color:var(--danger)">{{ error }}</p>
       <div v-if="!d || switching" class="skel" style="height:150px"></div>
       <template v-else>
@@ -154,7 +154,7 @@ const shownSessions = computed(() => {
 const scopeTitle = computed(() => {
   const x = d.value || base.value;
   if (!x) return 'Activité du jour';
-  if (x.scope === 'SESSION') return (x.fullView ? 'Caisse ' : 'Ma caisse ') + (x.sessionNumber || '') + (x.teamLabel ? ' · ' + x.teamLabel : '');
+  if (x.scope === 'SESSION') return 'Caisse ' + (x.sessionNumber || '') + (x.teamLabel ? ' · ' + x.teamLabel : '');
   if (x.scope === 'TEAM') return 'Équipe ' + (TEAM_NAMES[x.team] || x.teamLabel || '');
   return 'Activité du jour';
 });
@@ -277,7 +277,7 @@ defineExpose({ refresh });
 .shiftBox { display: inline-flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 99px; padding: 3px 4px 3px 10px; min-height: 34px; }
 .shiftBox .dot { width: 8px; height: 8px; border-radius: 50%; background: #b8bec4; flex: none; }
 .shiftBox.on .dot { background: var(--ok-ink, #2e7d32); box-shadow: 0 0 0 3px var(--ok-bg); }
-.sTxt { font-weight: 700; color: var(--ink); white-space: nowrap; }
+.sTxt { font-weight: 700; color: var(--ink); }
 .sTxt small { font-weight: 600; color: var(--muted); }
 .shiftBox .btn { min-height: 26px; padding: 3px 10px; }
 .stat { display: grid; gap: 1px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 3px 10px; min-height: 34px; cursor: pointer; color: var(--ink); }

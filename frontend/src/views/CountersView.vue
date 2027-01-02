@@ -1,10 +1,16 @@
 <template>
-  <PageHead title="Comptoirs" sub="Vue en direct des comptoirs : touchez un comptoir pour agir.">
+  <PageHead title="Comptoirs" sub="Un comptoir = un client en cours de service. Plusieurs clients se servent en parallèle, chacun avec son panier.">
     <button v-if="session.canWrite('tables')" class="btn primary" @click="edit = {}"><AppIcon name="plus" :size="15" />Ajouter un comptoir</button>
     <button class="btn secondary" @click="load"><AppIcon name="refresh" :size="15" />Actualiser</button>
   </PageHead>
+  <div class="card mb14"><div class="cardBody cntSteps">
+    <span><b>1. Servir</b> Touchez « Servir un client » sur un comptoir libre et remplissez son panier.</span>
+    <span><b>2. Passer à un autre</b> Sur la page de vente, touchez un autre comptoir : le premier panier reste à sa place.</span>
+    <span><b>3. Encaisser</b> N'importe quel vendeur reprend le panier et l'encaisse : la vente va dans la caisse en cours, à son nom.</span>
+    <span v-if="pos.openShift || pos.loaded" class="cntShift" :class="{ off: !pos.openShift }"><AppIcon name="clock" :size="14" />{{ pos.openShift ? 'Caisse en cours ' + pos.openShift.ShiftID + ', ouverte par ' + (pos.shiftMine ? 'vous' : pos.openShift.Username) : 'Aucune caisse ouverte : les paniers se préparent, l\'encaissement attend son ouverture.' }}</span>
+  </div></div>
   <div v-if="!rows" class="skel" style="height:380px"></div>
-  <div v-else-if="!rows.length" class="empty">Aucun comptoir. Ajoutez votre premier comptoir.</div>
+  <div v-else-if="!rows.length" class="empty">Aucun comptoir pour l'instant. Ajoutez-en un par client à servir en parallèle (C1, C2…), ou vendez directement depuis la page de vente.</div>
   <template v-else>
   <template v-for="(list, area) in areas" :key="area">
     <div class="navSec" style="color:var(--muted);padding-left:2px">{{ area }}</div>
@@ -13,15 +19,15 @@
         <div class="tn">{{ t.TableNumber }}</div>
         <div class="ta">{{ t.Area }}</div>
         <StatusPill :status="t.Status" />
-        <div v-if="t.OpenOrder" style="margin-top:8px;font-size:12px"><b>{{ money(t.OpenOrder.GrandTotal, session.settings) }}</b> | {{ t.OpenOrder.ItemCount }} article(s)<br><span style="color:var(--muted)">{{ t.OpenOrder.CustomerName }}</span></div>
+        <div v-if="t.OpenOrder" style="margin-top:8px;font-size:12px"><b>{{ money(t.OpenOrder.GrandTotal, session.settings) }}</b> | {{ t.OpenOrder.ItemCount }} article(s)<br><span style="color:var(--muted)">{{ t.OpenOrder.CustomerName }}<template v-if="t.OpenOrder.CreatedBy"><br>préparé par {{ t.OpenOrder.CreatedBy }} à {{ String(t.OpenOrder.DateTime).slice(11, 16) }}</template></span></div>
         <div class="tblActs">
-          <button v-if="t.OpenOrder && session.canWrite('pos')" class="btn primary sm" @click="bill(t.OpenOrder.OrderID)"><AppIcon name="bill" :size="13" />Encaisser</button>
-          <button v-if="!t.OpenOrder && t.Status !== 'Occupied' && session.canWrite('pos')" class="btn primary sm" @click="newOrder(t)"><AppIcon name="plus" :size="13" />Vente</button>
+          <button v-if="t.OpenOrder && session.canWrite('pos')" class="btn primary sm" @click="serve(t)"><AppIcon name="bill" :size="13" />Reprendre</button>
+          <button v-if="!t.OpenOrder && t.Status !== 'Occupied' && session.canWrite('pos')" class="btn primary sm" @click="serve(t)"><AppIcon name="plus" :size="13" />Servir un client</button>
           <template v-if="session.canWrite('tables')">
             <button v-if="t.Status === 'Available'" class="btn secondary sm" @click="setStatus(t, 'On Hold')">Réserver</button>
             <button v-if="t.Status === 'On Hold' || (t.Status === 'Occupied' && !t.OpenOrder)" class="btn secondary sm" @click="setStatus(t, 'Available')">Libérer</button>
             <button v-if="t.OpenOrder" class="btn secondary sm" title="Transférer" @click="transferId = t.OpenOrder.OrderID"><AppIcon name="transfer" :size="13" /></button>
-            <button class="rowBtn" title="Modifier" @click="edit = { ...t }"><AppIcon name="edit" :size="13" /></button>
+            <button v-if="canManage" class="rowBtn" title="Modifier" @click="edit = { ...t }"><AppIcon name="edit" :size="13" /></button>
           </template>
         </div>
       </div>
@@ -58,7 +64,7 @@ import { useSession } from '../stores/session.js';
 import { usePos } from '../stores/pos.js';
 import { useUi } from '../stores/ui.js';
 import { api } from '../api.js';
-import { money, statusLabel, COUNTER_ORDER_TYPE } from '../utils/format.js';
+import { money, statusLabel } from '../utils/format.js';
 
 const session = useSession();
 const pos = usePos();
@@ -66,6 +72,8 @@ const ui = useUi();
 const router = useRouter();
 const rows = ref(null);
 const edit = ref(null);
+// tout vendeur ajoute un comptoir ; le renommer ou le supprimer revient aux réglages
+const canManage = computed(() => session.isAdmin || ((session.permissions || {}).javaPermissions || []).includes('settings:write'));
 const transferId = ref('');
 
 const areas = computed(() => {
@@ -76,15 +84,12 @@ const areas = computed(() => {
 const cls = (t) => ({ Occupied: 'occ', 'On Hold': 'res', Billing: 'bill' }[t.Status] || 'avail');
 
 async function load() { const r = await ui.run('Chargement...', () => api.get('/tables/board')); if (r) rows.value = r.rows; }
-async function bill(orderId) {
-  await ui.run('Chargement de la commande...', async () => { await pos.load(); await pos.resume(orderId); router.push('/pos'); });
-}
-async function newOrder(t) {
-  await ui.run('Ouverture de la caisse...', async () => {
+/** Comptoir libre : nouveau client ; occupé : son panier est repris. Un panier déjà à l'écran n'est jamais perdu. */
+async function serve(t) {
+  await ui.run('Comptoir ' + t.TableNumber + '...', async () => {
     await pos.load();
-    pos.resetCart();
-    pos.orderType = COUNTER_ORDER_TYPE;
-    pos.tableNumber = t.TableNumber;
+    if (pos.cart.length && !pos.tableNumber) await pos.parkCart();
+    if (!(pos.needsCounter && pos.tableNumber === t.TableNumber)) await pos.goCounter(t.TableNumber);
     router.push('/pos');
   });
 }
@@ -102,5 +107,13 @@ async function remove() {
   const ok = await ui.run('Suppression...', () => api.del('/modules/tables/' + encodeURIComponent(edit.value.TableID)));
   if (ok) { edit.value = null; pos.invalidate(); load(); }
 }
-onMounted(load);
+onMounted(() => { load(); if (!pos.loaded) pos.load().catch(() => {}); });
 </script>
+
+<style scoped>
+.cntSteps { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 12.5px; color: var(--muted); }
+.cntSteps > span { flex: 1 1 220px; }
+.cntSteps b { display: block; color: var(--ink); }
+.cntSteps .cntShift { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ok-ink); }
+.cntSteps .cntShift.off { color: var(--warn-ink); }
+</style>

@@ -43,7 +43,7 @@ public class HrMoney {
         }
         if ("CASH".equals(account)) {
             SellerContext me = SellerContext.current(null);
-            CashSession s = sessions.findByCashierIdAndStatus(me.userId(), SessionStatus.OPEN)
+            CashSession s = sessions.findCurrent(me.userId())
                     .orElseThrow(() -> new ApiException(ErrorCode.CASH_SESSION_REQUIRED));
             cashSessions.addMovement(s.getId(), new CashSessionService.MovementRequest(CashMovementType.CASH_OUT, amount,
                     cut("[RH] " + label)), me);

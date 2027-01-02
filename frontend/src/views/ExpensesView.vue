@@ -145,7 +145,7 @@ async function save() {
   if (!String(x.Label || '').trim()) { ui.toast('Le motif de la dépense est obligatoire.', true); return; }
   if (!(num(x.Amount) > 0)) { ui.toast('Le montant doit être supérieur à zéro.', true); return; }
   if (x.PaidFrom === 'BANK' && !x.AccountID) { ui.toast('Choisissez le compte bancaire.', true); return; }
-  if (drawerSource.value && !pos.openShift) { ui.toast('Argent pris dans le tiroir : ouvrez d\'abord votre caisse.', true); return; }
+  if (drawerSource.value && !pos.openShift) { ui.toast('Argent pris dans le tiroir : ouvrez d\'abord la caisse.', true); return; }
   const ok = await ui.run('Enregistrement...', async () => {
     if (pending.value) {
       const up = await api.post('/uploads', { name: pending.value.name, type: pending.value.type, base64: pending.value.base64 });
